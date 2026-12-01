@@ -4904,11 +4904,11 @@ function tgOnBook_(chat, name, idx) {
     tgCloseBookedNurture_(bookedRow, leadRow0);
     tgSetVal_('meet', chat, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: bookedRow, ev: '' }));
 
-    const notified = tgNotifyTherapist_(s, lead.name, lead.phone, z.label || '');
+    const notified = tgNotifyTherapist_(s, lead.name, lead.phone, z.label || '', bookedRow);
     if (!notified) {
-      tgFlagSlotRow_(bookedRow, 'درمانگر به بات وصل نیست، پذیرش لینک و هماهنگی را انجام بدهد');
+      tgFlagSlotRow_(bookedRow, 'رسید اعلان درمانگر ثبت نشد؛ پذیرش هماهنگ کند');
       /* v166.27 (گزارش ۲.۷): پذیرش هم خبر می‌گیرد، نه فقط یادداشت روی سطر */
-      try { tgDeskSay_('🗓 ' + tgEsc_(s.therapist) + ' به بات وصل نیست. معارفهٔ ' + tgEsc_(s.dateIso) + ' ساعت ' + tgEsc_(s.hhmm) + ' را پذیرش با درمانگر هماهنگ کند.'); } catch (eD) {}
+      try { tgDeskSay_('🗓 رسید اعلان برای ' + tgEsc_(s.therapist) + ' ثبت نشد. معارفهٔ ' + tgEsc_(s.dateIso) + ' ساعت ' + tgEsc_(s.hhmm) + ' را با درمانگر هماهنگ کنید.'); } catch (eD) {}
     }
 
     const utc = tgSlotUtc_(s);
@@ -6451,7 +6451,7 @@ function tgLinkTherapist_(chat, token) {
   tgWelcome_(chat);
 }
 
-function tgNotifyTherapist_(s, clientName, clientPhone, zoneLabel) {
+function tgNotifyTherapist_(s, clientName, clientPhone, zoneLabel, slotRow) {
   const info = tgTherapistInfo_()[s.therapist];
   if (!info || !info.chat) return false;
   const msg =
@@ -6466,8 +6466,23 @@ function tgNotifyTherapist_(s, clientName, clientPhone, zoneLabel) {
       ? '\nلینک جلسه‌ای که ثبت کرده‌اید به مراجع داده شد:\n' + tgEsc_(info.meet)
       : '\n⚠️ شما لینک جلسه ثبت نکرده‌اید، پس مراجع لینکی نگرفت. با «🔗 لینک جلسهٔ من» ثبتش کنید.') +
     '\n\nاگر نمی‌توانید، همین حالا به پذیرش خبر بدهید.';
-  tgSend_(info.chat, msg, tgTherMenu_());
-  return true;
+  return tgIntroNoticeSend_(info.chat, msg, tgTherMenu_(), 'رزرو معارفه', slotRow);
+}
+
+function tgIntroNoticeSend_(chat, text, markup, kind, slotRow) {
+  var oldKind = TG_OUT_KIND, oldRef = TG_OUT_REF;
+  TG_OUT_KIND = kind;
+  TG_OUT_REF = slotRow ? 'اسلات:' + slotRow : '';
+  try {
+    var res = tgSend_(chat, text, markup);
+    return TG_DRY || !!tgTelegramMessageId_(res);
+  } catch (e) {
+    try { tgOutLog_(chat, text, false, '', 'نامعلوم'); } catch (eLog) {}
+    return false;
+  } finally {
+    TG_OUT_KIND = oldKind;
+    TG_OUT_REF = oldRef;
+  }
 }
 
 function tgNotifyTherapistCancel_(mt) {
@@ -6816,6 +6831,15 @@ function tgBtnStyle_(markup) {
   });
   return markup;
 }
+function tgTelegramMessageId_(res) {
+  try {
+    if (!res || res.getResponseCode() !== 200) return '';
+    var data = JSON.parse(res.getContentText());
+    var id = data && data.ok === true && data.result && data.result.message_id;
+    return Number.isSafeInteger(id) && id > 0 ? String(id) : '';
+  } catch (e) { return ''; }
+}
+
 function tgSend_(chat, text, markup, replyTo) {
   markup = tgCbFix_(tgBtnStyle_(markup));
   if (TG_DRY) tgBtnCheck_('send', markup);   /* زنده از راه tgApi_ سنجیده می‌شود */
@@ -6846,7 +6870,8 @@ function tgSend_(chat, text, markup, replyTo) {
     sentOk = !!(res2 && res2.getResponseCode() === 200);
     if (sentOk) res = res2;   /* v166.27 (گزارش ۳.۶): پاسخ موفقِ دوم برمی‌گردد؛ پیش از این ارسال موفق «خطا» ثبت می‌شد */
   }
-  try { tgOutLog_(chat, text, sentOk); } catch (eOut) {}
+  var messageId = sentOk ? tgTelegramMessageId_(res) : '';
+  try { tgOutLog_(chat, text, !!messageId, messageId, sentOk && !messageId ? 'نامعلوم' : ''); } catch (eOut) {}
   return res;
 }
 
@@ -8057,9 +8082,9 @@ function tgApiBook_(p) {
     tgCloseBookedNurture_(row, leadRow0);
     tgSetVal_('meet', chat, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: row }));
 
-    if (!tgNotifyTherapist_(s, lead.name, lead.phone, zone.label || '')) {
-      tgFlagSlotRow_(row, 'درمانگر به بات وصل نیست، پذیرش لینک و هماهنگی را انجام بدهد');
-      try { tgDeskSay_('🗓 ' + tgEsc_(s.therapist) + ' به بات وصل نیست. معارفهٔ ' + tgEsc_(s.dateIso) + ' ساعت ' + tgEsc_(s.hhmm) + ' را پذیرش با درمانگر هماهنگ کند.'); } catch (eD) {}   /* v166.27 */
+    if (!tgNotifyTherapist_(s, lead.name, lead.phone, zone.label || '', row)) {
+      tgFlagSlotRow_(row, 'رسید اعلان درمانگر ثبت نشد؛ پذیرش هماهنگ کند');
+      try { tgDeskSay_('🗓 رسید اعلان برای ' + tgEsc_(s.therapist) + ' ثبت نشد. معارفهٔ ' + tgEsc_(s.dateIso) + ' ساعت ' + tgEsc_(s.hhmm) + ' را با درمانگر هماهنگ کنید.'); } catch (eD) {}
     }
 
     const info = tgTherapistInfo_()[s.therapist] || {};
@@ -19509,23 +19534,36 @@ function tgErrDigest_() {
 
 /* ---------- ثبت همهٔ ارسال‌های بات (تب «ارسال‌های بات» در هاب پیام) ---------- */
 var TG_OUT_TAB = 'ارسال‌های بات';
-var TG_OUT_HEAD = ['شناسه', 'زمان', 'chat گیرنده', 'نوع', 'مرجع', 'متن', 'نتیجه', 'مدت (ms)'];
+var TG_OUT_HEAD = ['شناسه', 'زمان', 'chat گیرنده', 'نوع', 'مرجع', 'متن', 'نتیجه', 'مدت (ms)', 'شناسه پیام تلگرام'];
 var TG_OUT_KIND = '';   /* فرستنده پیش از tgSend_ می‌تواند نوع و مرجع را ست کند (فاز ۲: همه ست می‌کنند) */
 var TG_OUT_REF = '';
+var TG_OUT_SHEET_MEM = null;
 function tgOutSheet_() {
+  if (TG_OUT_SHEET_MEM) return TG_OUT_SHEET_MEM;
   var ss = tgMsgSS_(); if (!ss) return null;
   var sh = ss.getSheetByName(TG_OUT_TAB);
   if (!sh) {
     sh = ss.insertSheet(TG_OUT_TAB); sh.setRightToLeft(true);
     sh.getRange(1, 1, 1, TG_OUT_HEAD.length).setValues([TG_OUT_HEAD]).setFontWeight('bold').setBackground('#f9f2f2');
     sh.setFrozenRows(1); sh.setColumnWidth(6, 520);
+  } else {
+    try {
+      var cache = CacheService.getScriptCache(), key = 'out:receipt:' + ss.getId() + ':' + sh.getSheetId();
+      if (!cache.get(key)) {
+        var cell = sh.getRange(1, 9);
+        if (cell.isBlank()) cell.setValue(TG_OUT_HEAD[8]);
+        cache.put(key, '1', 21600);
+      }
+    } catch (e) {}
   }
-  return sh;
+  return (TG_OUT_SHEET_MEM = sh);
 }
-/* بعد از ارسال صدا زده می‌شود؛ کاربر پیامش را گرفته، این فقط دفتر است */
-function tgOutLog_(chat, text, ok) {
+/* پاسخ API با مشاهدهٔ کاربر در تلگرام متفاوت است. */
+function tgOutLog_(chat, text, ok, messageId, status) {
   if (TG_DRY) { (TG_MEM['outlog'] = TG_MEM['outlog'] || []).push({ chat: String(chat), kind: TG_OUT_KIND || 'نامشخص', ref: TG_OUT_REF || '', ok: !!ok }); return; }
-  if (TG_OUT_BUF) { TG_OUT_BUF.push([new Date(), String(chat), TG_OUT_KIND || 'نامشخص', TG_OUT_REF || '', String(text || '').replace(/<[^>]+>/g, '').slice(0, 300), ok ? 'رفت' : 'خطا', Date.now() - TG_T0]); return; }
+  var row = [new Date(), String(chat), TG_OUT_KIND || 'نامشخص', TG_OUT_REF || '',
+    String(text || '').replace(/<[^>]+>/g, '').slice(0, 300), status || (ok ? 'رفت' : 'خطا'), Date.now() - TG_T0, messageId || ''];
+  if (TG_OUT_BUF) { TG_OUT_BUF.push(row); return; }
   try {
     var sh = tgOutSheet_(); if (!sh) return;
     var id;
@@ -19537,10 +19575,10 @@ function tgOutLog_(chat, text, ok) {
       var last = sh.getLastRow(), seq = 100000;
       if (last >= 2) { var m = String(sh.getRange(last, 1).getValue() || '').match(/M-(\d+)/); if (m) seq = Number(m[1]); }
       id = 'M-' + (seq + 1);
-      sh.appendRow([id, new Date(), String(chat), TG_OUT_KIND || 'نامشخص', TG_OUT_REF || '', String(text || '').replace(/<[^>]+>/g, '').slice(0, 300), ok ? 'رفت' : 'خطا', Date.now() - TG_T0]);
+      sh.appendRow([id].concat(row));
       if (!had) { try { lock.releaseLock(); } catch (eL) {} }
     } catch (e1) {
-      sh.appendRow(['', new Date(), String(chat), TG_OUT_KIND || 'نامشخص', TG_OUT_REF || '', String(text || '').replace(/<[^>]+>/g, '').slice(0, 300), ok ? 'رفت' : 'خطا']);
+      sh.appendRow([''].concat(row));
     }
   } catch (e) {}
 }
@@ -22523,8 +22561,8 @@ function tgLeadBook_(cq, me, row, code, idx) {
     tgDel_('ldbs', chat);
 
     var notified = false;
-    if (!TG_DRY) try { notified = tgNotifyTherapist_(s, l.name || 'بدون نام', l.phone, l.region || ''); } catch (eN) {}
-    if (!notified && slotRow) tgFlagSlotRow_(slotRow, 'درمانگر به بات وصل نیست، پذیرش هماهنگی و لینک را انجام بدهد');
+    if (!TG_DRY) try { notified = tgNotifyTherapist_(s, l.name || 'بدون نام', l.phone, l.region || '', slotRow); } catch (eN) {}
+    if (!notified && slotRow) tgFlagSlotRow_(slotRow, 'رسید اعلان درمانگر ثبت نشد؛ پذیرش هماهنگ کند');
 
     // مراجع اگر در بات است، همان لحظه خبر و امکان لغو می‌گیرد
     if (l.chatId) {
@@ -24001,8 +24039,8 @@ function tgMtAsk_(r) {
     [{ text: '↩️ لغو شده بود', callback_data: 'mt:c:' + r.row }]
   ] };
   const th = tgTherChatByName_(r.ther);
-  if (th) { tgSend_(th, t, kb); return 'ther'; }
-  tgDeskSay_('🗓 ' + tgEsc_(r.ther) + ' به بات وصل نیست. معارفهٔ ' + tgEsc_(nm) + ' روز ' + tgEsc_(r.iso) + ' ساعت ' + tgEsc_(r.hhmm) + ' برگزار شد؟ لطفاً خودتان بپرسید و در تب اسلات معارفه ثبت کنید.');
+  if (th && tgIntroNoticeSend_(th, t, kb, 'نتیجه معارفه', r.row)) return 'ther';
+  tgDeskSay_('🗓 رسید پرسش نتیجه برای ' + tgEsc_(r.ther) + ' ثبت نشد. معارفهٔ ' + tgEsc_(nm) + ' روز ' + tgEsc_(r.iso) + ' ساعت ' + tgEsc_(r.hhmm) + ' برگزار شد؟ لطفاً خودتان بپرسید و در تب اسلات معارفه ثبت کنید.');
   return 'desk';
 }
 
@@ -24181,13 +24219,13 @@ function tgMeetRemindTick_() {
       const soon = tgSoonWord_(start, kind);
       if (cid) {
         try {
-          tgSend_(cid, '🔔 یادآوری معارفه: ' + soon + '، ' + when + ' با <b>' + tgEsc_(ther) + '</b>.' +
+          tgIntroNoticeSend_(cid, '🔔 یادآوری معارفه: ' + soon + '، ' + when + ' با <b>' + tgEsc_(ther) + '</b>.' +
             (tInfo.meet ? '\n🔗 لینک جلسه:\n' + tgEsc_(tInfo.meet) : '\nلینک جلسه را پذیرش برایتان می‌فرستد.') +
-            '\n\nاگر نمی‌توانید بیایید، از «🗓 وقت معارفهٔ من» لغو کنید تا وقت آزاد شود.');
+            '\n\nاگر نمی‌توانید بیایید، از «🗓 وقت معارفهٔ من» لغو کنید تا وقت آزاد شود.', null, 'یادآوری معارفه مراجع ' + kind, i + 4);
         } catch (eC) {}
       }
-      if (tInfo.chat) {
-        try { tgSend_(tInfo.chat, '🔔 یادآوری: معارفه با ' + tgEsc_(nm) + ' ' + soon + '، ' + when + '.'); } catch (eT) {}
+      if (!tInfo.chat || !tgIntroNoticeSend_(tInfo.chat, '🔔 یادآوری: معارفه با ' + tgEsc_(nm) + ' ' + soon + '، ' + when + '.', null, 'یادآوری معارفه درمانگر ' + kind, i + 4)) {
+        tgFlagSlotRow_(i + 4, 'رسید یادآوری درمانگر ثبت نشد (' + kind + ')');
       }
       tgSlotSet_(i + 4, TG_H_REMIND, (flag ? flag + ' · ' : '') + kind + ' ' + Utilities.formatDate(new Date(), TG_TZ, 'MM-dd HH:mm'));
       sent++;
@@ -24236,6 +24274,10 @@ function tgScTests() {
 
     ok('شناسهٔ تلگرام از لید مرتبط درمی‌آید', tgMtTgId_('Owner  · tg:70000017') === '70000017');
     ok('لید مرتبط بی‌شناسه', tgMtTgId_('بدون') === '');
+    function response(code, body) { return { getResponseCode: function () { return code; }, getContentText: function () { return body; } }; }
+    ok('رسید فقط با شناسهٔ مثبت پیام تلگرام معتبر است', tgTelegramMessageId_(response(200, '{"ok":true,"result":{"message_id":782}}')) === '782');
+    ok('پاسخ ۲۰۰ بی شناسه یا رد تلگرام رسید نیست', !tgTelegramMessageId_(response(200, '{"ok":true}')) &&
+      !tgTelegramMessageId_(response(403, '{"ok":false}')) && !tgTelegramMessageId_(response(200, 'unreadable')));
 
     TG_OUTBOX = [];
     tgDel_('sfh', 77);
