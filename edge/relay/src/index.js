@@ -10,7 +10,7 @@
 //   RELAY_WA_APP_SECRET   اختیاری: رمز اپ متا برای سنجش X-Hub-Signature-256.
 //   RELAY_FWD_TIMEOUT_MS  اختیاری: مهلت هر تحویل (پیش‌فرض ۲۵ ثانیه).
 import { Store, drain, forward, forwardBridge, describeTelegram, describeWhatsApp, safeEq, sha256Hex, hmacHex } from './core.js';
-import { outboundTelegram } from './outbound.js';
+import { OutboundReceipts, outboundTelegram } from './outbound.js';
 
 const MAX_BODY = 1_000_000;
 const TG_HDR = 'x-telegram-bot-api-secret-token';
@@ -125,6 +125,11 @@ export class RelayQueue {
   async alarm() { await this.drain(); }
   async fetch(req) {
     const p = new URL(req.url).pathname;
+    if (p === '/outbound-send' && req.method === 'POST') {
+      const { id, body } = await req.json();
+      this.outbound ??= new OutboundReceipts(this.ctx.storage);
+      return this.outbound.send(id, body, this.env);
+    }
     if (p === '/enqueue') {
       const it = await req.json();
       const stored = this.store.add(it, Date.now());
