@@ -92,13 +92,21 @@ export class Store {
   setMeta(k, v) { this.run('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', k, String(v)); }
   paused() { return this.meta('paused') === '1'; }
   setPaused(on) { this.setMeta('paused', on ? '1' : '0'); }
-  breaker() { return { fails: Number(this.meta('fails', '0')), until: Number(this.meta('until', '0')) }; }
-  setBreaker(fails, until) { this.setMeta('fails', fails); this.setMeta('until', until); }
+  breaker(target = 'bot') {
+    const prefix = target === 'bridge' ? 'bridge:' : '';
+    return { fails: Number(this.meta(prefix + 'fails', '0')), until: Number(this.meta(prefix + 'until', '0')) };
+  }
+  setBreaker(fails, until, target = 'bot') {
+    const prefix = target === 'bridge' ? 'bridge:' : '';
+    this.setMeta(prefix + 'fails', fails);
+    this.setMeta(prefix + 'until', until);
+  }
 
   /* true یعنی تازه ذخیره شد؛ false یعنی همین کلید قبلاً بوده (تکراری) */
   add(item, now) {
+    const target = item.target || 'bot';
     return this.run('INSERT OR IGNORE INTO q (k, chat, ord, body, recv, next_at, held, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      item.k, item.chat, item.ord, item.body, now, now, this.breaker().fails > 0 ? 1 : 0, item.target || 'bot') > 0;
+      item.k, item.chat, item.ord, item.body, now, now, this.breaker(target).fails > 0 ? 1 : 0, target) > 0;
   }
   chats() { return this.rows('SELECT DISTINCT chat FROM q WHERE done = 0 ORDER BY chat').map((r) => r.chat); }
   head(chat) {
@@ -110,17 +118,15 @@ export class Store {
     this.run('UPDATE q SET done = 1, fin = ?, body = \'\' WHERE k = ?', now, h.k);
     if (h.tries > 0 || h.held) this.ev('rec', 1, now);
   }
-  failed(h, now, r) {
+  failed(h, now, r, destinationBackoff) {
     const tries = h.tries + 1;
     this.run('UPDATE q SET tries = ?, next_at = ?, last_err = ?, unc = MAX(unc, ?) WHERE k = ?',
       tries, now + Math.max(backoff(tries), r.retryAfterMs || 0), String(r.err || '').slice(0, 80), r.unc ? 1 : 0, h.k);
-    if (h.target === 'bridge') this.run('UPDATE q SET held = 1 WHERE chat = ? AND done = 0', h.chat);
-    else this.run('UPDATE q SET held = 1 WHERE done = 0 AND held = 0');
+    this.run('UPDATE q SET held = 1 WHERE done = 0 AND held = 0 AND (chat = ? OR target = ?)',
+      h.chat, destinationBackoff ? h.target : '');
     this.setMeta('last_err', String(r.err || ''));
     if (r.err === MISSING_GAS_RECEIPT) this.ev('gas-receipt-missing', 1, now);
   }
-  /* بعد از برگشتن بات، همه تلاش بعدی را همین حالا می‌گیرند (نه تا ۱۰ دقیقه بعد) */
-  wakeAll(now) { this.run('UPDATE q SET next_at = ? WHERE done = 0 AND next_at > ?', now, now); }
   expire(now) {
     const lim = now - MAX_AGE_MS;
     const n = this.rows('SELECT COUNT(*) AS n FROM q WHERE done = 0 AND recv <= ?', lim)[0].n;
@@ -139,10 +145,12 @@ export class Store {
     const pending = this.rows('SELECT COUNT(*) AS n FROM q WHERE done = 0')[0].n;
     if (!pending) return null;
     if (this.paused()) return now + PAUSED_WAKE_MS;
+    const until = { bot: this.breaker().until, bridge: this.breaker('bridge').until };
     let w = Infinity;
-    for (const c of this.chats()) { const h = this.head(c); if (h && h.next_at < w) w = h.next_at; }
-    const b = this.breaker();
-    if (b.until > w) w = b.until;
+    for (const c of this.chats()) {
+      const h = this.head(c);
+      if (h) w = Math.min(w, Math.max(h.next_at, until[h.target]));
+    }
     const oldest = this.rows('SELECT MIN(recv) AS r FROM q WHERE done = 0')[0].r;
     return Math.min(w, oldest + MAX_AGE_MS);
   }
@@ -161,36 +169,61 @@ export class Store {
   }
 }
 
-/* یک دور تحویل. هر چت پشت سر هم (سر صف اول)، چند چت هم‌زمان. اولین شکست دور را می‌بندد و قطع‌کن سراسری را می‌زند
-   تا در قطعی طولانی اپس‌اسکریپت هر بار فقط یک تلاش برود؛ اولین تحویل موفق بعد از آن همه را بیدار می‌کند. */
+/* ترتیب هر چت مستقل از مقصد حفظ می‌شود. در زمان بازگشت هر مقصد، فقط یک درخواست آمادگی آن را می‌سنجد. */
 export async function drain(store, forward, now = Date.now, conc = 4) {
   const res = { sent: 0, failed: 0, expired: store.expire(now()) };
   if (store.paused()) return res;
-  if (store.breaker().until > now()) return res;
-  const chats = store.chats();
-  let broken = false, i = 0;
-  const lane = async () => {
-    while (!broken && i < chats.length) {
-      const chat = chats[i++];
-      while (!broken) {
-        const h = store.head(chat);
-        if (!h || h.next_at > now()) break;
-        const r = await forward(h);
-        const t = now();
-        if (r.ok) {
-          store.delivered(h, t); res.sent++;
-          if (store.breaker().fails) { store.setBreaker(0, 0); store.wakeAll(t); }
-        } else {
-          store.failed(h, t, r); res.failed++;
-          if (h.target === 'bridge') break;
-          const f = store.breaker().fails + 1;
-          store.setBreaker(f, t + backoff(f));
-          broken = true;
+  const states = {
+    bot: { ...store.breaker(), active: 0, failed: false, ready: [], next: 0 },
+    bridge: { ...store.breaker('bridge'), active: 0, failed: false, ready: [], next: 0 },
+  };
+  const queueHead = (chat) => {
+    const head = store.head(chat);
+    if (head && head.next_at <= now()) states[head.target].ready.push(head);
+  };
+  for (const chat of store.chats()) queueHead(chat);
+
+  const send = async (head, state, probe) => {
+    let result;
+    try { result = await forward(head); }
+    catch { result = { ok: false, code: 0, err: 'destination unavailable', unc: true }; }
+    const time = now();
+    if (result.ok) {
+      store.delivered(head, time); res.sent++;
+      if (probe) {
+        state.fails = 0;
+        state.until = 0;
+        store.setBreaker(0, 0, head.target);
+      }
+      queueHead(head.chat);
+      return;
+    }
+    const destinationBackoff = ![400, 409, 422].includes(result.code);
+    store.failed(head, time, result, destinationBackoff); res.failed++;
+    if (!destinationBackoff) return;
+    state.failed = true;
+    state.fails++;
+    state.until = Math.max(state.until, time + Math.max(backoff(state.fails), result.retryAfterMs || 0));
+    store.setBreaker(state.fails, state.until, head.target);
+  };
+
+  const inFlight = new Set();
+  try {
+    for (;;) {
+      for (const state of Object.values(states)) {
+        const probe = state.fails > 0;
+        const limit = probe ? 1 : Math.max(1, conc);
+        while (!state.failed && state.until <= now() && state.active < limit && state.next < state.ready.length) {
+          const head = state.ready[state.next++];
+          state.active++;
+          const job = send(head, state, probe).finally(() => { state.active--; inFlight.delete(job); });
+          inFlight.add(job);
         }
       }
+      if (!inFlight.size) break;
+      await Promise.race(inFlight);
     }
-  };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(conc, chats.length)) }, lane));
+  } finally { await Promise.allSettled(inFlight); }
   return res;
 }
 

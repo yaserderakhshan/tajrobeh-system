@@ -174,7 +174,7 @@ test('بیش از ۲۴ ساعت: «ناموفق» شمرده می‌شود، ص�
   assert.equal(s.health(c.t + DAY_MS + 1).failed_24h, 0, 'شمار ۲۴ ساعته کهنه می‌شود');
 });
 
-test('قطع‌کن سراسری: در قطعی، هر دور فقط یک تلاش؛ برگشت، همه را فوراً بیدار می‌کند', async () => {
+test('قطع‌کن مقصد: هنگام بازگشت، یک تلاش سلامت مسیر را تأیید می‌کند', async () => {
   const s = new Store(memSql()), c = clock();
   for (let i = 0; i < 5; i++) add(s, upd(60 + i, 100 + i), c.t);
   let down = true;
@@ -184,6 +184,82 @@ test('قطع‌کن سراسری: در قطعی، هر دور فقط یک تلا
   c.t += 1000; await drain(s, f, c, 1); assert.equal(f.seen.length, 1, 'قطع‌کن هنوز باز است');
   down = false; c.t += BACKOFF_CAP_MS; await drain(s, f, c, 1);
   assert.equal(s.health(c.t).pending, 0);
+});
+
+test('قطعی هر مقصد کار مقصد سالم را در چت دیگر متوقف نمی‌کند و ترتیب همان چت حفظ می‌شود', async () => {
+  for (const unavailable of ['bot', 'bridge']) {
+    const sql = memSql(), s = new Store(sql), c = clock();
+    const available = unavailable === 'bot' ? 'bridge' : 'bot';
+    const put = (id, chat, target) => s.add({ ...describeTelegram(JSON.stringify(upd(id, chat)), upd(id, chat)), target }, c.t);
+    put(71, 1, unavailable);
+    put(72, 1, available);
+    put(73, 2, available);
+    const downstream = fwdWith(item => item.target === unavailable ? { ...E500, code: 429, retryAfterMs: 120_000 } : OK);
+    await drain(s, downstream, c, 1);
+    assert.deepEqual([...downstream.seen].sort(), [71, 73]);
+    assert.equal(s.nextWake(c.t), c.t + 120_000);
+    assert.equal(new Store(sql).breaker(unavailable).until, c.t + 120_000);
+
+    put(74, 3, available);
+    c.t += 60_000;
+    await drain(s, downstream, c);
+    assert.deepEqual([...downstream.seen].sort(), [71, 73, 74]);
+    assert.equal(s.breaker(available).fails, 0);
+
+    c.t += 60_000;
+    const recovered = fwdWith(() => OK);
+    await drain(new Store(sql), recovered, c);
+    assert.deepEqual(recovered.seen, [71, 72]);
+    assert.equal(s.health(c.t).pending, 0);
+  }
+});
+
+test('اشغال ظرفیت مقصد کند، ارسال به مقصد سالم را در همان دور معطل نمی‌کند', async () => {
+  const s = new Store(memSql()), c = clock();
+  for (let i = 1; i <= 4; i++) add(s, upd(90 + i, i), c.t);
+  const bridge = upd(95, 10, '/start ' + 'a'.repeat(43));
+  s.add(describeTelegram(JSON.stringify(bridge), bridge, true), c.t);
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const bridgeCalls = [];
+  const run = drain(s, async item => {
+    if (item.target === 'bot') return slow;
+    bridgeCalls.push(item.k);
+    return OK;
+  }, c);
+  assert.deepEqual(bridgeCalls, ['tg:95']);
+  release(E500);
+  assert.deepEqual(await run, { sent: 1, failed: 4, expired: 0 });
+});
+
+test('پس از پایان مکث مقصد فقط یک تلاش هم‌زمان برای سنجش بازگشت شروع می‌شود', async () => {
+  const s = new Store(memSql()), c = clock();
+  for (let i = 1; i <= 4; i++) add(s, upd(80 + i, i), c.t);
+  s.setBreaker(1, c.t);
+  const entered = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const run = drain(s, async item => {
+    entered.push(item.k);
+    if (entered.length === 1) return held;
+    return OK;
+  }, c);
+  assert.deepEqual(entered, ['tg:81']);
+  release(OK);
+  await run;
+  await drain(s, fwdWith(() => OK), c);
+  assert.equal(s.health(c.t).pending, 0);
+});
+
+test('رد یک آپدیت در مقصد، آپدیت چت دیگر را به مکث سراسری نمی‌فرستد', async () => {
+  const s = new Store(memSql()), c = clock();
+  add(s, upd(85, 1), c.t);
+  add(s, upd(86, 2), c.t);
+  const downstream = fwdWith(item => item.k === 'tg:85' ? { ...E500, code: 422 } : OK);
+  await drain(s, downstream, c, 1);
+  assert.deepEqual(downstream.seen, [85, 86]);
+  assert.equal(s.breaker().fails, 0);
+  assert.equal(s.health(c.t).pending, 1);
 });
 
 test('توقف موقت: ذخیره ادامه دارد، تحویل نه', async () => {
@@ -248,7 +324,8 @@ test('ورکر: بات پایین، آپدیت‌ها می‌مانند و /heal
       ['failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'oldest_age_s', 'paused', 'pending', 'recovered_24h']);
     assert.equal(h.gas_receipt_required, false);
     down = false;
-    E.obj.store.setBreaker(0, 0); E.obj.store.wakeAll(Date.now());
+    E.obj.store.setBreaker(0, 0);
+    E.obj.store.run('UPDATE q SET next_at = ? WHERE done = 0', Date.now());
     await E.obj.alarm();
     h = await (await worker.fetch(new Request('https://relay.example.com/health', { headers: hdr }), E.env, E.ctx)).json();
     assert.equal(h.pending, 0); assert.equal(h.recovered_24h, 3);
@@ -343,7 +420,8 @@ test('فرمان خصوصی اتصال پس از تحویل مجدد و تغیی
   }, async () => {
     await E.obj.drain();
     assert.equal(sameStore.health(Date.now()).pending, 1);
-    sameStore.wakeAll(Date.now());
+    sameStore.setBreaker(0, 0, 'bridge');
+    sameStore.run('UPDATE q SET next_at = ? WHERE done = 0', Date.now());
     await E.obj.drain();
     await submit(command);
   });
