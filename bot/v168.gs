@@ -1565,6 +1565,7 @@ function tgV168Tests() {
       var fields = {};
       fields[TG_H_HELD] = 'held'; fields[V168_H_WHY] = 'reason';
       fields[V168_H_WHY2] = 'startReason'; fields[V168_H_BY] = 'cancelBy';
+      fields[TG_H_NEXT] = 'next'; fields[TG_H_START] = 'start';
       if (fields[head] && TG_MEM['mtrow'] && TG_MEM['mtrow'].row === row) TG_MEM['mtrow'][fields[head]] = val;
     };
     try {
@@ -1594,7 +1595,7 @@ function tgV168Tests() {
         ok('فاز ۴: بی رسید درمانگر همان دور از پذیرش رسید می‌گیرد', v168MeetStep_(TG_MEM['mtrow'], 40, new Date(endMs), after) === true &&
           attempts.length === 2 && attempts[0][0] === '7002' && attempts[1][0] === '7001' &&
           attempts[1][1].indexOf('رسید پیام درمانگر ثبت نشد') >= 0 && slotLog[40][V168_H_ASK] === 'پذیرش');
-        slotLog = {}; tgIntroNoticeSend_ = function () { return false; };
+        slotLog = {}; TG_MEM['mtrow'].next = ''; tgIntroNoticeSend_ = function () { return false; };
         ok('فاز ۴: شکست هر دو مقصد پله را پیش نمی‌برد و برای یک ساعت بعد می‌ماند', v168MeetStep_(TG_MEM['mtrow'], 40, new Date(endMs), after) === false &&
           !slotLog[40][V168_H_ASK] && slotLog[40][TG_H_NEXT] === fmt(after.getTime() + H));
       } finally {
@@ -1637,8 +1638,42 @@ function tgV168Tests() {
       TG_MEM['mtrow'].held = '';
       slotLog = {}; TG_OUTBOX = []; tgOnMeet_(cqd, 't:40');
       ok('فاز ۴: «درمانگر نیامد» حالت و دلیل', slotLog[40][V168_H_STATE] === 'درمانگر نیامد' && TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:tr:40:') > -1; }));
-      TG_OUTBOX = []; tgOnMeet_(cqd, 's0:40');
-      ok('فاز ۴: «ادامه نداد» دلیل می‌پرسد', TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:sr:40:0') > -1; }));
+      var startRow = TG_MEM['mtrow'];
+      startRow.held = 'بله';
+      startRow.bookingId = 'synthetic-start-booking';
+      startRow.next = '2026-10-10 10:00';
+      var startBooking = tgMeetCardVersion_(startRow);
+      var startTurn = ':40:' + startBooking + ':' + tgMeetStartTurn_(startRow.next);
+      before = slotWrites; TG_OUTBOX = []; tgOnMeet_(cqd, 's1:40'); tgOnMeet_(cqd, 's1:40:' + firstVersion + ':' + tgMeetStartTurn_(startRow.next));
+      ok('فاز ۴: شروع درمان با کارت قدیمی یا بدون نسخه نمی‌نویسد',
+        slotWrites === before && TG_OUTBOX.length === 2 && TG_OUTBOX.every(function (o) { return /نسخهٔ قبلی/.test(o.text); }));
+      TG_OUTBOX = []; tgOnMeet_({ message: { chat: { id: 7707 } }, from: {} }, 's1' + startTurn);
+      ok('فاز ۴: حساب بی‌اختیار با نسخهٔ صحیح هم شروع درمان را ثبت نمی‌کند',
+        slotWrites === before && TG_OUTBOX.length === 1 && /این حساب/.test(TG_OUTBOX[0].text));
+      TG_OUTBOX = []; tgOnMeet_(cqd, 's2' + startTurn);
+      var deferredUntil = startRow.next;
+      before = slotWrites; tgOnMeet_(cqd, 's2' + startTurn); tgOnMeet_(cqd, 's1' + startTurn);
+      ok('فاز ۴: بازپخش تعویق یا پاسخ دیگر از همان کارت موعد تازه را عوض نمی‌کند',
+        deferredUntil !== '2026-10-10 10:00' && startRow.next === deferredUntil && !startRow.start && slotWrites === before &&
+        TG_OUTBOX.filter(function (o) { return /نسخهٔ قبلی/.test(o.text); }).length === 2);
+
+      var heldSnapshot = Object.assign({}, startRow);
+      var savedTherapist = tgTherChatByName_;
+      tgTherChatByName_ = function () { return '7001'; };
+      TG_OUTBOX = [];
+      try {
+        var askedAt = new Date('2026-10-20T13:00:00+03:30');
+        ok('فاز ۴: برای همان موعد تنها یک کارت تازه ساخته می‌شود',
+          tgMtAskStart_(heldSnapshot, askedAt) === true && tgMtAskStart_(heldSnapshot, askedAt) === false && TG_OUTBOX.length === 1);
+      } finally { tgTherChatByName_ = savedTherapist; }
+      var freshCallback = TG_OUTBOX[0]?.markup?.inline_keyboard?.[2]?.[0]?.callback_data || '';
+      ok('فاز ۴: کارت تازه شامل نسخهٔ رزرو و موعد جاری است و در محدودیت تلگرام جا می‌شود',
+        freshCallback === 'mt:s0:40:' + startBooking + ':' + tgMeetStartTurn_(startRow.next) && freshCallback.length <= 64);
+      TG_OUTBOX = []; tgOnMeet_(cqd, freshCallback.slice(3));
+      before = slotWrites; tgOnMeet_(cqd, freshCallback.slice(3).replace('s0:', 's1:'));
+      ok('فاز ۴: «ادامه نداد» دلیل می‌پرسد و پاسخ دوم نتیجهٔ قطعی را عوض نمی‌کند',
+        startRow.start === 'نه' && !startRow.next && slotWrites === before &&
+        TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:sr:40:0:' + startBooking) > -1; }));
 
       /* جابه‌جایی */
       var fut4 = v168Day_(Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd'), 5);

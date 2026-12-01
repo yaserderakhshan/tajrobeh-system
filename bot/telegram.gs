@@ -24800,6 +24800,7 @@ function tgMtRead_(row, pre, preMap) {
   }
   var get = function (h, fallback) { return v[map[h] === undefined ? fallback : map[h]] || ''; };
   var dRaw = get('تاریخ اسلات', 1);
+  var nextRaw = get(TG_H_NEXT);
   var iso = (dRaw instanceof Date) ? Utilities.formatDate(dRaw, TG_TZ, 'yyyy-MM-dd') : String(dRaw).trim();
   return {
     row: row,
@@ -24810,7 +24811,8 @@ function tgMtRead_(row, pre, preMap) {
     lead: String(get('لید مرتبط', 7)).trim(),
     event: String(get('رویداد تقویم')).trim(),
     held: String(get(TG_H_HELD)).trim(),
-    next: String(get(TG_H_NEXT)).trim(),
+    next: nextRaw instanceof Date
+      ? Utilities.formatDate(nextRaw, TG_TZ, 'yyyy-MM-dd HH:mm') : String(nextRaw).trim(),
     start: String(get(TG_H_START)).trim(),
     reason: String(get(V168_H_WHY)).trim(),
     startReason: String(get(V168_H_WHY2)).trim(),
@@ -24844,17 +24846,25 @@ function tgMtAsk_(r) {
   return 'desk';
 }
 
-function tgMtAskStart_(r) {
+function tgMtAskStart_(r, now) {
+  const th = tgTherChatByName_(r.ther);
+  const booking = tgMeetCardVersion_(r);
+  const next = Utilities.formatDate(new Date(now.getTime() + 3 * 86400000), TG_TZ, 'yyyy-MM-dd HH:mm');
+  const claim = tgWithMeetSlot_(r.row, th || TG_OWNER_CHAT, booking, function (slot) {
+    if (slot.state !== 'رزرو شده' || slot.held !== 'بله' || slot.start || slot.next !== r.next) return false;
+    tgSlotSet_(r.row, TG_H_NEXT, next, true);
+    return true;
+  });
+  if (!claim.recorded || !th) return false;
   const nm = String(r.lead).split('·')[0].trim() || 'مراجع';
   const t = '🌱 ' + tgEsc_(nm) + ' بعد از معارفه درمان را شروع کرد؟';
+  const suffix = ':' + r.row + ':' + booking + ':' + tgMeetStartTurn_(next);
   const kb = { inline_keyboard: [
-    [{ text: '✅ بله', callback_data: 'mt:s1:' + r.row }],
-    [{ text: '⏳ هنوز معلوم نیست', callback_data: 'mt:s2:' + r.row }],
-    [{ text: '🚫 نه', callback_data: 'mt:s0:' + r.row }]
+    [{ text: '✅ بله', callback_data: 'mt:s1' + suffix }],
+    [{ text: '⏳ هنوز معلوم نیست', callback_data: 'mt:s2' + suffix }],
+    [{ text: '🚫 نه', callback_data: 'mt:s0' + suffix }]
   ] };
-  const th = tgTherChatByName_(r.ther);
-  if (th) { tgSend_(th, t, kb); return 'ther'; }
-  return 'none';
+  return tgIntroNoticeSend_(th, t, kb, 'پیگیری شروع درمان', r.row);
 }
 
 // تیک زمان‌دار
@@ -24901,9 +24911,7 @@ function tgMeetTick(e) {
       if (r.held === 'بله' && !r.start) {
         if (now.getTime() < end.getTime() + TG_START_DAYS * 86400000) continue;
         if (r.next && new Date(r.next).getTime() > now.getTime()) continue;
-        tgMtAskStart_(r);
-        tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(now.getTime() + 3 * 86400000), TG_TZ, 'yyyy-MM-dd HH:mm'));
-        asked++;
+        if (tgMtAskStart_(r, now)) asked++;
         attempted++;
       }
     }
@@ -24915,6 +24923,10 @@ function tgMeetTick(e) {
 function tgMeetCardVersion_(r) {
   const key = JSON.stringify([r.row, r.bookingId || '', r.ther, r.iso, r.hhmm, r.lead]);
   return brHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, key, Utilities.Charset.UTF_8)).slice(0, 16);
+}
+
+function tgMeetStartTurn_(next) {
+  return brHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, next, Utilities.Charset.UTF_8)).slice(0, 12);
 }
 
 function tgMeetCanAnswer_(r, chat) {
@@ -24951,6 +24963,38 @@ function tgClaimMeetOutcome_(row, value, chat, version) {
   });
 }
 
+function tgMeetActorName_(chat, cq, slot) {
+  if (typeof v168MeetActor_ === 'function') return v168MeetActor_(chat, cq, slot).name;
+  const therapist = typeof tgTherByChat_ === 'function' && tgTherByChat_(chat);
+  return therapist ? therapist.name : slot.ther;
+}
+
+function tgClaimMeetStart_(row, chat, version, turn, value, cq) {
+  let outdated = false, actor = '';
+  const claim = tgWithMeetSlot_(row, chat, version, function (r) {
+    if (r.state !== 'رزرو شده' || r.held !== 'بله' || r.start) return false;
+    if (!version || !turn || !r.next || tgMeetStartTurn_(r.next) !== turn) {
+      outdated = true;
+      return false;
+    }
+    actor = tgMeetActorName_(chat, cq, r);
+    const now = new Date();
+    if (value === 'هنوز معلوم نیست') {
+      const next = Utilities.formatDate(new Date(now.getTime() + 5 * 86400000), TG_TZ, 'yyyy-MM-dd HH:mm');
+      tgSlotSet_(row, TG_H_NEXT, next, true);
+    } else {
+      tgSlotSet_(row, TG_H_START, value, true);
+      tgSlotSet_(row, TG_H_NEXT, '');
+    }
+    tgSlotSet_(row, TG_H_HANS, Utilities.formatDate(now, TG_TZ, 'yyyy-MM-dd'));
+    tgSlotSet_(row, TG_H_HWHO, actor);
+    return true;
+  });
+  if (outdated) claim.outdated = true;
+  claim.actor = actor;
+  return claim;
+}
+
 function tgMeetClaimError_(claim) {
   if (claim.busy) return 'ثبت تغییر کامل نشد. کمی بعد دوباره امتحان کنید.';
   if (claim.denied) return 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.';
@@ -24966,15 +25010,20 @@ function tgOnMeet_(cq, rest) {
   if (!Number.isSafeInteger(row) || row < 4) return null;
   const resultValue = act === 'y' ? 'بله' : act === 'n' ? 'مراجع نیامد'
     : act === 'c' ? 'لغو شده بود' : act === 't' ? 'درمانگر نیامد' : '';
-  const claim = resultValue ? tgClaimMeetOutcome_(row, resultValue, chat, p[2]) : { slot: tgMtRead_(row) };
+  const startValue = act === 's1' ? 'بله' : act === 's2' ? 'هنوز معلوم نیست' : act === 's0' ? 'نه' : '';
+  const claim = resultValue ? tgClaimMeetOutcome_(row, resultValue, chat, p[2])
+    : startValue ? tgClaimMeetStart_(row, chat, p[2], p[3], startValue, cq) : { slot: tgMtRead_(row) };
   const error = tgMeetClaimError_(claim);
   if (error) return tgSend_(chat, error);
   const r = claim.slot;
-  if (!resultValue && !tgMeetCanAnswer_(r, chat)) return tgSend_(chat, 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.');
+  if (!resultValue && !startValue && !tgMeetCanAnswer_(r, chat)) return tgSend_(chat, 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.');
   if (resultValue && !claim.recorded) {
     return tgSend_(chat, r.held ? 'نتیجهٔ این معارفه قبلاً ثبت شده است.' : 'این وقت دیگر برای ثبت نتیجه فعال نیست.');
   }
-  const me = (typeof v168MeetActor_ === 'function') ? v168MeetActor_(chat, cq, r).name : ((typeof tgTherByChat_ === 'function' && tgTherByChat_(chat)) ? tgTherByChat_(chat).name : r.ther);
+  if (startValue && !claim.recorded) {
+    return tgSend_(chat, r.start ? 'پاسخ شروع درمان قبلاً ثبت شده است.' : 'پیگیری شروع درمان برای این وقت فعال نیست.');
+  }
+  const me = claim.actor || tgMeetActorName_(chat, cq, r);
   const today = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd');
   const nm = String(r.lead).split('·')[0].trim() || 'مراجع';
   const lrow = tgMtLeadOf_(r.lead);
@@ -25012,25 +25061,16 @@ function tgOnMeet_(cq, rest) {
     return null;
   }
 
-  if (act === 's1' || act === 's2' || act === 's0') {
-    const val = act === 's1' ? 'بله' : (act === 's2' ? 'هنوز معلوم نیست' : 'نه');
-    tgSlotSet_(row, TG_H_START, val);
-    tgSlotSet_(row, TG_H_HANS, today);
-    tgSlotSet_(row, TG_H_HWHO, me);
-    ev('شروع درمان', val);
-    if (act === 's2') {
-      tgSlotSet_(row, TG_H_START, '');
-      tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(Date.now() + 5 * 86400000), TG_TZ, 'yyyy-MM-dd HH:mm'));
-      return tgSend_(chat, 'باشد. پنج روز دیگر دوباره می‌پرسم.');
-    }
-    tgSlotSet_(row, TG_H_NEXT, '');
+  if (startValue) {
+    ev('شروع درمان', startValue);
+    if (act === 's2') return tgSend_(chat, 'باشد. پنج روز دیگر دوباره می‌پرسم.');
     if (lrow >= 2) {
       try {
         if (act === 's1') tgLeadSet_(lrow, { 'شروع درمان؟': 'بله', 'وضعیت': 'شروع درمان' }, me, 'تلگرام', 'پاسخ درمانگر');
         else tgLeadSet_(lrow, { 'نتیجه': 'بعد از معارفه ادامه نداد' }, me, 'تلگرام', 'پاسخ درمانگر');
       } catch (e) {}
     }
-    tgDeskSay_('🌱 ' + tgEsc_(nm) + ' با ' + tgEsc_(r.ther) + ' · شروع درمان: ' + tgEsc_(val) + (code ? ' · ' + tgEsc_(code) : ''));
+    tgDeskSay_('🌱 ' + tgEsc_(nm) + ' با ' + tgEsc_(r.ther) + ' · شروع درمان: ' + tgEsc_(startValue) + (code ? ' · ' + tgEsc_(code) : ''));
     tgSend_(chat, 'ممنون. ثبت شد.');
     if (act === 's0' && typeof v168AfterMeet_ === 'function') v168AfterMeet_(chat, act, row, r, lrow, code);
     return null;
