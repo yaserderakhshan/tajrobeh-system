@@ -5125,8 +5125,9 @@ function tgTakenSet_(vals) {
   for (var i = 0; i < v.length; i++) {
     if (!String(v[i][0]).trim()) continue;
     if (String(v[i][5]).trim() === 'آزاد') continue;
-    if (!(v[i][1] instanceof Date)) continue;
-    set[String(v[i][0]).trim() + '|' + Utilities.formatDate(v[i][1], TG_TZ, 'yyyy-MM-dd') + '|' + tgHHMM_(v[i][3])] = true;
+    const iso = v[i][1] instanceof Date ? Utilities.formatDate(v[i][1], TG_TZ, 'yyyy-MM-dd') : String(v[i][1]).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
+    set[String(v[i][0]).trim() + '|' + iso + '|' + tgHHMM_(v[i][3])] = true;
   }
   return set;
 }
@@ -5197,6 +5198,8 @@ function bookFixTests() {
     ok('ردیف لغوشدهٔ «آزاد» و قاعدهٔ هفتگی همان ساعت: فقط یک پیشنهاد (روی کد قبلی مردود)', key(tgFreeSlots_('')).length === 1, key(tgFreeSlots_('')).length);
     TG_MEM['slotrows'] = [['درمانگر آزمون', dt, 'عصر', '18:00', 'آنلاین', 'آزاد', 'ایران'], ['درمانگر آزمون', dt, 'عصر', '18:00', 'آنلاین', 'رزرو شده', 'ایران']];
     ok('ساعتی که ردیف دیگری رزرو کرده، با ردیف آزاد قدیمی دوباره پیشنهاد نمی‌شود (روی کد قبلی مردود)', key(tgFreeSlots_('')).length === 0);
+    TG_MEM['slotrows'][1][1] = '2026-10-25';
+    ok('تاریخ متنی رزرو هم پیشنهاد هفتگی همان وقت را می‌بندد', key(tgFreeSlots_('')).length === 0);
     TG_MEM['weekrules'] = [];
     TG_MEM['slotrows'] = [['درمانگر آزمون', dt, 'عصر', '18:00', 'آنلاین', 'آزاد', 'ایران']];
     ok('ردیف آزاد یک‌باره بی مرخصی پیشنهاد می‌شود', key(tgFreeSlots_('')).length === 1 && key(tgFreeSlots_(''))[0].row === 4);
@@ -8177,6 +8180,31 @@ function tgApiFeedSave_(p) {
 }
 /* tgApiMe_ به انتهای فایل منتقل شد (v97) و حالا نقش‌ها و اتصال‌ها را هم برمی‌گرداند */
 
+function tgOwnFutureIntro_(chat, requested) {
+  const start = tgSlotUtc_(requested).getTime();
+  if (!Number.isFinite(start) || start <= Date.now()) return false;
+  const sh = tgSS_().getSheetByName(TG_SLOTS);
+  if (!sh) throw new Error('Booking slots sheet is unavailable.');
+  const last = sh.getLastRow();
+  if (last < 4) return false;
+  return sh.getRange(4, 1, last - 3, 8).getValues().some(function (row) {
+    if (String(row[5]).trim() !== 'رزرو شده' || !String(row[7]).trim().endsWith(' · tg:' + String(chat)) ||
+        String(row[0]).trim() !== requested.therapist || tgHHMM_(row[3]) !== requested.hhmm) return false;
+    const iso = row[1] instanceof Date ? Utilities.formatDate(row[1], TG_TZ, 'yyyy-MM-dd') : String(row[1]).trim();
+    return iso === requested.dateIso;
+  });
+}
+
+function tgApiBookReceipt_(s, zone, info, recovered) {
+  const utc = tgSlotUtc_(s);
+  return { ok: true, therapist: s.therapist, about: tgAbout_(info), meet: info.meet || '',
+           dateIso: s.dateIso, hhmm: s.hhmm,
+           day: tgDay_(Utilities.formatDate(utc, zone.tz, 'EEE')),
+           date: tgDateFor_(utc, zone),
+           time: Utilities.formatDate(utc, zone.tz, 'HH:mm'),
+           recovered: recovered };
+}
+
 function tgApiBook_(p) {
   const user = tgVerifyInitData_(p.initData);
   if (!user || !user.id) return { ok: false, error: 'auth' };
@@ -8191,7 +8219,17 @@ function tgApiBook_(p) {
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
     const s = tgBookableSlot_(requested);
     if (s === null) return { ok: false, error: 'busy' };
-    if (!s || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) return { ok: false, error: 'taken' };
+    if (!s || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) {
+      try {
+        if (!TG_DRY && tgOwnFutureIntro_(chat, requested)) {
+          return tgApiBookReceipt_(requested, zone, tgTherapistInfo_()[requested.therapist] || {}, true);
+        }
+      } catch (e) {
+        tgErr_('tgApiBook_ receipt', e);
+        return { ok: false, error: 'busy' };
+      }
+      return { ok: false, error: 'taken' };
+    }
     tgSetVal_('tz', chat, zone.key);
     const name = [user.first_name, user.last_name].filter(String).join(' ').trim() || 'بدون نام';
 
@@ -8235,11 +8273,7 @@ function tgApiBook_(p) {
       (info.meet ? '🔗 لینک جلسه:\n' + tgEsc_(info.meet) : 'لینک جلسه را پیش از موعد پذیرش برایتان می‌فرستد.'),
       { inline_keyboard: [[{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]].concat(lgContinueRows_('sessions')) });
 
-    return { ok: true, therapist: s.therapist, about: tgAbout_(info), meet: info.meet || '',
-             dateIso: s.dateIso, hhmm: s.hhmm,
-             day: tgDay_(Utilities.formatDate(utc, zone.tz, 'EEE')),
-             date: tgDateFor_(utc, zone),
-             time: Utilities.formatDate(utc, zone.tz, 'HH:mm') };
+    return tgApiBookReceipt_(s, zone, info, false);
   } finally { TG_LOCK_HELD = false;
     if (lock) lock.releaseLock();
   }
@@ -31699,9 +31733,11 @@ function tgApiBook2_(p) {
   try {
     var w = tgApiWho_(p);
     if (r && r.ok && w) {
-      if (tk) tgSetVal_('qt', w.chat, tk);
       tgApiCacheDrop_(w.chat);
-      tgEv_('app', 'booked', tk || '-', w.chat);
+      if (!r.recovered) {
+        if (tk) tgSetVal_('qt', w.chat, tk);
+        tgEv_('app', 'booked', tk || '-', w.chat);
+      }
     }
   } catch (e) {}
   return r;

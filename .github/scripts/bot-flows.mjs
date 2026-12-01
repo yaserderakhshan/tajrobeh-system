@@ -225,8 +225,13 @@ export function runFlows(botDir) {
       booked.ok && b.run(`tgFindLead_(7103) === ${pendingLead} && tgLeadRead_(${pendingLead}).booked && __bookingNotices === 1`) &&
       sh.getLastRow() === availableRow && status === 'رزرو شده' && scope === 'هر دو' &&
       String(tag).endsWith('tg:7103') && stamp === 'ثبت پذیرش' && String(note).startsWith('یادداشت قبلی'));
-    chk('رزرو مینی‌اپ: تکرار همان درخواست سطر دوم نمی‌سازد',
-      b.run(`tgApiBook_(${JSON.stringify(oneOff)})`).error === 'taken' && sh.getLastRow() === availableRow);
+    const replay = b.run(`tgApiBook_(${JSON.stringify(oneOff)})`);
+    chk('رزرو مینی‌اپ: تکرار برای همان حساب، همان تأیید را بدون نوشتن و اعلان تازه برمی‌گرداند',
+      replay.ok && replay.recovered && replay.dateIso === booked.dateIso && replay.hhmm === booked.hhmm &&
+      replay.therapist === booked.therapist && sh.getLastRow() === availableRow && b.run('__bookingNotices === 1'));
+    b.run(`tgVerifyInitData_ = function () { return { id: 7109, first_name: 'مراجع دیگر' }; };`);
+    chk('رزرو مینی‌اپ: حساب دیگر نتیجهٔ رزرو را نمی‌گیرد',
+      b.run(`tgApiBook_(${JSON.stringify(oneOff)})`).error === 'taken');
     const another = { ...oneOff, hhmm: '23:27' };
     const nextRow = availableRow + 1;
     b.run(`tgSS_().getSheetByName(TG_SLOTS).getRange(${nextRow}, 1, 1, 10).setValues([[
@@ -237,6 +242,20 @@ export function runFlows(botDir) {
       b.run(`tgApiBook_(${JSON.stringify(another)}).ok && __bookingNotices === 2`) &&
       sh.getRange(nextRow, 6).getValue() === 'رزرو شده' &&
       String(sh.getRange(nextRow, 10).getValue()).includes('وضعیت پرونده را با این نوبت تطبیق دهید'));
+    const interrupted = { ...oneOff, hhmm: '23:37' };
+    const interruptedRow = nextRow + 1;
+    b.run(`tgSS_().getSheetByName(TG_SLOTS).getRange(${interruptedRow}, 1, 1, 10).setValues([[
+      ${JSON.stringify(interrupted.therapist)}, tgSlotUtc_(${JSON.stringify(interrupted)}), 'شب', '23:37', 'آنلاین', 'آزاد', 'هر دو', '', '', ''
+    ]]); tgVerifyInitData_ = function () { return { id: 7105, first_name: 'مراجع نمونه' }; };
+    tgProjectSelfBooking_ = function () { throw new Error('Synthetic stop after slot write'); };`);
+    let lostResponse = false;
+    try { b.run(`tgApiBook_(${JSON.stringify(interrupted)})`); } catch { lostResponse = true; }
+    chk('رزرو مینی‌اپ: قطع بعد از ثبت نوبت و پیش از کش و اعلان، مانع بازیابی همان تأیید نمی‌شود',
+      lostResponse && b.run(`tgApiBook_(${JSON.stringify(interrupted)}).recovered === true && __bookingNotices === 2`) &&
+      sh.getLastRow() === interruptedRow && sh.getRange(interruptedRow, 6).getValue() === 'رزرو شده');
+    b.run(`tgFreeSlotRow_(${interruptedRow}); tgBookableSlot_ = function () { return false; };`);
+    chk('رزرو مینی‌اپ: نوبت لغوشده تأیید بازیابی نمی‌گیرد',
+      b.run(`tgApiBook_(${JSON.stringify(interrupted)}).error === 'taken'`));
   }
   // بازیابی اعلان رزرو روی شیت و شبکهٔ ساختگی
   {
