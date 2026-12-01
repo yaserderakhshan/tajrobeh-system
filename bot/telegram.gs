@@ -18022,82 +18022,118 @@ function tgPayShow_(chat, v) {
 /* ───── خواندن واریزها از بلاک‌چین ───── */
 /* هر واریز تتر به آدرس ما: {tx, net, ms, blk, from, amt} */
 function tgPayFetchTron_(sinceMs) {
-  var url = 'https://api.trongrid.io/v1/accounts/' + tgPaySet_('addr_tron') + '/transactions/trc20?only_to=true&only_confirmed=true&limit=100&contract_address=' + TG_PAY_NETS.TRON.token + '&min_timestamp=' + Math.floor(sinceMs);
+  var address = tgPaySet_('addr_tron');
+  var url = 'https://api.trongrid.io/v1/accounts/' + address + '/transactions/trc20?only_to=true&only_confirmed=true&limit=100&contract_address=' + TG_PAY_NETS.TRON.token + '&min_timestamp=' + Math.floor(sinceMs);
   var j = tgPayHttp_(url), out = [];
   ((j && j.data) || []).forEach(function (d) {
-    if (!d.token_info || d.token_info.address !== TG_PAY_NETS.TRON.token || d.to !== tgPaySet_('addr_tron')) return;
-    out.push({ tx: d.transaction_id, net: 'TRON', ms: Number(d.block_timestamp), blk: '', from: d.from, amt: Number(d.value) / Math.pow(10, TG_PAY_NETS.TRON.dec) });
+    if (!d.token_info || d.token_info.address !== TG_PAY_NETS.TRON.token || d.to !== address) return;
+    out.push({ tx: d.transaction_id, net: 'TRON', to: address, ms: Number(d.block_timestamp), blk: '', from: d.from, amt: Number(d.value) / Math.pow(10, TG_PAY_NETS.TRON.dec) });
   });
   return out;
 }
 function tgPayTopic_(addr) { return '0x000000000000000000000000' + String(addr).replace(/^0x/, '').toLowerCase(); }
 var TG_PAY_T0 = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-function tgPayLogs_(from, to) {
-  var logs = tgPayRpc_('eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: TG_PAY_NETS.BSC.token, topics: [TG_PAY_T0, null, tgPayTopic_(tgPaySet_('addr_bsc'))] }]) || [];
-  return logs.map(function (l) { return { tx: l.transactionHash, net: 'BSC', ms: 0, blk: parseInt(l.blockNumber, 16), from: '0x' + String(l.topics[1]).slice(26), amt: tgPayHexNum_(l.data, TG_PAY_NETS.BSC.dec) }; });
+function tgPayLogs_(from, to, address) {
+  var logs = tgPayRpc_('eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: TG_PAY_NETS.BSC.token, topics: [TG_PAY_T0, null, tgPayTopic_(address)] }]);
+  if (!Array.isArray(logs)) throw new Error('BSC logs unavailable');
+  return logs.map(function (l) { return { tx: l.transactionHash, net: 'BSC', to: address, ms: 0, blk: parseInt(l.blockNumber, 16), from: '0x' + String(l.topics[1]).slice(26), amt: tgPayHexNum_(l.data, TG_PAY_NETS.BSC.dec) }; });
 }
-/* BSC: از آخرین بلاکِ خوانده‌شده تا ۲۰ بلاک قبل از آخر؛ هر بار حداکثر ۴۰۰۰ بلاک (سرویس عمومی بیشتر نمی‌دهد) */
-/* v166.31 (گزارش ۳.۱): پیش از این اگر فاصله از ۸۰۰۰ بلاک (حدود هفت ساعت) بیشتر می‌شد، از ۴۰۰۰ بلاک آخر شروع می‌کرد و
-   واریزهای بینِ آن گم می‌شد. حالا از بلاکِ ثبت‌شده هنگام ساخت مبلغ فاکتورهای باز شروع می‌کند و در هر تیک تا ۱۰ تکه جلو می‌رود. */
+function tgPayBscCursor_() {
+  var value = TG_DRY ? TG_MEM['bsclast'] : PropertiesService.getScriptProperties().getProperty('bsc_last');
+  return Number(value) || 0;
+}
+/* فقط خواندن بلاک‌ها. نشانگر پس از رسیدگی موفق به این دسته ذخیره می‌شود. */
 function tgPayFetchBsc_(minBlk) {
-  var p = TG_DRY ? null : PropertiesService.getScriptProperties();
   var head = parseInt(tgPayRpc_('eth_blockNumber', []), 16), safe = head - TG_PAY_NETS.BSC.conf;
-  var last = Number(TG_DRY ? (TG_MEM['bsclast'] || 0) : (p.getProperty('bsc_last') || 0));
+  if (!Number.isSafeInteger(head) || safe < 1) throw new Error('BSC head unavailable');
+
+  var address = tgPaySet_('addr_bsc');
   var floor = Number(minBlk) > 0 ? Number(minBlk) - 5 : safe - 4000;
-  if (!last || last < floor - 1) last = floor - 1;
+  var last = tgPayBscCursor_();
+  if (!last || last < floor - 1) last = Math.max(0, floor - 1);
   var out = [], chunks = 0;
   while (last < safe && chunks < 10) {
     var to = Math.min(safe, last + 4000);
-    out = out.concat(tgPayLogs_(last + 1, to));
+    out = out.concat(tgPayLogs_(last + 1, to, address));
     last = to; chunks++;
   }
-  if (TG_DRY) TG_MEM['bsclast'] = last; else p.setProperty('bsc_last', String(last));
-  return out;
+  return { transfers: out, cursor: chunks ? last : 0, address: address };
 }
-/* تطبیق واریزها با فاکتورهای باز و ثبت در «تراکنش‌ها» */
+function tgPayOpenInvoices_(rows, now, lateMs) {
+  return rows.map(function (r, i) { return { row: i + 2, v: r }; }).filter(function (item) {
+    var r = item.v;
+    return (r[TG_PC.st - 1] === TG_PST.wait || r[TG_PC.st - 1] === TG_PST.exp) && Number(r[TG_PC.end - 1]) + lateMs > now;
+  });
+}
 function tgPayTick(e) {
   if (ciPaused_(e, 'tgPayTick', 'skip')) return;
-  var rs0 = Date.now(); try {   /* v166.18: سنجش زمان اجرا (بدنه بی‌تغییر) */
-  if (!TG_DRY && !PropertiesService.getScriptProperties().getProperty('pay_open')) return 0;
-  /* v162: قفل اسکریپت فقط هنگام تأیید. قبلاً خواندن فاکتورها و پرسیدن از شبکهٔ ترون زیر قفل بود
-     و هر دقیقه چند ثانیه همهٔ کارهای قفل‌دار بات منتظر می‌ماندند. */
-  var inv = tgFinTab_('inv'), rows = inv.rows(), now = tgPayNow_(), lateMs = Number(tgPaySet_('late_hours') || 24) * 3600000;
-  var open = [];
-  rows.forEach(function (r, i) {
-    if ((r[TG_PC.st - 1] === TG_PST.wait || r[TG_PC.st - 1] === TG_PST.exp) && Number(r[TG_PC.end - 1]) + lateMs > now) open.push({ row: i + 2, v: r });
-    if (r[TG_PC.st - 1] === TG_PST.wait && Number(r[TG_PC.end - 1]) < now) inv.set(i + 2, TG_PC.st, TG_PST.exp);
-  });
-  if (!open.length) { tgPayOpenCount_(null); return 0; }
-  var got = [];
-  if (open.some(function (o) { return o.v[TG_PC.net - 1] === 'TRON'; })) {
-    var since = Math.min.apply(null, open.filter(function (o) { return o.v[TG_PC.net - 1] === 'TRON'; }).map(function (o) { return Number(o.v[TG_PC.start - 1]); })) - 120000;
-    try { got = got.concat(tgPayFetchTron_(since)); } catch (e) { tgErr_('pay tron: ' + e); }
-  }
-  if (open.some(function (o) { return o.v[TG_PC.net - 1] === 'BSC'; })) {
-    var minBlk = Math.min.apply(null, open.filter(function (o) { return o.v[TG_PC.net - 1] === 'BSC' && Number(o.v[TG_PC.blk - 1]) > 0; }).map(function (o) { return Number(o.v[TG_PC.blk - 1]); }).concat([Infinity]));
-    try { got = got.concat(tgPayFetchBsc_(isFinite(minBlk) ? minBlk : 0)); } catch (e) { tgErr_('pay bsc: ' + e); }
-  }
-  if (!got.length) return 0;
-  var lock = TG_DRY ? null : LockService.getScriptLock();
-  if (lock && !lock.tryLock(5000)) return 0;
+  var rs0 = Date.now();
   try {
-    var seen = {}; tgFinTab_('tx').rows().forEach(function (r) { seen[tgPayTxKey_(r[0])] = 1; });
-    var n = 0;
-    got.forEach(function (g) {
-      if (seen[tgPayTxKey_(g.tx)]) return; seen[tgPayTxKey_(g.tx)] = 1;
-      var m = null;
-      open.forEach(function (o) {
-        if (m || o.v[TG_PC.net - 1] !== g.net || o.done) return;
-        if (Math.abs(Number(o.v[TG_PC.usdt - 1]) - g.amt) > 0.005) return;
-        if (g.net === 'TRON' && g.ms < Number(o.v[TG_PC.start - 1]) - 60000) return;
-        if (g.net === 'BSC' && o.v[TG_PC.blk - 1] && g.blk < Number(o.v[TG_PC.blk - 1]) - 5) return;
-        m = o;
+    if (!TG_DRY && !PropertiesService.getScriptProperties().getProperty('pay_open')) return 0;
+    var inv = tgFinTab_('inv'), rows = inv.rows(), now = tgPayNow_();
+    var lateMs = Number(tgPaySet_('late_hours') || 24) * 3600000;
+    var open = tgPayOpenInvoices_(rows, now, lateMs);
+    var expires = rows.some(function (r) { return r[TG_PC.st - 1] === TG_PST.wait && Number(r[TG_PC.end - 1]) < now; });
+    var got = [], bsc = null;
+    if (open.some(function (o) { return o.v[TG_PC.net - 1] === 'TRON'; })) {
+      var since = Math.min.apply(null, open.filter(function (o) { return o.v[TG_PC.net - 1] === 'TRON'; }).map(function (o) { return Number(o.v[TG_PC.start - 1]); })) - 120000;
+      try { got = got.concat(tgPayFetchTron_(since)); } catch (e) { tgErr_('pay tron: ' + e); }
+    }
+    if (open.some(function (o) { return o.v[TG_PC.net - 1] === 'BSC'; })) {
+      var minBlk = Math.min.apply(null, open.filter(function (o) { return o.v[TG_PC.net - 1] === 'BSC' && Number(o.v[TG_PC.blk - 1]) > 0; }).map(function (o) { return Number(o.v[TG_PC.blk - 1]); }).concat([Infinity]));
+      try { bsc = tgPayFetchBsc_(isFinite(minBlk) ? minBlk : 0); } catch (e) { tgErr_('pay bsc: ' + e); }
+    }
+    if (!got.length && !(bsc && bsc.cursor) && !expires && open.length) return 0;
+
+    var lock = tgLock_();
+    if (lock && !lock.tryLock(5000)) return 0;
+    try {
+      // نتیجهٔ تأیید دستی یا تغییر فاکتور در مدت خواندن زنجیره را دوباره از دفتر بخوان.
+      rows = inv.rows();
+      now = tgPayNow_();
+      open = tgPayOpenInvoices_(rows, now, lateMs);
+      expires = false;
+      rows.forEach(function (r, i) {
+        if (r[TG_PC.st - 1] !== TG_PST.wait || !(Number(r[TG_PC.end - 1]) < now)) return;
+        inv.set(i + 2, TG_PC.st, TG_PST.exp);
+        expires = true;
       });
-      if (m) { m.done = true; tgPayConfirm_(inv, m.row, m.v, g); n++; }
-      else tgPayLedger_(g, '', 'بی‌فاکتور', 'مبلغ با هیچ فاکتور بازی نخواند');
-    });
-    return n;
-  } finally { if (lock) lock.releaseLock(); }
+      if (!open.length) tgPayOpenCount_(null);
+      if (bsc && bsc.address === tgPaySet_('addr_bsc')) got = got.concat(bsc.transfers);
+      else bsc = null;
+
+      var n = 0;
+      if (got.length) {
+        var seen = Object.create(null);
+        tgFinTab_('tx').rows().forEach(function (r) { seen[tgPayTxKey_(r[0])] = true; });
+        var allocated = Object.create(null);
+        rows.forEach(function (r) { var key = tgPayTxKey_(r[TG_PC.tx - 1]); if (key) allocated[key] = r[0]; });
+        got.forEach(function (g) {
+          var key = tgPayTxKey_(g.tx);
+          if (!key || seen[key]) return;
+          seen[key] = true;
+          if (allocated[key]) {
+            tgPayLedger_(g, allocated[key], 'بازبینی', 'فاکتور قبلاً تراکنش را دارد؛ وضعیت دفتر بررسی شود');
+            return;
+          }
+          var m = open.find(function (o) {
+            var v = o.v;
+            if (o.done || v[TG_PC.net - 1] !== g.net || v[TG_PC.addr - 1] !== g.to) return false;
+            if (!(Math.abs(Number(v[TG_PC.usdt - 1]) - g.amt) <= 0.005)) return false;
+            if (g.net === 'TRON' && g.ms < Number(v[TG_PC.start - 1]) - 60000) return false;
+            return g.net !== 'BSC' || !v[TG_PC.blk - 1] || g.blk >= Number(v[TG_PC.blk - 1]) - 5;
+          });
+          if (m) { m.done = true; tgPayConfirm_(inv, m.row, m.v, g); n++; }
+          else tgPayLedger_(g, '', 'بی‌فاکتور', 'مبلغ با هیچ فاکتور بازی نخواند');
+        });
+      }
+      if (!TG_DRY && (got.length || expires)) SpreadsheetApp.flush();
+      if (bsc && bsc.cursor > tgPayBscCursor_()) {
+        if (TG_DRY) TG_MEM['bsclast'] = bsc.cursor;
+        else PropertiesService.getScriptProperties().setProperty('bsc_last', String(bsc.cursor));
+      }
+      return n;
+    } finally { if (lock) lock.releaseLock(); }
   } finally { tgRunStat_('tgPayTick', rs0); }
 }
 function tgPayLedger_(g, invId, st, note) {
@@ -18354,6 +18390,56 @@ function tgPayTests() {
     tgPayCb_('900', 'o:P5');
     ok('دکمهٔ «شبکهٔ دیگر» فاکتور لغوشده را باز نمی‌کند', TG_MEM['fin:inv'][TG_MEM['fin:inv'].length - 1][TG_PC.st - 1] === TG_PST.cancel);
     ok('کلید تراکنش: حروف و 0x یکسان', tgPayTxKey_('0xABCdef') === tgPayTxKey_('abcDEF'));
+    var beforeCursor = TG_MEM.bsclast;
+    var quote = v3.slice();
+    quote[0] = 'P6';
+    quote[TG_PC.st - 1] = TG_PST.wait;
+    quote[TG_PC.tx - 1] = '';
+    quote[TG_PC.end - 1] = String(TG_MEM.now + 3600000);
+    TG_MEM['fin:inv'].push(quote);
+    var transfer = TG_MEM.http['eth_getLogs'].result[0];
+    TG_MEM.http['eth_blockNumber'].result = '0x' + (1001000).toString(16);
+    transfer.transactionHash = '0xFA66';
+    transfer.blockNumber = '0x' + (1000900).toString(16);
+    var actualLock = tgLock_;
+    try {
+      tgLock_ = function () { return { tryLock: function () { return false; } }; };
+      ok('تتر BSC: انتظار قفل نشانگر بلاک را جلو نمی‌برد', tgPayTick() === 0 && TG_MEM.bsclast === beforeCursor &&
+        quote[TG_PC.st - 1] === TG_PST.wait);
+    } finally { tgLock_ = actualLock; }
+    var actualLogs = TG_MEM.http['eth_getLogs'];
+    TG_MEM.http['eth_getLogs'] = { result: null };
+    tgPayTick();
+    ok('تتر BSC: پاسخ ناقص خواندن بلاک نشانگر را جلو نمی‌برد', TG_MEM.bsclast === beforeCursor);
+    TG_MEM.http['eth_getLogs'] = actualLogs;
+    var actualConfirm = tgPayConfirm_;
+    try {
+      tgPayConfirm_ = function () { throw new Error('test write interruption'); };
+      try { tgPayTick(); } catch (eTick) { if (eTick.message !== 'test write interruption') throw eTick; }
+      ok('تتر BSC: قطع نوشتن نشانگر را دست‌نخورده نگه می‌دارد', TG_MEM.bsclast === beforeCursor);
+    } finally { tgPayConfirm_ = actualConfirm; }
+    TG_OUTBOX = [];
+    ok('تتر BSC: پس از بازپخش پرداخت و نشانگر یک‌بار ثبت می‌شوند', tgPayTick() === 1 &&
+      quote[TG_PC.tx - 1] === '0xFA66' && TG_MEM.bsclast === 1000980 &&
+      TG_MEM['fin:tx'].filter(function (r) { return r[0] === '0xFA66'; }).length === 1);
+    var concurrent = quote.slice();
+    concurrent[0] = 'P7';
+    concurrent[TG_PC.st - 1] = TG_PST.wait;
+    concurrent[TG_PC.tx - 1] = '';
+    TG_MEM['fin:inv'].push(concurrent);
+    TG_MEM.http['eth_blockNumber'].result = '0x' + (1001500).toString(16);
+    transfer.transactionHash = '0xFA77';
+    transfer.blockNumber = '0x' + (1001400).toString(16);
+    TG_MEM.http['eth_getLogs'] = function () {
+      concurrent[TG_PC.st - 1] = TG_PST.paid;
+      concurrent[TG_PC.tx - 1] = 'already-confirmed';
+      return actualLogs;
+    };
+    TG_OUTBOX = [];
+    ok('تتر BSC: تأیید هم‌زمان، شناسهٔ پرداخت فاکتور را عوض نمی‌کند', tgPayTick() === 0 &&
+      concurrent[TG_PC.tx - 1] === 'already-confirmed' &&
+      TG_MEM['fin:tx'].some(function (r) { return r[0] === '0xFA77' && !r[7]; }));
+
   } catch (e) { fail++; out.push('❌ خطا: ' + (e.message || e) + ' ' + (e.stack || '').split('\n')[1]); }
   TG_DRY = was; TG_OUTBOX = []; TG_MEM = {};
   return { pass: pass, fail: fail, text: out.join('\n') };
