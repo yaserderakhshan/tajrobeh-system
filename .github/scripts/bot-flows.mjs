@@ -209,13 +209,34 @@ export function runFlows(botDir) {
       ${JSON.stringify(oneOff.therapist)}, tgSlotUtc_(${JSON.stringify(oneOff)}), 'شب', '23:17', 'آنلاین', 'آزاد',
       'هر دو', '', 'ثبت پذیرش', 'یادداشت قبلی'
     ]]); tgVerifyInitData_ = function () { return { id: 7103, first_name: 'مراجع نمونه' }; };`);
+    b.run(`var __slotWriter = tgWriteSlot_, __bookingNotices = 0;
+      tgNotifyTherapist_ = function () { __bookingNotices++; return true; };
+      tgWriteSlot_ = function () { throw new Error('Synthetic slot write failure'); };`);
+    let failedBeforeBooking = false;
+    try { b.run(`tgApiBook_(${JSON.stringify(oneOff)})`); } catch { failedBeforeBooking = true; }
+    const pendingLead = b.run('tgFindLead_(7103)');
+    chk('رزرو مینی‌اپ: قطع پیش از ثبت نوبت، پرونده را باز و بدون اعلان نگه می‌دارد',
+      failedBeforeBooking && pendingLead >= 2 && b.run(`!tgLeadRead_(${pendingLead}).booked && __bookingNotices === 0`) &&
+      sh.getRange(availableRow, 6).getValue() === 'آزاد');
+    b.run('tgWriteSlot_ = __slotWriter');
     const booked = b.run(`tgApiBook_(${JSON.stringify(oneOff)})`);
     const [status, scope, tag, stamp, note] = sh.getRange(availableRow, 6, 1, 5).getValues()[0];
     chk('رزرو مینی‌اپ: وقت یک‌باره روی همان ردیف همراه با مراجع و یادداشت ثبت می‌شود',
-      booked.ok && sh.getLastRow() === availableRow && status === 'رزرو شده' && scope === 'هر دو' &&
+      booked.ok && b.run(`tgFindLead_(7103) === ${pendingLead} && tgLeadRead_(${pendingLead}).booked && __bookingNotices === 1`) &&
+      sh.getLastRow() === availableRow && status === 'رزرو شده' && scope === 'هر دو' &&
       String(tag).endsWith('tg:7103') && stamp === 'ثبت پذیرش' && String(note).startsWith('یادداشت قبلی'));
     chk('رزرو مینی‌اپ: تکرار همان درخواست سطر دوم نمی‌سازد',
       b.run(`tgApiBook_(${JSON.stringify(oneOff)})`).error === 'taken' && sh.getLastRow() === availableRow);
+    const another = { ...oneOff, hhmm: '23:27' };
+    const nextRow = availableRow + 1;
+    b.run(`tgSS_().getSheetByName(TG_SLOTS).getRange(${nextRow}, 1, 1, 10).setValues([[
+      ${JSON.stringify(another.therapist)}, tgSlotUtc_(${JSON.stringify(another)}), 'شب', '23:27', 'آنلاین', 'آزاد', 'هر دو', '', '', ''
+    ]]); tgVerifyInitData_ = function () { return { id: 7104, first_name: 'مراجع نمونه' }; };
+    tgApplySelfBooking_ = function () { throw new Error('Synthetic lead update failure'); };`);
+    chk('رزرو مینی‌اپ: پس از ثبت نوبت، خطای تغییر وضعیت پرونده به پذیرش علامت داده می‌شود و تأیید صادر می‌شود',
+      b.run(`tgApiBook_(${JSON.stringify(another)}).ok && __bookingNotices === 2`) &&
+      sh.getRange(nextRow, 6).getValue() === 'رزرو شده' &&
+      String(sh.getRange(nextRow, 10).getValue()).includes('وضعیت پرونده را با این نوبت تطبیق دهید'));
   }
   // ۹) کارت و شبای ساختمان از نقش «روان‌پزشکی» در تب «افراد» (v166.19)؛ همه ساختگی
   {
