@@ -95,8 +95,8 @@ function tjp_bridge_city_permission($request) {
     }
     $key = defined('TJ_BRIDGE_PROFILE_CITY_SECRET') ? TJ_BRIDGE_PROFILE_CITY_SECRET : '';
     $method = $request->get_method();
-    $timestamp = (string) $request->get_header('X-Tajrobeh-Profile-Timestamp');
-    $signature = (string) $request->get_header('X-Tajrobeh-Profile-Signature');
+    $timestamp = (string) $request->get_header('Tajrobeh-Profile-Timestamp');
+    $signature = (string) $request->get_header('Tajrobeh-Profile-Signature');
     $raw = $method === 'POST' ? $request->get_body() : (string) ($_SERVER['QUERY_STRING'] ?? '');
     if (!is_string($key) || strlen($key) < 32 || strlen($raw) > 4096
         || !preg_match('/\A[0-9]{10}\z/', $timestamp) || abs(time() - (int) $timestamp) > 300

@@ -32,7 +32,13 @@ class CityTestRequest {
     function __construct(private $method, private $body, private $timestamp, private $signature) {}
     function get_method() { return $this->method; }
     function get_body() { return $this->body; }
-    function get_header($key) { return $key === 'X-Tajrobeh-Profile-Timestamp' ? $this->timestamp : $this->signature; }
+    function get_header($key) {
+        return match (strtolower($key)) {
+            'tajrobeh-profile-timestamp' => $this->timestamp,
+            'tajrobeh-profile-signature' => $this->signature,
+            default => '',
+        };
+    }
 }
 
 class CityTestDatabase {
@@ -99,6 +105,10 @@ function check($condition, $case) {
 function expect_error($result, $code, $status) {
     check($result instanceof WP_Error && $result->code === $code && $result->data['status'] === $status, $code);
 }
+
+$vector = request('GET', receipt_query(FIRST), null, '1800000000');
+check($vector->get_header('Tajrobeh-Profile-Signature') ===
+    'v1=caa6c0e0a48ddd67a4ccb017641d19ae0b9d2bbb414b142ba35946e11f799309', 'shared signed receipt lookup vector');
 
 $first = write_body(FIRST, null, 'Town One', 'Town Two');
 expect_error(run_request(request('POST', $first)), 'bridge_profile_disabled', 404);
