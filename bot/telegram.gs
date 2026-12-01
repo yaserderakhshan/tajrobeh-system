@@ -14518,8 +14518,12 @@ function tgPqEntry_(chat, only) {
   var st = { id: id, w: w, name: who.name, todo: todo, i: 0, pick: [], n: list.length, ther: !!who.ther };
   if (!todo.length) {
     tgPqSet_(chat, st);
+    var buttons = [[{ text: '✏️ از اول', callback_data: 'pq:re' }], [{ text: '🌐 سایت تجربه', url: TG_PQ_SITE }]];
+    if (st.ther && w.indexOf('T') > -1 && typeof prqCityViewEnabled_ === 'function' && prqCityViewEnabled_()) {
+      buttons.unshift([{ text: 'ویرایش شهر', callback_data: 'pq:f:city' }]);
+    }
     return tgSend_(chat, '✅ همهٔ پرسش‌ها را جواب داده‌اید یا رد کرده‌اید. اگر بخواهید از اول مرورشان کنید:',
-      { inline_keyboard: [[{ text: '✏️ از اول', callback_data: 'pq:re' }], [{ text: '🌐 سایت تجربه', url: TG_PQ_SITE }]] });
+      { inline_keyboard: buttons });
   }
   tgPqSet_(chat, st);
   tgSend_(chat, w === 'D' ? T_PQ_INTRO_D : (w === 'K' ? T_PQ_INTRO_K : T_PQ_INTRO_T));
@@ -14544,9 +14548,11 @@ function tgPqField_(chat, k) {
   if (!w) { tgSend_(chat, T_PQ_NOID); return; }
   if (!q || !q.w.split('').some(function (c) { return w.indexOf(c) > -1; })) return tgSend_(chat, 'این پرسش دیگر باز نیست. «' + TG_PQ_BTN + '» را بزنید.');
   var id = tgPqId_(who);
-  tgPqRec_(id, true, { name: who.name, roles: w, chat: String(chat), src: who.ther ? 'درمانگران' : 'افراد', status: 'در حال تکمیل', started: tgPqNow_() });
+  var row = tgPqRec_(id, true, { name: who.name, roles: w, chat: String(chat), src: who.ther ? 'درمانگران' : 'افراد', status: 'در حال تکمیل', started: tgPqNow_() });
   var st = { id: id, w: w, name: who.name, todo: [k], i: 0, pick: [], n: 1, ther: !!who.ther };
-  return tgPqAsk_(chat, st);
+  var prefix = k === 'city' && st.ther && typeof prqCityPrompt_ === 'function'
+    ? prqCityPrompt_(chat, row && String(row.v.city || '').trim()) : '';
+  return tgPqAsk_(chat, st, prefix);
 }
 
 function tgPqHasPhoto_(name) {
@@ -14604,12 +14610,12 @@ function tgPqCur_(st) {
   return null;
 }
 
-function tgPqAsk_(chat, st) {
+function tgPqAsk_(chat, st, prefix) {
   var q = tgPqCur_(st);
   tgPqSet_(chat, st);
   if (!q) return tgPqFinish_(chat, st);
   var head = '<b>' + tgFa_(st.i + 1) + ' از ' + tgFa_(st.todo.length) + '</b> · ' + tgEsc_(q.l);
-  return tgSend_(chat, head + '\n\n' + tgEsc_(q.a), tgPqKb_(q, st));
+  return tgSend_(chat, head + '\n\n' + (prefix || '') + tgEsc_(q.a), tgPqKb_(q, st));
 }
 
 /* پاسخ را ذخیره می‌کند و اثرهای جانبی‌اش را هم (عکس در تب درمانگران، دانشگاه در تب افراد) */
@@ -14962,7 +14968,7 @@ function tgPqSetup() {
 function tgPqTests() {
   var out = [], pass = 0, fail = 0;
   function ok(n, c) { c ? pass++ : fail++; out.push((c ? '✅ ' : '❌ ') + n); }
-  var wasDry = TG_DRY, wasTher = TG_DRY_THER;
+  var wasDry = TG_DRY, wasTher = TG_DRY_THER, wasCfg = TG_CFG_;
   TG_DRY = true;
   function said() { return TG_OUTBOX.filter(function (x) { return x.kind === 'msg'; }).map(function (x) { return x.text + ' ' + JSON.stringify(x.markup || ''); }).join('\n'); }
   function reset() { TG_OUTBOX = []; TG_MEM = {}; }
@@ -15070,11 +15076,28 @@ function tgPqTests() {
     reset(); TG_MEM['person'] = null; TG_DRY_THER = null;
     tgPqEntry_(904);
     ok('ناشناس راهنمای اتصال می‌گیرد', said().indexOf('پیدا نکردم') > -1);
+    reset(); TG_DRY_THER = { name: 'درمانگر تست', chat: '901', row: 9 };
+    TG_CFG_ = { BRIDGE_CONFIRMED_PROFILE_CITY: '1' };
+    TG_MEM['br:token'] = 'synthetic';
+    TG_MEM['prq:getresp'] = { code: 200, text: '{"city":"شهر بریج","revision":null}' };
+    var cityRow = tgPqId_(tgPqWho_(901));
+    tgPqRec_(cityRow, true, { city: 'شهر بات' });
+    tgPqField_(901, 'city');
+    ok('بازکردن مستقیم شهر، مقدار بریج و بات را جدا نشان می‌دهد و هاب را عوض نمی‌کند',
+       /شهر بریج/.test(said()) && /شهر بات/.test(said()) && tgPqRec_(cityRow, false).v.city === 'شهر بات');
+    tgPqField_(901, 'title');
+    ok('فیلد دیگر درخواست خواندن شهر نمی‌زند', TG_MEM['prq:reqs'].length === 1);
+    var answered = {};
+    tgPqList_('T').forEach(function (q) { answered[q.k] = 'نمونه'; });
+    tgPqPut_(cityRow, answered);
+    TG_OUTBOX = []; tgPqEntry_(901, 'W');
+    ok('پروفایل کامل دکمهٔ مستقیم ویرایش شهر دارد و صفحهٔ ورودی درخواست شبکه نمی‌زند',
+       /pq:f:city/.test(said()) && TG_MEM['prq:reqs'].length === 1);
     ok('خروج با دکمهٔ منو', tgPqIsExit_('📊 هفتهٔ من') && !tgPqIsExit_('روان‌شناس بالینی') && !tgPqIsExit_(TG_PQ_BTN));
     ok('تعریف پرسش‌ها کلید تکراری ندارد', (function () { var s = {}; for (var i = 0; i < TG_PQ.length; i++) { if (s[TG_PQ[i].k]) return false; s[TG_PQ[i].k] = 1; } return true; })());
     ok('هیچ متن پرسشی خط تیرهٔ وسط جمله ندارد', TG_PQ.every(function (q) { return !/[—–]/.test(q.a + q.l); }));
   } catch (e) { ok('بدون خطا: ' + e, false); }
-  TG_DRY = wasDry; TG_DRY_THER = wasTher; TG_OUTBOX = []; TG_MEM = {};
+  TG_DRY = wasDry; TG_DRY_THER = wasTher; TG_CFG_ = wasCfg; TG_OUTBOX = []; TG_MEM = {};
   return { pass: pass, fail: fail, text: out.join('\n') };
 }
 

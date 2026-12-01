@@ -8,6 +8,7 @@
  * خواندن وضعیت کلید از GET جداگانه است و انتشار را از دریافت اولیه متمایز می‌کند.
  */
 var PRQ_URL_DEF = 'https://bridge.tajrobeh.life/api/v2/legacy/bot-profile-changes';   /* قرارداد نهایی D6 ۰۴:۵۵: مسیرهای Legacy (نه /v2/bot) */
+var PRQ_CITY_URL = 'https://bridge.tajrobeh.life/api/v2/legacy/bot-confirmed-profile-city';
 var PRQ_PENDING_PREFIX = 'PRQ_PENDING_';
 var PRQ_STATUS_URL_LIMIT = 2000;
 function prqDry_() { return typeof TG_DRY !== 'undefined' && TG_DRY; }
@@ -45,6 +46,31 @@ function prqSign_(text, read) {
   var msg = (read ? 'legacy-profile-changes-read.v1:' : 'legacy-profile-changes.v1:') + ts + ':' + text;
   if (prqDry_()) (TG_MEM['prq:signed'] = TG_MEM['prq:signed'] || []).push(msg);
   return { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(msg, sec) };
+}
+/* فقط هنگام باز کردن مستقیم سؤال شهر. شمارهٔ چت داخل نشانی یا لاگ نمی‌رود. */
+function prqCityViewEnabled_() { return String(cfg_('BRIDGE_CONFIRMED_PROFILE_CITY', '')) === '1'; }
+function prqConfirmedCity_(chat) {
+  if (!prqCityViewEnabled_() || !/^[1-9][0-9]{0,18}$/.test(String(chat))) return null;
+  var sec = brHandoffSecret_();
+  if (!sec) return null;
+  var ts = String(Math.floor((prqDry_() && TG_MEM['prq:now'] ? Number(TG_MEM['prq:now']) : Date.now()) / 1000));
+  var msg = 'legacy-confirmed-profile-city.v1:' + ts + ':chatId=' + chat;
+  var headers = { 'Tajrobeh-Chat-Id': String(chat), 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(msg, sec) };
+  var res = prqHttp_('get', PRQ_CITY_URL, '', headers);
+  if (res.code !== 200 || res.text.length > 1024) return null;
+  var data; try { data = JSON.parse(res.text); } catch (e) { return null; }
+  if (!data || Object.keys(data).length !== 2 ||
+      !(data.city === null || (typeof data.city === 'string' && data.city.length > 0 && data.city.length <= 100)) ||
+      !(data.revision === null || (typeof data.revision === 'string' &&
+        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.revision)))) return null;
+  return { city: data.city, revision: data.revision };
+}
+function prqCityPrompt_(chat, draft) {
+  var confirmed = prqConfirmedCity_(chat);
+  if (!confirmed) return '';
+  var lines = ['شهر تأییدشده در بریج · ' + (confirmed.city === null ? 'ثبت نشده' : tgEsc_(confirmed.city))];
+  if (draft && draft !== confirmed.city) lines.push('مقدار ذخیره‌شده در بات · ' + tgEsc_(draft));
+  return lines.join('\n') + '\n\n';
 }
 /* ← {state:'ok'|'skip'|'fail', by:{key:{result,reason}}}. ok = رسید ۲۰۰ و همهٔ key ها در رسید. تلاش دوباره فقط برای خطای انتقال (fail). */
 function prqPost_(items) {
@@ -195,6 +221,22 @@ function prqTests() {
     ok('صف پل: فقط فیلد عوض‌شده با قدیم و جدید و at ISO', it.length === 2 && it[0].fieldKey === 'title' && it[0].oldValue === 'قدیم' && it[0].newValue === 'جدید' && it[1].oldValue === '' && /^2026-11-15T06:00:00/.test(it[0].at) && it[0].telegramChatId === '901');
     ok('صف پل: key ایدمپوتنت و ثابت، هر فیلد جدا', it[0].key === prqItems_(v, snap, ['title'], 901, Date.UTC(2026, 10, 15, 6, 0))[0].key && it[0].key !== it[1].key && it[0].key.length === 32);
     ok('صف پل: کلید خاموش', prqOn_() === false);
+    ok('شهر تأییدشده: کلید خاموش، بدون تماس شبکه', prqConfirmedCity_('901') === null && !TG_MEM['prq:reqs']);
+    TG_CFG_ = { BRIDGE_CONFIRMED_PROFILE_CITY: '1' };
+    TG_MEM['prq:now'] = Date.UTC(2026, 10, 15, 6, 0);
+    TG_MEM['prq:getresp'] = { code: 200, text: JSON.stringify({ city: 'شهر نمونه', revision: null }) };
+    var cityPrompt = prqCityPrompt_('901', 'پیش‌نویس <نمونه>'), cityCall = TG_MEM['prq:reqs'][0];
+    ok('شهر تأییدشده: فقط درخواست مستقیم، امضا با دامنه‌ جدا و شناسه در سرآیند', cityCall.url === PRQ_CITY_URL &&
+       cityCall.h['Tajrobeh-Chat-Id'] === '901' &&
+       cityCall.h['Tajrobeh-Signature'] === brSign_('legacy-confirmed-profile-city.v1:' + cityCall.h['Tajrobeh-Timestamp'] + ':chatId=901', brHandoffSecret_()));
+    ok('شهر تأییدشده: مقدار بریج از پیش‌نویس پاک‌شده برای نمایش جداست', /شهر نمونه/.test(cityPrompt) && /پیش‌نویس &lt;نمونه&gt;/.test(cityPrompt));
+    TG_MEM['prq:getresp'] = { code: 200, text: '{"city":null,"revision":null}' };
+    ok('شهر تأییدشده: مقدار تهی از قطع ارتباط متمایز است', /ثبت نشده/.test(prqCityPrompt_('901', '')));
+    TG_MEM['prq:getresp'] = { code: 503, text: '' };
+    ok('شهر تأییدشده: در قطعی سؤال محلی همچنان باز می‌شود', prqCityPrompt_('901', 'شهر قدیم') === '');
+    TG_MEM['prq:reqs'] = [];
+    delete TG_MEM['prq:getresp'];
+
     TG_CFG_ = { BRIDGE_PROFILE_QUEUE: '1' };
     TG_MEM['pra:now'] = TG_MEM['prq:now'] = Date.UTC(2026, 10, 15, 6, 0);
     TG_MEM['prq:resp'] = rec({});
