@@ -307,3 +307,19 @@ test('فرمان‌های عادی و پیام‌های خارج از چت خص�
   const off = upd(5, 2, link);
   assert.equal(describeTelegram(JSON.stringify(off), off).target, 'bot');
 });
+
+test('معارفه فقط از چت خصوصی فرستنده و با کلید مستقل به بریج می‌رود', () => {
+  const id = 'a'.repeat(32);
+  const choice = upd(1, 2, '/start i_n_' + id + '_1');
+  const times = upd(2, 2, '/intro_continue i_c_' + id + '_1 ۲-۱۶:۳۰');
+  const group = upd(3, 2, choice.message.text);
+  group.message.chat.type = 'group';
+  const other = upd(4, 2, choice.message.text);
+  other.message.from.id = 3;
+  const bad = upd(5, 2, '/start i_n_' + id + '_100');
+  const action = (u, on) => describeTelegram(JSON.stringify(u), u, false, on).target;
+  assert.equal(action(choice, true), 'bridge');
+  assert.equal(action(times, true), 'bridge');
+  for (const u of [group, other, bad, upd(6, 2, '/start ther')]) assert.equal(action(u, true), 'bot');
+  assert.equal(action(choice, false), 'bot');
+});
