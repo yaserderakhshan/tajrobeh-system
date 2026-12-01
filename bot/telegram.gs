@@ -2359,6 +2359,10 @@ function tgPrivate_(m) {
   const chat  = m.chat.id;
   const name  = [m.from.first_name, m.from.last_name].filter(String).join(' ').trim() || 'بدون نام';
   const uname = m.from.username ? '@' + m.from.username : '';
+  if (String(m.text || '').trim() === TG_INTAKE_NO_PHONE) {
+    if (m.chat.type === 'private' && String(m.from.id) === String(chat)) return tgIntakeWithoutPhone_(chat, name);
+    return;
+  }
   // هاب ساختمان ونک (building.gs): جدا از بقیهٔ بات، پیش از هر مسیریابی
   if (typeof vkRoute_ === 'function' && vkRoute_(m, chat, name, uname)) return;
   if (typeof tnkRoute_ === 'function' && tnkRoute_(m, chat, name, uname)) return;
@@ -4344,11 +4348,60 @@ function tgGenderWant_(chat) {
   return '';
 }
 
+const TG_INTAKE_NO_PHONE = 'ادامه بدون شماره';
+
 function tgAskPhone_(chat) {
+  const rows = [[{ text: '📞 فرستادن شمارهٔ من', request_contact: true }], [{ text: '↩️ بازگشت' }]];
+  if (brLeadReceiptEnabled_() && brVerifiedLeadEnabled_() && brLeadUrl_()) {
+    tgSetFlag_('intakeNoPhone', chat, 3600);
+    rows.splice(1, 0, [{ text: TG_INTAKE_NO_PHONE }]);
+  }
   tgSend_(chat, T_ASK_PHONE, {
-    keyboard: [[{ text: '📞 فرستادن شمارهٔ من', request_contact: true }], [{ text: '↩️ بازگشت' }]],
+    keyboard: rows,
     resize_keyboard: true, one_time_keyboard: true
   });
+}
+
+function tgIntakeWithoutPhone_(chat, name) {
+  if (!Number.isSafeInteger(chat) || chat <= 0 || !tgFlag_('intakeNoPhone', chat) ||
+      !brLeadReceiptEnabled_() || !brVerifiedLeadEnabled_() || !brLeadUrl_()) return;
+  const lock = TG_DRY || TG_LOCK_HELD ? null : tgLock_();
+  const ownsLock = lock && !lock.hasLock();
+  if (ownsLock && !lock.tryLock(2500)) return tgSend_(chat, T_SLOT_BUSY);
+  let saved;
+  try {
+    if (ownsLock) TG_LOCK_HELD = true;
+    saved = tgFindLead_(chat);
+    if (saved < 2) {
+      const tk = tgGetVal_('qt', chat);
+      const q = tgTopicOf_(tk);
+      const zone = tgGetVal_('tz', chat);
+      const region = zone ? (zone === 'ir' ? 'داخل ایران' : 'خارج از ایران') : '';
+      saved = tgAppendLead_({
+        source: 'Telegram bot', name: name, channel: 'تلگرام', phone: '',
+        region: region,
+        firstText: 'درخواست شروع درمان از بات' + (q.topic ? ' · موضوع: ' + q.topic : ''),
+        kind: (typeof spKindOfChat_ === 'function' && spKindOfChat_(chat)) || q.kind, topic: q.topic,
+        extra: tgIntakeExtras_(chat, tgScales_(chat), tk, region, zone ? tgZoneOf_(zone).tz : ''),
+        note: 'chat_id: ' + chat, reuseByChat: chat, verifiedTelegramChatId: chat
+      });
+    }
+  } finally { if (ownsLock) { TG_LOCK_HELD = false; lock.releaseLock(); } }
+  if (!saved || (!TG_DRY && !(saved >= 2))) return tgSend_(chat, 'ثبت درخواست هنوز تأیید نشده است. دوباره امتحان کنید.');
+  const bridgeRows = lgContinueRows_('match');
+  tgSend_(chat, 'درخواستتان ثبت شد. می‌توانید همین‌جا وقت معارفه بگیرید.',
+    bridgeRows.length ? { inline_keyboard: bridgeRows } : tgMenu_());
+  return tgAskZone_(chat);
+}
+
+function tgIntakeExtras_(chat, scales, topic, region, timezone) {
+  const extra = tgLeadExtras_(scales, topic, region);
+  if (timezone) extra['منطقهٔ زمانی'] = timezone;
+  if (typeof v168ModeExtras_ === 'function') v168ModeExtras_(chat, extra);
+  if (typeof v1689Extras_ === 'function') v1689Extras_(chat, extra);
+  if (typeof spKidExtras_ === 'function') spKidExtras_(chat, extra);
+  if (typeof v17013Extras_ === 'function') v17013Extras_(chat, extra);
+  return extra;
 }
 
 function tgOnPhone_(chat, name, uname, phone, verified) {
@@ -4370,12 +4423,7 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   const q = tgTopicOf_(tk);
   const want = tgGenderWant_(chat);
   const sc = tgScales_(chat);
-  const extra = tgLeadExtras_(sc, tk, region);
-  if (ztz) extra['منطقهٔ زمانی'] = ztz;   /* v170.23.21 */
-  if (typeof v168ModeExtras_ === 'function') v168ModeExtras_(chat, extra);   /* v168 فاز ۶ */
-  if (typeof v1689Extras_ === 'function') v1689Extras_(chat, extra);   /* v168.9: کشور و آشنایی */
-  if (typeof spKidExtras_ === 'function') spKidExtras_(chat, extra);   /* v170.64: پرسش‌های والد */
-  if (typeof v17013Extras_ === 'function') v17013Extras_(chat, extra);   /* v170.13: آفر کمپین */
+  const extra = tgIntakeExtras_(chat, sc, tk, region, ztz);
   var known = tgLeadByPhone_(p), byPhone = known >= 2;
   if (known < 2) { try { const byChat = tgFindLead_(chat); if (byChat >= 2) { known = byChat; byPhone = false; } } catch (eK) {} }
   /* v170.99 (E26 بند ۲): پروندهٔ پیداشده با شماره فقط با شمارهٔ تأییدشدهٔ دکمهٔ اشتراک تماس (همان فرستنده) به این حساب وصل می‌شود.
@@ -4395,7 +4443,7 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
 
   var leadOk = true;
   if (known > 0 && !bindOk) {
-    try { tgLeadNote_(known, 'همین شماره از یک حساب تلگرام دیگر هم فرستاده شد (chat_id: ' + chat + '). شماره تأییدشده نبود، پس خودکار وصل نشد؛ اگر همین مراجع است، پذیرش وصل کند.', 'بات'); } catch (eNb) { tgErr_('tgOnPhone_ bind', eNb); }
+    try { tgLeadNote_(known, 'همین شماره از یک حساب تلگرام دیگر هم فرستاده شد (شناسهٔ پیام‌دهنده: ' + chat + '). شماره تأییدشده نبود، پس خودکار وصل نشد؛ اگر همین مراجع است، پذیرش وصل کند.', 'بات'); } catch (eNb) { tgErr_('tgOnPhone_ bind', eNb); }
   } else if (known > 0) {
     tgUpdateLead_(known, extra, q, chat, uname, p);
   } else {
@@ -4710,7 +4758,10 @@ function tgOnCallback_(cq) {
 
   if (data.indexOf('z:') === 0) return tgOnZone_(chat, data.slice(2));
   if (data.indexOf('b:') === 0) return tgOnBand_(chat, data.slice(2));
-  if (data.indexOf('s:') === 0) return tgOnBook_(chat, name, Number(data.slice(2)));
+  if (data.indexOf('s:') === 0) {
+    if (!TG_DRY && (cq.message.chat.type !== 'private' || String(cq.from.id) !== String(chat))) return;
+    return tgOnBook_(chat, name, Number(data.slice(2)));
+  }
   if (data === 'cancelmeet' || data.indexOf('cancelmeet:') === 0) {
     if (!TG_DRY && (cq.message.chat.type !== 'private' || String(cq.from.id) !== String(chat))) return;
     if (data === 'cancelmeet' && !TG_DRY) return tgMyMeeting_(chat);
@@ -5431,7 +5482,7 @@ function tgLeadInfo_(chat, leadRow) {
 
 /* v166.13: «chat_id: 123» نباید با «chat_id: 1234» یکی شود، و سطر کش‌شده بعد از حذف یا مرتب‌سازی تب دوباره سنجیده می‌شود */
 function tgChatIdIn_(note, chat) {
-  var s = String(note || ''), k = 'chat_id: ' + String(chat), i = s.indexOf(k);
+  var s = tgBoundLeadMemo_(note), k = 'chat_id: ' + String(chat), i = s.indexOf(k);
   while (i > -1) { var nx = s.charAt(i + k.length); if (!/[0-9]/.test(nx)) return true; i = s.indexOf(k, i + 1); }
   return false;
 }
@@ -5468,7 +5519,8 @@ function tgEnsureBookingLead_(chat, who) {
     status: 'جدید',
     firstText: 'درخواست وقت معارفه از بات',
     note: 'chat_id: ' + chat,
-    reuseByChat: chat
+    reuseByChat: chat,
+    verifiedTelegramChatId: chat
   });
   return Number.isInteger(row) && row >= 2 ? row : -1;
 }
@@ -22412,8 +22464,12 @@ function tgLeadStage_(touched, idleMin, nextIso, today) {
 }
 // chat_id تلگرام مراجع از ستون یادداشت
 function tgLeadChat_(memo) {
-  const m = String(memo || '').match(/chat_id:\s*(\d+)/);
+  const m = tgBoundLeadMemo_(memo).match(/chat_id:\s*(\d+)/);
   return m ? m[1] : '';
+}
+
+function tgBoundLeadMemo_(memo) {
+  return String(memo || '').replace(/همین شماره از یک حساب تلگرام دیگر هم فرستاده شد \(chat_id: \d+\)\. شماره تأییدشده نبود/g, '');
 }
 
 const TG_LEAD_EV_TAB   = 'رویدادهای لید';

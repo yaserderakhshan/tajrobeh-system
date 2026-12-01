@@ -308,11 +308,12 @@ function brVerifiedLeadEnabled_() {
 function brVerifiedLeadSnapshot_(lead) {
   if (!brVerifiedLeadEnabled_()) return '';
   var chat = lead.verifiedTelegramChatId;
-  if (!Number.isSafeInteger(chat) || chat <= 0) return '';
+  var origin = lead.source === 'Telegram bot' ? 'Bot' : lead.source === 'Telegram mini app' ? 'MiniApp' : '';
+  if (!origin || !Number.isSafeInteger(chat) || chat <= 0) return '';
   var publicIntake = brLeadBody_(lead, '', chat);
   if (publicIntake.mobile || publicIntake.telegramUsername) return '';
   return JSON.stringify({
-    telegramChatId: chat, fullName: publicIntake.fullName, origin: 'MiniApp',
+    telegramChatId: chat, fullName: publicIntake.fullName, origin: origin,
     message: String(lead.firstText || '').trim().slice(0, 500)
   });
 }
@@ -322,7 +323,7 @@ function brVerifiedLeadSend_(job, secret, pending) {
   try {
     var snapshot = JSON.parse(job.verified);
     if (!snapshot || !Number.isSafeInteger(snapshot.telegramChatId) || snapshot.telegramChatId <= 0 ||
-        typeof snapshot.fullName !== 'string' || snapshot.origin !== 'MiniApp' || typeof snapshot.message !== 'string') {
+        typeof snapshot.fullName !== 'string' || !['Bot', 'MiniApp'].includes(snapshot.origin) || typeof snapshot.message !== 'string') {
       return 'نیاز به بررسی|دادهٔ ثبت تلگرام';
     }
     var body = JSON.stringify({ sourceLeadCode: job.code, telegramChatId: snapshot.telegramChatId,
@@ -339,7 +340,7 @@ function brVerifiedLeadSend_(job, secret, pending) {
         headers: headers, muteHttpExceptions: true, followRedirects: false });
       status = response.getResponseCode(); content = response.getContentText();
     }
-    if (status === 400 || status === 422) return 'نیاز به بررسی|HTTP ' + status;
+    if (status === 400 || status === 409 || status === 422) return 'نیاز به بررسی|HTTP ' + status;
     if (status !== 200) return pending;
     var receipt = JSON.parse(content);
     if (receipt && receipt.sourceLeadCode === job.code && typeof receipt.leadId === 'string' &&

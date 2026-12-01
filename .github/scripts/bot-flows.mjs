@@ -147,6 +147,43 @@ export function runFlows(botDir) {
     b.run(`CacheService.getScriptCache().put('lr123', '2', 21600)`);
     chk('لید: سطر کش‌شدهٔ کهنه دوباره سنجیده می‌شود', b.run('tgFindLead_(123)') === r123);
   }
+  // درخواست بدون شماره از پیام خصوصی تلگرام و ثبت روی شیت
+  {
+    const b = loadBot(botDir); seedFixtures(b);
+    b.run(`TG_CFG_ = { BRIDGE_LEAD_RECEIPTS: 'بله', BRIDGE_VERIFIED_TELEGRAM_INTAKE: 'بله', BRIDGE_CONTINUE: 'بله' };
+      var __out = []; tgSend_ = function (chat, text, markup) { __out.push([chat, text, markup]); };
+      var __m = { chat: { id: 7401, type: 'private' }, from: { id: 7401, first_name: 'مراجع نمونه' }, text: TG_INTAKE_NO_PHONE };
+      tgPrivate_(__m);`);
+    chk('پذیرش بدون شماره: بدون مرحلهٔ دریافت شماره درخواستی ثبت نمی‌شود',
+      b.run('tgFindLead_(7401)') < 2);
+    b.run(`tgAskPhone_(7401);
+      tgPrivate_({ ...__m, from: { id: 7402 } });
+      tgPrivate_({ ...__m, chat: { id: 7401, type: 'group' } });`);
+    chk('پذیرش بدون شماره: پیام غیرخصوصی یا فرستندهٔ دیگر پرونده ایجاد نمی‌کند',
+      b.run('tgFindLead_(7401)') < 2);
+    b.run('tgPrivate_(__m)');
+    const row = b.run('tgFindLead_(7401)');
+    const sh = b.book(b.run('TG_SHEET_ID')).getSheetByName(b.run('TG_LEADS'));
+    const verifiedCol = b.run('tgLeadCol_(BR_VERIFIED_LEAD_HEAD)');
+    const statusCol = b.run('tgLeadCol_(BR_LEAD_DELIVERY_HEAD)');
+    const before = sh.getLastRow();
+    chk('پذیرش بدون شماره: سطر و بدنهٔ پایدار از هویت چت ساخته می‌شوند',
+      row >= 2 && !sh.getRange(row, 6).getValue() &&
+      sh.getRange(row, statusCol).getValue() === 'منتظر بریج|0|0' &&
+      JSON.parse(sh.getRange(row, verifiedCol).getValue()).telegramChatId === 7401 &&
+      JSON.parse(sh.getRange(row, verifiedCol).getValue()).origin === 'Bot');
+    chk('پذیرش بدون شماره: زمان معارفه در چت و ورود اختیاری به بریج هر دو در دسترس‌اند', b.run(`
+      __out.some(x => JSON.stringify(x[2] || {}).includes('lgn:continue:match')) &&
+      __out.some(x => JSON.stringify(x[2] || {}).includes('z:ir'))
+    `));
+    b.run('tgPrivate_(__m)');
+    chk('پذیرش بدون شماره: تکرار پیام همان پرونده را برمی‌گرداند', sh.getLastRow() === before);
+    chk('پذیرش بدون شماره: یادداشت تماس تأییدنشده به‌عنوان پیوند خوانده نمی‌شود', b.run(`
+      var __denied = 'همین شماره از یک حساب تلگرام دیگر هم فرستاده شد (chat_id: 7401). شماره تأییدشده نبود، پس خودکار وصل نشد؛ اگر همین مراجع است، پذیرش وصل کند.';
+      tgLeadChat_(__denied) === '' && !tgChatIdIn_(__denied, 7401) &&
+      tgLeadChat_(__denied + ' · chat_id: 7402') === '7402'
+    `));
+  }
   // ۶) مرخصی درمانگر وقت‌ها را می‌بندد (۲.۱)، وقتی شیت تاریخ را Date کرده باشد
   {
     const b = loadBot(botDir); seedFixtures(b);

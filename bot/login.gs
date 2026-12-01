@@ -479,7 +479,7 @@ function lgTests() {
       TG_MEM['br:leads'].length === postsBeforeReceipt);
     ok('رسید ثبت پس از قطع پاسخ بدون ارسال دوباره صف لید را می‌بندد',
       brLeadRetryTick_() === 1 && brLeadState_().confirmed === 1 && TG_MEM['br:leads'].length === postsBeforeReceipt);
-    var verifiedLead = { name: 'Sample Person', firstText: 'Synthetic request', note: 'chat_id: 5550061',
+    var verifiedLead = { source: 'Telegram mini app', name: 'Sample Person', firstText: 'Synthetic request', note: 'chat_id: 5550061',
       phone: '6700000001', verifiedTelegramChatId: 6700000001 };
     ok('پذیرش تأییدشدهٔ مینی‌اپ پیش‌فرض خاموش است', !brVerifiedLeadSnapshot_(verifiedLead));
     TG_CFG_.BRIDGE_VERIFIED_TELEGRAM_INTAKE = 'بله';
@@ -505,6 +505,12 @@ function lgTests() {
       brLeadDeliveryState_(afterLoss) && brLeadDeliveryState_(wrongReceipt) &&
       brLeadSheetRetry_(verifiedJob, BR_LEAD_URL_DEF, verifiedSecret) === 'تأیید در بریج' &&
       TG_MEM['br:verifiedRequests'].every(function (request) { return request.body === signedRequest.body; }));
+    var verifiedChat = brVerifiedLeadSnapshot_(Object.assign({}, verifiedLead, { source: 'Telegram bot' }));
+    var chatJob = { code: 'L-903', verified: verifiedChat, attempts: 0 };
+    TG_MEM['br:verifiedResponse'] = { status: 409, content: '{}' };
+    ok('درخواست بات با منشأ خودش امضا می‌شود و تعارض رسید برای بررسی حفظ می‌شود',
+      brLeadSheetRetry_(chatJob, BR_LEAD_URL_DEF, verifiedSecret) === 'نیاز به بررسی|HTTP 409' &&
+      JSON.parse(TG_MEM['br:verifiedRequests'].slice(-1)[0].body).origin === 'Bot');
     TG_MEM['lg:now'] = loginTime;
     delete TG_CFG_.BRIDGE_VERIFIED_TELEGRAM_INTAKE;
     delete TG_CFG_.BRIDGE_LEAD_RECEIPTS;
