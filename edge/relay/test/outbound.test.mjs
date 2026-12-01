@@ -68,14 +68,21 @@ test('durable route refuses missing identifiers when required, validates the hea
   const id = 'a'.repeat(32);
   const keyed = (key) => {
     const req = request();
-    req.headers.set('x-tajrobeh-message-id', key);
+    req.headers.set('tajrobeh-message-id', key);
     return req;
   };
   const noDirect = () => assert.fail('forwarded without the ledger');
   assert.equal((await outboundTelegram(request(), bound, path, noDirect)).status, 400);
   assert.equal((await outboundTelegram(keyed('bad'), bound, path, noDirect)).status, 400);
   assert.deepEqual(await (await outboundTelegram(keyed(id), bound, path, noDirect)).json(), {});
-  assert.deepEqual(calls, [{ name: 'outbound', url: 'https://relay.internal/outbound-send', data: { id, body: JSON.stringify(payload) } }]);
+  const legacy = request();
+  legacy.headers.set('x-tajrobeh-message-id', id);
+  assert.deepEqual(await (await outboundTelegram(legacy, bound, path, noDirect)).json(), {});
+  const conflicting = keyed(id);
+  conflicting.headers.set('x-tajrobeh-message-id', 'b'.repeat(32));
+  assert.equal((await outboundTelegram(conflicting, bound, path, noDirect)).status, 400);
+  const expected = { name: 'outbound', url: 'https://relay.internal/outbound-send', data: { id, body: JSON.stringify(payload) } };
+  assert.deepEqual(calls, [expected, expected]);
 });
 
 function sqliteStorage() {
