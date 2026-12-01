@@ -353,3 +353,31 @@ test('رلهٔ تیکت پاسخ مستقیم به کارت را با متن ا�
   u.message.reply_to_message.from.is_bot = false;
   assert.equal(describeTelegram(JSON.stringify(u), u, false, true).target, 'bot');
 });
+
+test('فرمان خواندن پروفایل فقط از چت خصوصی خود کاربر و با کلید مستقل به بریج می‌رود', () => {
+  const update = upd(1, 2, '/bridge_profile@sample_bot');
+  const route = (u, enabled) => describeTelegram(JSON.stringify(u), u, false, false, enabled).target;
+  assert.equal(route(update, true), 'bridge');
+  assert.equal(route(update, false), 'bot');
+  update.message.text += ' 9371';
+  assert.equal(route(update, true), 'bot');
+  update.message.text = '/bridge_profile';
+  update.message.from.id = 3;
+  assert.equal(route(update, true), 'bot');
+  update.message.from.id = 2;
+  update.message.chat.type = 'group';
+  assert.equal(route(update, true), 'bot');
+});
+
+test('ورکر فرمان پروفایل را پس از ثبت صف با بدنهٔ اصلی به وبهوک بریج تحویل می‌دهد', async () => {
+  const endpoint = 'https://bridge.example.invalid/api/v2/communication/webhooks/telegram-webhook';
+  const E = makeEnv({ BRIDGE_PROFILE_READ_ENABLED: '1', BRIDGE_LINK_ENDPOINT: endpoint, BRIDGE_LINK_SECRET: 'receiver-fixture' });
+  const update = upd(487, 8, '/bridge_profile');
+  await withBot([200], async (app) => {
+    assert.equal((await worker.fetch(tgReq(update), E.env, E.ctx)).status, 200);
+    await E.settle();
+    assert.equal(app.calls.length, 1);
+    assert.equal(app.calls[0].url.href, endpoint);
+    assert.deepEqual(JSON.parse(app.calls[0].body), update);
+  });
+});

@@ -43,7 +43,8 @@ async function telegram(req, env, ctx, url) {
   /* آزمون tgSwitchRelay و tgRelayCheck: { ping: 1 } فقط ۲۰۰ می‌خواهد */
   if (u.update_id === undefined) return u.ping ? txt('pong') : txt('no update_id', 400);
   if (!Number.isSafeInteger(u.update_id) || u.update_id < 0) return txt('bad update_id', 400);
-  const r = await call(env, '/enqueue', describeTelegram(raw, u, env.BRIDGE_LINK_ENABLED === '1', env.BRIDGE_CHAT_ACTIONS_ENABLED === '1'));
+  const r = await call(env, '/enqueue', describeTelegram(raw, u,
+    env.BRIDGE_LINK_ENABLED === '1', env.BRIDGE_CHAT_ACTIONS_ENABLED === '1', env.BRIDGE_PROFILE_READ_ENABLED === '1'));
   if (!r.ok) return txt('store failed', 500);   // ۵۰۰ یعنی تلگرام همین آپدیت را دوباره می‌فرستد
   ctx.waitUntil(call(env, '/drain'));
   return txt('ok');
