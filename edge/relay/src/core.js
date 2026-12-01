@@ -191,7 +191,7 @@ export async function drain(store, forward, now = Date.now, conc = 4) {
   return res;
 }
 
-/* فرستادن یک آپدیت به اپس‌اسکریپت با رمز ?t= (همان TG_HOOK_SECRET بات). ۲xx و ۳xx (ریدایرکت echo اپس‌اسکریپت) یعنی رسید.
+/* فرستادن یک آپدیت به اپس‌اسکریپت با رمز ?t= (همان TG_HOOK_SECRET بات). پاسخ موفق یا نشانی خروجی Content Service نشانهٔ رسیدن درخواست است.
    rt: شمار تلاش‌های قبلی · unc=1: تلاش قبلی با مهلت یا خطای شبکه تمام شد و شاید بات آن را پردازش کرده باشد. */
 export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25000) {
   if (!url || !secret) return { ok: false, code: 0, err: 'no-config', unc: false };
@@ -212,7 +212,7 @@ export async function forwardBridge(endpoint, secret, item, fetchFn = fetch, tim
     item.body, timeoutMs, fetchFn, false);
 }
 
-async function postInbound(url, headers, body, timeoutMs, fetchFn, acceptRedirect) {
+async function postInbound(url, headers, body, timeoutMs, fetchFn, acceptAppsScriptRedirect) {
   const ac = new AbortController();
   const tm = setTimeout(() => ac.abort(), timeoutMs);
   try {
@@ -220,10 +220,17 @@ async function postInbound(url, headers, body, timeoutMs, fetchFn, acceptRedirec
       method: 'POST', headers, body, redirect: 'manual', signal: ac.signal,
     });
     try { if (r.body && r.body.cancel) await r.body.cancel(); } catch (e) { /* بدنه لازم نیست */ }
-    const ok = r.status >= 200 && r.status < (acceptRedirect ? 400 : 300);
+    const redirect = r.status >= 300 && r.status < 400;
+    const contentLocation = acceptAppsScriptRedirect && (r.status === 302 || r.status === 303)
+      ? r.headers.get('location') : null;
+    const contentUrl = contentLocation && URL.canParse(contentLocation) ? new URL(contentLocation) : null;
+    const googleContent = contentUrl?.origin === 'https://script.googleusercontent.com'
+      && !contentUrl.username && !contentUrl.password;
+    const ok = r.ok || googleContent;
     const after = Number(r.headers.get('retry-after'));
     const retryAfterMs = r.status === 429 && Number.isFinite(after) && after > 0 ? Math.min(DAY_MS, after * 1000) : 0;
-    return { ok, code: r.status, err: ok ? '' : 'http ' + r.status, unc: false, retryAfterMs };
+    return { ok, code: r.status, err: ok ? '' : redirect ? 'unexpected redirect' : 'http ' + r.status,
+      unc: acceptAppsScriptRedirect && redirect && !ok, retryAfterMs };
   } catch (e) {
     return { ok: false, code: 0, err: ac.signal.aborted ? 'timeout' : 'net', unc: true };
   } finally { clearTimeout(tm); }

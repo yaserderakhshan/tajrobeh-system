@@ -59,10 +59,28 @@ test('مهلت تحویل: fetch آویزان قطع می‌شود و «نامط
   assert.equal(b.calls[1].body, item.body, 'بدنه همان است که تلگرام فرستاد');
 });
 
-test('ریدایرکت ۳۰۲ اپس‌اسکریپت یعنی رسید؛ ۴۰۴ و خطای شبکه یعنی نرسید', async () => {
-  for (const [st, ok] of [[302, true], [200, true], [404, false], [503, false], ['net', false]]) {
+test('فقط ریدایرکت خروجی اپس‌اسکریپت پذیرفته می‌شود و مقصد دوم دنبال نمی‌شود', async () => {
+  for (const [st, ok] of [[200, true], [302, false], [404, false], [503, false], ['net', false]]) {
     const r = await forward(BOT, SECRET, { body: '{}', tries: 0 }, fakeBot([st]).f, 100);
     assert.equal(r.ok, ok, String(st));
+  }
+  for (const [location, ok] of [
+    ['https://script.googleusercontent.com/macros/echo?receipt=test', true],
+    ['https://accounts.google.com/signin', false],
+    ['https://script.googleusercontent.com.example.test/macros/echo', false],
+    ['https://operator@script.googleusercontent.com/macros/echo', false],
+    ['http://script.googleusercontent.com/macros/echo', false],
+    ['/macros/echo', false],
+  ]) {
+    let attempts = 0;
+    const result = await forward(BOT, SECRET, { body: '{}', tries: 0 }, async (url, init) => {
+      attempts++;
+      assert.equal(init.redirect, 'manual');
+      return new Response(null, { status: 302, headers: { location } });
+    });
+    assert.equal(result.ok, ok, location);
+    assert.equal(result.unc, !ok);
+    assert.equal(attempts, 1);
   }
   assert.equal((await forward('', SECRET, { body: '{}' }, fakeBot([200]).f)).ok, false, 'بی نشانی بات، نگه داشته می‌شود');
 });
