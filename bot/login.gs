@@ -14,7 +14,6 @@
  *    فقط ۱۰ تا ۲۰). هر درمانگر فعال با چت فقط یک بار دعوت می‌گیرد (LG_INV).
  */
 var LG_BTN = 'ورود به تجربه';
-var LG_PH_SEC = 21600;
 var LG_INV_FROM = 10, LG_INV_TO = 20;
 var T_LG_ASK = 'برای ورود به تجربه، شمارهٔ همین حساب تلگرام را با دکمهٔ زیر بفرستید.';
 var T_LG_OWN = 'فقط شمارهٔ خودتان را با همان دکمهٔ «اشتراک شمارهٔ من» بفرستید.';
@@ -22,6 +21,8 @@ var T_LG_LINK = '🔐 پیوند ورود شما آماده است. فقط یک 
 /* v170.116 (E61، متن K273 تأییدشدهٔ یاسر): دعوت همهٔ درمانگرهای فعال به پل، روز استقرار دستهٔ v پل؛ دکمه نشانی ریشهٔ پل */
 var T_LG_INV2 = 'سلام {نام}. پل تجربه دارد برای پذیرش مراجعان تازه آماده می‌شود. وقت‌هایی را که در بات داده بودید به پنلتان آوردیم. لطفاً وارد شوید، وقت‌ها را تأیید کنید و اطلاعات نمایه‌تان را کامل کنید؛ مراجعان تازه شما را با همین نمایه می‌بینند.';
 var LG_BRIDGE_ROOT = 'https://bridge.tajrobeh.life/';
+var LG_CONTINUE_PATHS = { match: '/match', sessions: '/sessions' };
+cfg_('BRIDGE_CONTINUE', '');
 var T_LG_INVITE = 'سلام {نام}. پنل تازهٔ تجربه آماده است. با دکمهٔ «ورود به تجربه» وارد شوید؛ اگر بات شماره‌تان را خواست، دکمهٔ اشتراک شماره را بزنید.';
 
 function lgNow_() { return TG_DRY && TG_MEM['lg:now'] ? Number(TG_MEM['lg:now']) : Date.now(); }
@@ -32,15 +33,37 @@ function lgProp_(k, v) {
 function lgKb_() { return { inline_keyboard: [[{ text: '🔑 ' + LG_BTN, callback_data: 'lgn:go' }]] }; }
 function lgPhone_(p) { var d = tgLatinDigits_(String(p || '')).replace(/[^\d]/g, ''); return d ? '+' + d : ''; }
 
+function lgContinuePath_(intent) {
+  return String(cfg_('BRIDGE_CONTINUE', '') || '').trim() === 'بله' &&
+    Object.prototype.hasOwnProperty.call(LG_CONTINUE_PATHS, intent) ? LG_CONTINUE_PATHS[intent] : '';
+}
+
+function lgContinueRows_(intent) {
+  var path = lgContinuePath_(intent);
+  if (!path) return [];
+  return [
+    [{ text: 'ادامه در بریج با تلگرام', callback_data: 'lgn:continue:' + intent }],
+    [{ text: 'ادامه در بریج با شماره', url: LG_BRIDGE_ROOT + 'auth/identify?returnTo=' + encodeURIComponent(path) }]
+  ];
+}
+
 /* ───── ۱) ورود به تجربه ───── */
 function lgCmd_(chat, t) {
   t = String(t || '').trim();
   if (/^\/login(@\w+)?$/.test(t) || /^\/start(@\w+)?\s+login$/.test(t) || t === LG_BTN || t === '🔑 ' + LG_BTN) { lgStart_(chat); return true; }
   return false;
 }
-function lgStart_(chat) {
+function lgStart_(chat, intent) {
+  if (intent && !lgContinuePath_(intent)) return false;
   var ph = tgGetVal_('lg:ph', chat);
-  if (ph) return lgSend_(chat, ph);
+  if (ph) {
+    if (tgFlag_('lg:w', chat)) {
+      tgDel_('lg:w', chat);
+      tgDel_('lg:intent', chat);
+    }
+    return lgSend_(chat, ph, intent);
+  }
+  if (intent) tgSetVal_('lg:intent', chat, intent); else tgDel_('lg:intent', chat);
   tgSetFlag_('lg:w', chat, 900);
   tgSend_(chat, T_LG_ASK, { keyboard: [[{ text: '📱 اشتراک شمارهٔ من', request_contact: true }]], resize_keyboard: true, one_time_keyboard: true });
   return true;
@@ -48,23 +71,31 @@ function lgStart_(chat) {
 /** از مسیر اشتراک تماس؛ true یعنی این شماره مال ورود بود */
 function lgContact_(chat, m) {
   if (!tgFlag_('lg:w', chat)) return false;
-  var own = m.contact && m.contact.user_id && m.from && Number(m.contact.user_id) === Number(m.from.id);
+  var own = m.contact && m.contact.user_id && m.from &&
+    String(m.contact.user_id) === String(m.from.id) && String(m.from.id) === String(chat);
   if (!own) { tgSend_(chat, T_LG_OWN); return true; }
   tgDel_('lg:w', chat);
+  var intent = tgGetVal_('lg:intent', chat);
+  tgDel_('lg:intent', chat);
   var ph = lgPhone_(m.contact.phone_number);
-  if (TG_DRY) TG_MEM['lg:ph' + chat] = ph; else CacheService.getScriptCache().put('lg:ph' + chat, ph, LG_PH_SEC);
+  tgSetVal_('lg:ph', chat, ph);
   tgSend_(chat, '✅', { remove_keyboard: true });
-  return lgSend_(chat, ph);
+  return lgSend_(chat, ph, intent);
 }
-function lgSend_(chat, ph) {
+function lgSend_(chat, ph, intent) {
   var t = brToken_(chat, ph);
   if (!t) { tgSend_(chat, T_PNL_OFF); tgErr_('lgSend_', 'راز handoff نیست (توکن بات؟)'); return false; }
-  tgSend_(chat, T_LG_LINK, { inline_keyboard: [[{ text: '🔑 ' + LG_BTN, url: BR_HANDOFF_URL + t }]] });
+  var path = lgContinuePath_(intent);
+  var url = path ? BR_HANDOFF_URL.replace('#t=', '?returnTo=' + encodeURIComponent(path) + '#t=') : BR_HANDOFF_URL;
+  var keyboard = [[{ text: '🔑 ' + LG_BTN, url: url + t }]];
+  if (path) keyboard.push([{ text: 'ساخت پیوند تازه', callback_data: 'lgn:continue:' + intent }]);
+  tgSend_(chat, T_LG_LINK, { inline_keyboard: keyboard });
   return true;
 }
 /* دکمه‌ها: lgn:go برای هر کاربر (sec:public، پیوند فقط برای همان چت و همان شمارهٔ اشتراک‌شده ساخته می‌شود)؛ lgn:all فقط مالک */
 function lgOnCb_(chat, data) {   // sec:public
   if (data === 'lgn:go') return lgStart_(chat);
+  if (data.indexOf('lgn:continue:') === 0) return lgStart_(chat, data.slice('lgn:continue:'.length));
   if (data === 'lgn:all2') {
     if (String(chat) !== String(TG_OWNER_CHAT)) return tgSend_(chat, T_PNL_NO);
     if (!lgInWindow_()) return tgSend_(chat, '⏰ دعوت فقط ساعت ۱۰ تا ۲۰ تهران فرستاده می‌شود. همین دکمه را در آن ساعت بزنید.');
@@ -103,8 +134,8 @@ function lgV170108TestLead() {
   if (!url || !sec) return out + ' · لید آزمایشی: خاموش یا بی راز';
   var body = JSON.stringify({ fullName: 'آزمون لین E', mobile: '', telegramUsername: 'tajrobeh_lane_e_test', message: 'لید آزمایشی بات (E40)؛ نادیده بگیرید.', source: 'Bot', homepage: '' });
   var c = 0;
-  try { c = brLeadPost_(url, body, sec); } catch (e) { BR_LAST_TXT = String(e.message || e).slice(0, 120); }
-  return out + ' · لید آزمایشی: HTTP ' + c + (BR_LAST_TXT ? ' ' + BR_LAST_TXT : '');
+  try { c = brLeadPost_(url, body, sec); } catch (e) {}
+  return out + ' · لید آزمایشی: HTTP ' + c;
 }
 /** یک‌بارهٔ خودکار v170.109 (فقط‌خواندنی): شمار دعوت «ورود به تجربه» و لید پل تا الان، برای گزارش دیپلوی */
 function lgV170109Count() {
@@ -330,7 +361,7 @@ function lgTests() {
   var log = [], fail = 0;
   function ok(n, c, d) { if (c) log.push('✓ ' + n); else { fail++; log.push('✗ ' + n + (d ? ' · ' + d : '')); } }
   var keep = { dry: TG_DRY, mem: TG_MEM, box: TG_OUTBOX, own: TG_OWNER_CHAT, cfg: TG_CFG_ };
-  TG_DRY = true; TG_OUTBOX = []; TG_OWNER_CHAT = '9001'; TG_CFG_ = {}; BR_LAST_TXT = '';
+  TG_DRY = true; TG_OUTBOX = []; TG_OWNER_CHAT = '9001'; TG_CFG_ = {};
   TG_MEM = { 'pnlp:TG_BRIDGE_HANDOFF_SECRET': 'test-only-handoff-secret-0123456789', 'lg:now': String(new Date('2026-11-02T12:00:00+03:30').getTime()) };
   try {
     /* ورود */
@@ -349,6 +380,29 @@ function lgTests() {
     TG_OUTBOX = [];
     ok('بار دوم شمارهٔ کش‌شده: پیوند مستقیم', lgOnCb_('5550060', 'lgn:go') === true && TG_OUTBOX.length === 1 && TG_OUTBOX[0].markup.inline_keyboard[0][0].url);
     ok('مسیر پیام و دکمه وصل است', /lgCmd_\(chat/.test(String(tgPrivate_)) && /lgContact_\(chat, m\)/.test(String(tgPrivate_)) && /lgOnCb_\(chat, data\)/.test(String(tgOnCallback_)));
+    ok('ادامه در بریج پیش‌فرض خاموش است', lgContinueRows_('match').length === 0);
+    TG_CFG_.BRIDGE_CONTINUE = 'بله';
+    var matchRows = lgContinueRows_('match');
+    ok('ورود با شماره همان مقصد انتخاب درمانگر را دارد', matchRows[1][0].url === LG_BRIDGE_ROOT + 'auth/identify?returnTo=%2Fmatch');
+    ok('مقصد خارج از فهرست پیوند نمی‌سازد', !lgContinueRows_('https://outside.example').length && !lgContinueRows_('toString').length);
+    tgDel_('lg:ph', '5550060');
+    TG_OUTBOX = [];
+    lgOnCb_('5550060', matchRows[0][0].callback_data);
+    lgContact_('5550060', other);
+    lgContact_('5550060', mine);
+    var firstUrl = TG_OUTBOX[TG_OUTBOX.length - 1].markup.inline_keyboard[0][0].url;
+    ok('مقصد پس از تأیید شمارهٔ خود کاربر حفظ و از حالت انتظار پاک می‌شود', firstUrl.indexOf('?returnTo=%2Fmatch#t=') > 0 && !tgGetVal_('lg:intent', '5550060'));
+    var renew = TG_OUTBOX[TG_OUTBOX.length - 1].markup.inline_keyboard[1][0].callback_data;
+    lgOnCb_('5550060', renew);
+    var renewedUrl = TG_OUTBOX[TG_OUTBOX.length - 1].markup.inline_keyboard[0][0].url;
+    ok('پیوند تازه همان مقصد و مدرک تازه دارد', renewedUrl.indexOf('?returnTo=%2Fmatch#t=') > 0 && renewedUrl !== firstUrl);
+    lgOnCb_('5550060', lgContinueRows_('sessions')[0][0].callback_data);
+    ok('بعد از رزرو ورود به جلسه‌های من می‌رود', TG_OUTBOX[TG_OUTBOX.length - 1].markup.inline_keyboard[0][0].url.indexOf('?returnTo=%2Fsessions#t=') > 0);
+    TG_OUTBOX = [];
+    tgOnCallback_({ data: 'lgn:continue:match', message: { chat: { id: -5550061, type: 'supergroup' } }, from: { id: 5550060 } });
+    tgOnCallback_({ data: 'lgn:continue:match', message: { chat: { id: 5550060, type: 'private' } }, from: { id: 5550061 } });
+    ok('در گروه یا برای حساب دیگر پیوند ورود صادر نمی‌شود', !TG_OUTBOX.length);
+    delete TG_CFG_.BRIDGE_CONTINUE;
 
     /* لید به پل (E40: شکل دقیق camelCase) */
     var o = { name: 'مراجع آزمون', phone: '09000000000', note: 'chat_id: 5550061 · @test_user9', firstText: 'سلام', kind: 'فردی', source: 'Telegram bot' };   /* pii:ok */

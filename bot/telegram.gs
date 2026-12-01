@@ -4406,6 +4406,11 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   }
   /* v166.12: «seen» فقط بعد از ثبت موفق؛ اگر نوشتن شکست خورد، لید در صف تکرار (TG_LEAD_RETRY) می‌ماند و مراجع هم می‌تواند دوباره بفرستد */
   if (leadOk) tgSetFlag_('seen', chat, 21600);
+  const bridgeRows = leadOk && bindOk ? lgContinueRows_('match') : [];
+  if (bridgeRows.length) nudgeKb.inline_keyboard.splice(1, 1, ...bridgeRows);
+  const signupNudge = bridgeRows.length
+    ? 'در صورت تمایل، می‌توانید مسیر انتخاب درمانگر را در بریج ادامه دهید. پیگیری پذیرش ادامه دارد.'
+    : T_SIGNUP_NUDGE;
   try { if (typeof vxcAfterPhone_ === 'function') vxcAfterPhone_(chat); } catch (eVx) {}   /* v166: برداشت مچ‌میکینگ صوتی در یادداشت لید */
 
   if (region === 'خارج از ایران') {
@@ -4414,10 +4419,10 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
       tgSetFlag_('abo1', chat, 3600);
       if (zk && zk !== 'ir') {
         var lr0 = null; try { var rw0 = tgFindLead_(chat); lr0 = rw0 >= 2 ? tgLeadRead_(rw0) : null; } catch (eF) {}
-        if (lr0 && abOfferTwo_(chat, lr0.row, { region: region, tz: ztz, best: lr0.best, topic: q.topic, code: lr0.code })) { tgDelFlag_('abo1', chat); return tgSend_(chat, T_SIGNUP_NUDGE, nudgeKb); }
+        if (lr0 && abOfferTwo_(chat, lr0.row, { region: region, tz: ztz, best: lr0.best, topic: q.topic, code: lr0.code })) { tgDelFlag_('abo1', chat); return tgSend_(chat, signupNudge, nudgeKb); }
       }
     }
-    tgSend_(chat, T_SIGNUP_NUDGE, nudgeKb);
+    tgSend_(chat, signupNudge, nudgeKb);
     tgSend_(chat, T_OUTSIDE);
     return tgAskZone_(chat);
   }
@@ -4426,9 +4431,9 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   const mode = tgDayMode_();
   if (mode === 'full') {
     // یک پیام به‌جای سه پیام: ساعت کاری + پیشنهاد رزرو + ثبت‌نام
-    return tgSend_(chat, T_HOURS_OPEN + '\n\nاگر نمی‌خواهید منتظر تماس بمانید، همین حالا خودتان وقت معارفه بردارید 👇\n\n' + T_SIGNUP_NUDGE, nudgeKb);
+    return tgSend_(chat, T_HOURS_OPEN + '\n\nاگر نمی‌خواهید منتظر تماس بمانید، همین حالا خودتان وقت معارفه بردارید 👇\n\n' + signupNudge, nudgeKb);
   }
-  tgSend_(chat, T_SIGNUP_NUDGE, nudgeKb);
+  tgSend_(chat, signupNudge, nudgeKb);
   if (mode === 'half') tgSend_(chat, T_HOURS_HALF);
   tgOfferSlots_(chat, TG_ZONE_IR, tgBandOf_('x'), 'داخل ایران',
                 mode === 'half' ? T_SLOTS_HEAD : T_SLOTS_HEAD_IR);
@@ -4604,7 +4609,10 @@ function tgOnCallback_(cq) {
   if (data.indexOf('lm:') === 0 && typeof lmCb_ === 'function') return lmCb_(chat, data);     /* v170.2: مدل لید (پیامد، اجرا) */
   if (data.indexOf('cv:') === 0 && typeof cvOnCb_ === 'function') return cvOnCb_(chat, data, cq);   /* v170.82: تأیید کاورهای Gemini (فقط مالک) */
   if (data.indexOf('msq:') === 0 && typeof msOnCb_ === 'function') return msOnCb_(chat, data);   /* v170.83: بستهٔ سئو، «ادامه» (فقط مالک) */
-  if (data.indexOf('lgn:') === 0 && typeof lgOnCb_ === 'function') return lgOnCb_(chat, data);   /* v170.107 (E38، E39): ورود به تجربه برای همه؛ lgn:all فقط مالک */
+  if (data.indexOf('lgn:') === 0 && typeof lgOnCb_ === 'function') {
+    if (cq.message.chat.type !== 'private' || String(chat) !== String(cq.from.id)) return;
+    return lgOnCb_(chat, data);
+  }
   if (data.indexOf('pnl:') === 0 && typeof pnlOnCb_ === 'function') return pnlOnCb_(chat, data);   /* v170.98 (E24): لینک تازهٔ ورود به پنل؛ گیرنده در pnlSendLink_ سنجیده می‌شود */
   if (data.indexOf('edu:') === 0 && typeof tgEduAskCb_ === 'function') return tgEduAskCb_(chat, data);   /* v170.99 (E26): تأیید اتصال مدرسه با نام */
   if (data.indexOf('cm:') === 0 && typeof cmCb_ === 'function') return cmCb_(chat, data);     /* v170.2: کامنت‌های هاب (پرسش ترجیح) */
@@ -4925,7 +4933,8 @@ function tgOnBook_(chat, name, idx) {
     var kb0 = [];
     if (!haveEmail) kb0.push([{ text: '📧 ایمیلم را می‌دهم', callback_data: 'em:ask' }]);
     kb0.push([{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]);
-    kb0.push([{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]);
+    var sessionRows = lgContinueRows_('sessions');
+    kb0.push(...(sessionRows.length ? sessionRows : [[{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]]));
     tgSend_(chat, msg, { inline_keyboard: kb0 });
     tgDel_('off', chat);
 
@@ -8063,7 +8072,7 @@ function tgApiBook_(p) {
       '🕐 ساعت ' + tgFa_(Utilities.formatDate(utc, zone.tz, 'HH:mm')) + ' به وقت شما\n' +
       '⏱ حدود ' + TG_MEET_MIN + ' دقیقه، آنلاین\n\n' +
       (info.meet ? '🔗 لینک جلسه:\n' + tgEsc_(info.meet) : 'لینک جلسه را پیش از موعد پذیرش برایتان می‌فرستد.'),
-      { inline_keyboard: [[{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]] });
+      { inline_keyboard: [[{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]].concat(lgContinueRows_('sessions')) });
 
     return { ok: true, therapist: s.therapist, about: tgAbout_(info), meet: info.meet || '',
              dateIso: s.dateIso, hhmm: s.hhmm,
@@ -30918,12 +30927,14 @@ function tgApiNeed_(p) {
   var lead = tgLeadInfo_(w.chat);
   if ((!lead || lead.name === 'نامشخص') && !tgGetVal_('needd', w.chat)) {
     tgSetVal_('needd', w.chat, '1');
-    tgAppendLead_({
+    var saved = tgAppendLead_({
       source: 'Telegram mini app', name: w.name, channel: 'تلگرام',
       phone: w.uname ? '@' + w.uname : String(w.chat), region: sc.scope,
       firstText: note, status: 'جدید', kind: tp ? tp.kind : '', topic: tp ? tp.topic : '',
       note: 'chat_id: ' + w.chat + (w.uname ? ' · @' + w.uname : '')
     });
+    var rows = lgContinueRows_('match');
+    if (saved && rows.length) tgSend_(w.chat, 'در صورت تمایل، انتخاب درمانگر را در بریج ادامه دهید.', { inline_keyboard: rows });
   } else {
     try { var row = tgFindLead_(w.chat); if (row) tgLeadNote_(row, note, 'مینی‌اپ'); } catch (e) {}
   }
