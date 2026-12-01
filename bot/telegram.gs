@@ -24812,6 +24812,9 @@ function tgMtRead_(row, pre, preMap) {
     held: String(get(TG_H_HELD)).trim(),
     next: String(get(TG_H_NEXT)).trim(),
     start: String(get(TG_H_START)).trim(),
+    reason: String(get(V168_H_WHY)).trim(),
+    startReason: String(get(V168_H_WHY2)).trim(),
+    cancelBy: String(get(V168_H_BY)).trim(),
     bookingId: String(get(V168_H_BOOKING_ID)).trim(),
     notes: String(v[9] || ''),
     /* v168 فاز ۴ */
@@ -24920,8 +24923,8 @@ function tgMeetCanAnswer_(r, chat) {
   return desks.some(function (desk) { return desk.chat && tgChatIn_(desk.chat, chat); });
 }
 
-/* خواندن آخرین وضعیت و نوشتن نتیجه زیر همان قفل انجام می‌شود. */
-function tgClaimMeetOutcome_(row, value, chat, version) {
+/* خواندن آخرین نسخه، مجوز و نوشتن کنش معارفه زیر همان قفل انجام می‌شود. */
+function tgWithMeetSlot_(row, chat, version, change) {
   const lock = TG_DRY || TG_LOCK_HELD ? null : tgLock_();
   const ownsLock = lock && !lock.hasLock();
   if (ownsLock && !lock.tryLock(2500)) return { busy: true };
@@ -24930,15 +24933,29 @@ function tgClaimMeetOutcome_(row, value, chat, version) {
     if (!r) return { slot: r };
     if (!tgMeetCanAnswer_(r, chat)) return { denied: true };
     if ((r.bookingId || version) && version !== tgMeetCardVersion_(r)) return { outdated: true };
-    if (r.state !== 'رزرو شده' || r.held) return { slot: r };
-    tgSlotSet_(row, TG_H_HELD, value, true);
-    if (!TG_DRY) SpreadsheetApp.flush();
-    return { slot: r, recorded: true };
+    const recorded = change(r);
+    if (recorded && !TG_DRY) SpreadsheetApp.flush();
+    return { slot: r, recorded: recorded };
   } catch (e) {
     return { busy: true };
   } finally {
     if (ownsLock) lock.releaseLock();
   }
+}
+
+function tgClaimMeetOutcome_(row, value, chat, version) {
+  return tgWithMeetSlot_(row, chat, version, function (r) {
+    if (r.state !== 'رزرو شده' || r.held) return false;
+    tgSlotSet_(row, TG_H_HELD, value, true);
+    return true;
+  });
+}
+
+function tgMeetClaimError_(claim) {
+  if (claim.busy) return 'ثبت تغییر کامل نشد. کمی بعد دوباره امتحان کنید.';
+  if (claim.denied) return 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.';
+  if (claim.outdated) return 'این کارت مربوط به نسخهٔ قبلی وقت است. از پیام تازه استفاده کنید.';
+  return claim.slot ? '' : 'این وقت پیدا نشد.';
 }
 
 function tgOnMeet_(cq, rest) {
@@ -24950,11 +24967,9 @@ function tgOnMeet_(cq, rest) {
   const resultValue = act === 'y' ? 'بله' : act === 'n' ? 'مراجع نیامد'
     : act === 'c' ? 'لغو شده بود' : act === 't' ? 'درمانگر نیامد' : '';
   const claim = resultValue ? tgClaimMeetOutcome_(row, resultValue, chat, p[2]) : { slot: tgMtRead_(row) };
-  if (claim.busy) return tgSend_(chat, 'ثبت نتیجه کامل نشد. کمی بعد دوباره امتحان کنید.');
-  if (claim.denied) return tgSend_(chat, 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.');
-  if (claim.outdated) return tgSend_(chat, 'این کارت مربوط به نسخهٔ قبلی وقت است. از پیام تازه استفاده کنید.');
+  const error = tgMeetClaimError_(claim);
+  if (error) return tgSend_(chat, error);
   const r = claim.slot;
-  if (!r) return tgSend_(chat, 'این وقت پیدا نشد.');
   if (!resultValue && !tgMeetCanAnswer_(r, chat)) return tgSend_(chat, 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.');
   if (resultValue && !claim.recorded) {
     return tgSend_(chat, r.held ? 'نتیجهٔ این معارفه قبلاً ثبت شده است.' : 'این وقت دیگر برای ثبت نتیجه فعال نیست.');
