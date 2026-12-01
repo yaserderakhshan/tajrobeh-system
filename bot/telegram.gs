@@ -5466,6 +5466,12 @@ function tgAppendLead_(o, isRetry) {
         var bridgeCol = tgLeadCol_(BR_LEAD_DELIVERY_HEAD);
         while (cells.length < bridgeCol) cells.push('');
         cells[bridgeCol - 1] = BR_LEAD_PENDING;
+        var verified = brVerifiedLeadSnapshot_(o);
+        if (verified) {
+          var verifiedCol = tgLeadCol_(BR_VERIFIED_LEAD_HEAD);
+          while (cells.length < verifiedCol) cells.push('');
+          cells[verifiedCol - 1] = verified;
+        }
       }
       sh.appendRow(tgCellRow_(cells));
       row = sh.getLastRow();
@@ -8123,7 +8129,7 @@ function tgApiBook_(p) {
         firstText: 'رزرو معارفه از مینی‌اپ' + (p.topic ? ' · موضوع: ' + p.topic : ''),
         status: 'جدید', kind: p.kind || '', topic: p.topic || '',
         note: 'chat_id: ' + chat + (user.username ? ' · @' + user.username : ''),
-        reuseByChat: chat
+        reuseByChat: chat, verifiedTelegramChatId: chat
       });
       if (!saved || (!TG_DRY && !(saved >= 2))) return { ok: false, error: 'busy' };
       leadRow = Number(saved);
@@ -31097,7 +31103,7 @@ function tgApiNeed_(p) {
       phone: tgGetVal_('lg:ph', w.chat) || (w.uname ? '@' + w.uname : String(w.chat)), region: sc.scope,
       firstText: note, status: 'جدید', kind: tp ? tp.kind : '', topic: tp ? tp.topic : '',
       note: 'chat_id: ' + w.chat + (w.uname ? ' · @' + w.uname : ''),
-      reuseByChat: w.chat
+      reuseByChat: w.chat, verifiedTelegramChatId: w.chat
     });
     if (!saved) return { ok: false, error: 'busy' };
     var rows = lgContinueRows_('match');

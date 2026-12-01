@@ -479,6 +479,34 @@ function lgTests() {
       TG_MEM['br:leads'].length === postsBeforeReceipt);
     ok('رسید ثبت پس از قطع پاسخ بدون ارسال دوباره صف لید را می‌بندد',
       brLeadRetryTick_() === 1 && brLeadState_().confirmed === 1 && TG_MEM['br:leads'].length === postsBeforeReceipt);
+    var verifiedLead = { name: 'Sample Person', firstText: 'Synthetic request', note: 'chat_id: 5550061',
+      phone: '6700000001', verifiedTelegramChatId: 6700000001 };
+    ok('پذیرش تأییدشدهٔ مینی‌اپ پیش‌فرض خاموش است', !brVerifiedLeadSnapshot_(verifiedLead));
+    TG_CFG_.BRIDGE_VERIFIED_TELEGRAM_INTAKE = 'بله';
+    var verified = brVerifiedLeadSnapshot_(verifiedLead);
+    ok('شناسهٔ پذیرش از دادهٔ تأییدشده می‌آید و یادداشت شیت جای آن را نمی‌گیرد',
+      verified && JSON.parse(verified).telegramChatId === 6700000001 &&
+      !brVerifiedLeadSnapshot_(Object.assign({}, verifiedLead, { verifiedTelegramChatId: null })));
+    var verifiedJob = { code: 'L-901', verified: verified, attempts: 0 };
+    var verifiedSecret = 'synthetic-public-lead-secret-0123456789abcdef';
+    var loginTime = TG_MEM['lg:now'];
+    TG_MEM['lg:now'] = 1800000000000;
+    var afterLoss = brLeadSheetRetry_(verifiedJob, BR_LEAD_URL_DEF, verifiedSecret);
+    var signedRequest = TG_MEM['br:verifiedRequests'][0];
+    ok('بدنهٔ خام و امضای پذیرش با بردار مشترک بریج یکسان است',
+      signedRequest.url === BR_VERIFIED_LEAD_URL && signedRequest.headers['Tajrobeh-Signature'] ===
+        'v1=0ad838dac3fc695c9a39a09add9bbf995a0ec5002d18483e8edcc346d5c14f16');
+    TG_MEM['lg:now'] = 1800000001000;
+    TG_MEM['br:verifiedResponse'] = { status: 200, content: '{"sourceLeadCode":"L-902","leadId":"11111111-2222-4333-8444-555555555555"}' };
+    var wrongReceipt = brLeadSheetRetry_(verifiedJob, BR_LEAD_URL_DEF, verifiedSecret);
+    TG_MEM['lg:now'] = 1800000002000;
+    TG_MEM['br:verifiedResponse'].content = '{"sourceLeadCode":"L-901","leadId":"11111111-2222-4333-8444-555555555555"}';
+    ok('قطع پاسخ و رسید بی‌ربط صف را باز می‌گذارند و رسید همان کد آن را می‌بندد',
+      brLeadDeliveryState_(afterLoss) && brLeadDeliveryState_(wrongReceipt) &&
+      brLeadSheetRetry_(verifiedJob, BR_LEAD_URL_DEF, verifiedSecret) === 'تأیید در بریج' &&
+      TG_MEM['br:verifiedRequests'].every(function (request) { return request.body === signedRequest.body; }));
+    TG_MEM['lg:now'] = loginTime;
+    delete TG_CFG_.BRIDGE_VERIFIED_TELEGRAM_INTAKE;
     delete TG_CFG_.BRIDGE_LEAD_RECEIPTS;
     ok('صف ۴۲۹ در tgTick5', /brLeadRetryTick_/.test(String(tgTick5)));
     TG_CFG_ = { BRIDGE_LEAD_URL: 'off' };
