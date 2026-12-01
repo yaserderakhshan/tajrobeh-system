@@ -238,6 +238,36 @@ export function runFlows(botDir) {
       sh.getRange(nextRow, 6).getValue() === 'رزرو شده' &&
       String(sh.getRange(nextRow, 10).getValue()).includes('وضعیت پرونده را با این نوبت تطبیق دهید'));
   }
+  // بازیابی اعلان رزرو روی شیت و شبکهٔ ساختگی
+  {
+    const b = loadBot(botDir); seedFixtures(b);
+    b.run(`var __noticeCalls = [], __attempts = 0, __realIntroSend = tgIntroNoticeSend_;
+      var __future = Utilities.formatDate(new Date(Date.now() + 3 * 86400000), TG_TZ, 'yyyy-MM-dd');
+      var __slot = { therapist: 'درمانگر نمونه الف', dateIso: __future, hhmm: '19:17', weekly: true };
+      tgTherapistRows_ = function (fresh) { return [{ name: __slot.therapist, chat: fresh ? '8101' : '8102', status: 'فعال' }]; };
+      tgIntroNoticeSend_ = function (c, t) { __noticeCalls.push([c, t]); return true; };
+      var __ready = tgWriteSlot_(__slot, 8201, 'مراجع نمونه', 'آزمون', 0);
+      var __stopped = tgWriteSlot_({ ...__slot, hhmm: '19:27' }, 8202, 'مراجع نمونه', 'آزمون', 0);
+      try { tgDispatchBookedNotice_(__stopped, function () { __attempts++; throw new Error('Estimated process stop'); }); } catch {}
+      var __cancelled = tgWriteSlot_({ ...__slot, hhmm: '19:37' }, 8203, 'مراجع نمونه', 'آزمون', 0);
+      tgFreeSlotRow_(__cancelled);
+      tgMeetRemindTick_(); tgMeetRemindTick_();`);
+    const sh = b.book(b.run('TG_SHEET_ID')).getSheetByName(b.run('TG_SLOTS'));
+    const note = (row) => String(sh.getRange(b.run(row), 10).getValue());
+    chk('بازیابی اعلان: فقط نوبت آماده و به پیوند تازهٔ درمانگر فرستاده می‌شود',
+      b.run("__noticeCalls.length === 1 && __noticeCalls[0][0] === '8101' && !__noticeCalls[0][1].includes('مراجع نمونه')") &&
+      note('__ready').includes(': رسید]'));
+    chk('بازیابی اعلان: پس از شروع نامعلوم یا لغو، ارسال تازه‌ای انجام نمی‌شود',
+      b.run('__attempts === 1') && note('__stopped').includes(': نتیجه نامعلوم]') && note('__cancelled').includes(': آماده]'));
+    chk('اعلان رزرو: پاسخ نامعلوم HTTP باعث تکرار خودکار درخواست تلگرام نمی‌شود', b.run(`
+      var __httpCalls = 0;
+      UrlFetchApp.fetch = function () { __httpCalls++; return { getResponseCode: () => 502, getContentText: () => '' }; };
+      tgIntroNoticeSend_ = __realIntroSend;
+      var __httpRow = tgWriteSlot_({ ...__slot, hhmm: '19:47' }, 8204, 'مراجع نمونه', 'آزمون', 0);
+      tgMeetRemindTick_(); tgMeetRemindTick_();
+      __httpCalls === 1
+    `) && note('__httpRow').includes(': نتیجه نامعلوم]'));
+  }
   // ۹) کارت و شبای ساختمان از نقش «روان‌پزشکی» در تب «افراد» (v166.19)؛ همه ساختگی
   {
     const b = loadBot(botDir);

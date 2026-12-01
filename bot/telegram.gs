@@ -4912,7 +4912,7 @@ function tgOnBook_(chat, name, idx) {
     tgCloseBookedNurture_(bookedRow, leadRow);
     tgSetVal_('meet', chat, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: bookedRow, ev: '' }));
 
-    const notified = tgNotifyTherapist_(s, lead.name, lead.phone, z.label || '', bookedRow);
+    const notified = tgDispatchBookedNotice_(bookedRow, () => tgNotifyTherapist_(s, lead.name, lead.phone, z.label || '', bookedRow));
     if (!notified) {
       tgFlagSlotRow_(bookedRow, 'رسید اعلان درمانگر ثبت نشد؛ پذیرش هماهنگ کند');
       /* v166.27 (گزارش ۲.۷): پذیرش هم خبر می‌گیرد، نه فقط یادداشت روی سطر */
@@ -5282,6 +5282,7 @@ function tgDay_(e) {
 
 function tgWriteSlot_(s, chat, clientName, note, leadRow) {
   if (TG_DRY) { TG_OUTBOX.push({ kind: 'slot', s: s, note: note }); return 0; }
+  note += ' · [اعلان رزرو ' + Utilities.getUuid() + ': آماده]';
   const sh = tgSS_().getSheetByName(TG_SLOTS);
   const stamp = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd');
   var code = '';
@@ -5307,7 +5308,7 @@ function tgWriteSlot_(s, chat, clientName, note, leadRow) {
       String(values[5]).trim() !== 'آزاد') throw new Error('The intro slot changed before booking.');
   const cells = sh.getRange(s.row, 6, 1, 5);
   const [formulas] = cells.getFormulas();
-  const prev = String(values[9] || '');
+  const prev = String(values[9] || '').replace(TG_BOOKED_NOTICE, '');
   cells.setValues([['رزرو شده', formulas[1] || values[6], tag, formulas[3] || values[8], (prev ? prev + ' · ' : '') + note]]);
   tgSlotsBust_(true);   /* v166.7 */
   if (typeof v168SlotFresh_ === 'function') v168SlotFresh_(s.row);   /* v168: حالت معارفه از نو */
@@ -6128,9 +6129,9 @@ function tgFaqAnswer_(chat, row) {
 
 /* ---------- درمانگر ---------- */
 
-function tgTherapistRows_() {
+function tgTherapistRows_(fresh) {
   const c = TG_DRY ? null : CacheService.getScriptCache();
-  if (c) { const hit = tgCacheGet_('trows'); if (hit) { try { return JSON.parse(hit); } catch (e) {} } }
+  if (c && !fresh) { const hit = tgCacheGet_('trows'); if (hit) { try { return JSON.parse(hit); } catch (e) {} } }
   /* v170.70: آزمون زیر tgRun روی Apps Script شیت زندهٔ هاب را در هر سناریو دوباره نخواند (کندی و زمان‌گذر شبانه) */
   if (TG_DRY && TG_EXEC_T0 && TG_ROWS_MEMO_['trows']) return JSON.parse(TG_ROWS_MEMO_['trows']);
   const sh = tgSS_().getSheetByName(TG_THER);
@@ -6548,16 +6549,65 @@ function tgNotifyTherapist_(s, clientName, clientPhone, zoneLabel, slotRow) {
   return tgIntroNoticeSend_(info.chat, msg, tgTherMenu_(), 'رزرو معارفه', slotRow);
 }
 
+const TG_BOOKED_NOTICE = /(?: · )?\[اعلان رزرو ([a-f0-9-]{36}): (آماده|نتیجه نامعلوم|رسید|پیگیری پذیرش)\]/;
+
+// آغاز تلاش پیش از تماس با تلگرام ثبت می‌شود. از نتیجهٔ نامعلوم دوباره ارسال نمی‌کنیم.
+function tgDispatchBookedNotice_(row, send, expected) {
+  if (TG_DRY) return send();
+  const sh = tgSS_().getSheetByName(TG_SLOTS);
+  const [values] = sh.getRange(row, 1, 1, 10).getValues();
+  const note = String(values[9] || '');
+  const marker = note.match(TG_BOOKED_NOTICE);
+  if (!marker || String(values[5]).trim() !== 'رزرو شده') return false;
+  if (expected) {
+    const iso = values[1] instanceof Date ? Utilities.formatDate(values[1], TG_TZ, 'yyyy-MM-dd') : String(values[1]).trim();
+    if (marker[1] !== expected.id || String(values[0]).trim() !== expected.therapist ||
+        iso !== expected.dateIso || tgHHMM_(values[3]) !== expected.hhmm || tgSlotUtc_(expected).getTime() <= Date.now()) return false;
+  }
+  if (marker[2] !== 'آماده') return marker[2] === 'رسید';
+  const cell = sh.getRange(row, 10);
+  const withStatus = status => note.replace(marker[0], ' · [اعلان رزرو ' + marker[1] + ': ' + status + ']');
+  cell.setValue(withStatus('نتیجه نامعلوم'));
+  SpreadsheetApp.flush();
+  const accepted = send();
+  if (accepted !== null) {
+    cell.setValue(withStatus(accepted ? 'رسید' : 'پیگیری پذیرش'));
+    SpreadsheetApp.flush();
+  }
+  return !!accepted;
+}
+
+function tgRecoverBookedNotice_(row, id, therapist, dateIso, hhmm) {
+  const lock = tgLock_();
+  if (!lock.tryLock(0)) return false;
+  try {
+    tgDispatchBookedNotice_(row, function () {
+      const matches = tgTherapistRows_(true).filter(item => item.name === therapist);
+      if (matches.length !== 1 || !matches[0].chat || /پایان/.test(matches[0].status)) return false;
+      const current = matches[0];
+      return tgIntroNoticeSend_(current.chat,
+        '🗓 یک جلسهٔ معارفه برای شما رزرو شد.\n' + tgJDateFull_(tgSlotUtc_({ dateIso: dateIso, hhmm: hhmm }), TG_TZ) +
+        ' ساعت ' + tgFa_(hhmm) + ' به وقت تهران. برای هماهنگی با پذیرش در تماس باشید.',
+        tgTherMenu_(), 'رزرو معارفه', row);
+    }, { id: id, therapist: therapist, dateIso: dateIso, hhmm: hhmm });
+  } finally { lock.releaseLock(); }
+  return true;
+}
+
 function tgIntroNoticeSend_(chat, text, markup, kind, slotRow) {
   var oldKind = TG_OUT_KIND, oldRef = TG_OUT_REF;
+  const isBooking = kind === 'رزرو معارفه';
   TG_OUT_KIND = kind;
   TG_OUT_REF = slotRow ? 'اسلات:' + slotRow : '';
   try {
-    var res = tgSend_(chat, text, markup);
-    return TG_DRY || !!tgTelegramMessageId_(res);
+    var res = tgSend_(chat, text, markup, undefined, isBooking);
+    if (TG_DRY || tgTelegramMessageId_(res)) return true;
+    if (!isBooking) return false;
+    const status = res && res.getResponseCode();
+    return status >= 400 && status < 500 && status !== 408 ? false : null;
   } catch (e) {
     try { tgOutLog_(chat, text, false, '', 'نامعلوم'); } catch (eLog) {}
-    return false;
+    return isBooking ? null : false;
   } finally {
     TG_OUT_KIND = oldKind;
     TG_OUT_REF = oldRef;
@@ -6919,7 +6969,7 @@ function tgTelegramMessageId_(res) {
   } catch (e) { return ''; }
 }
 
-function tgSend_(chat, text, markup, replyTo) {
+function tgSend_(chat, text, markup, replyTo, noAmbiguousRetry) {
   markup = tgCbFix_(tgBtnStyle_(markup));
   if (TG_DRY) tgBtnCheck_('send', markup);   /* زنده از راه tgApi_ سنجیده می‌شود */
   if (TG_API_CHAT && String(chat) === String(TG_API_CHAT)) {
@@ -6935,14 +6985,14 @@ function tgSend_(chat, text, markup, replyTo) {
   if (typeof chat === 'number' || /[,،;\s]/.test(String(chat).trim())) {
     var ids = tgChatIds_(chat);
     if (!ids.length) { tgErr_('tgSend_', 'chat_id نامعتبر یا ادغام‌شده در شیت؛ با tgChatCellAudit پیدا و درست شود', 'chat ' + String(chat).slice(0, 24)); return null; }
-    if (ids.length > 1 || ids[0] !== String(chat)) { var r0 = null; ids.forEach(function (c) { r0 = tgSend_(c, text, markup, replyTo) || r0; }); return r0; }
+    if (ids.length > 1 || ids[0] !== String(chat)) { var r0 = null; ids.forEach(function (c) { r0 = tgSend_(c, text, markup, replyTo, noAmbiguousRetry) || r0; }); return r0; }
   }
   const body = { chat_id: chat, text: text, parse_mode: 'HTML', disable_web_page_preview: true };
   if (markup)  body.reply_markup = markup;
   if (replyTo) { body.reply_to_message_id = replyTo; body.allow_sending_without_reply = true; }
-  const res = tgApi_('sendMessage', body);
+  const res = tgApi_('sendMessage', body, noAmbiguousRetry);
   var sentOk = !!(res && res.getResponseCode() === 200);
-  if (res && res.getResponseCode() !== 200) {
+  if (!noAmbiguousRetry && res && res.getResponseCode() !== 200) {
     delete body.parse_mode;
     body.text = String(text).replace(/<[^>]+>/g, '');
     var res2 = tgApi_('sendMessage', body);
@@ -6999,7 +7049,7 @@ function tgPhoto_(chat, url, caption, markup) {
   return tgApi_('sendPhoto', body);
 }
 
-function tgApi_(method, body) {
+function tgApi_(method, body, noAmbiguousRetry) {
   if (body && body.reply_markup) {
     if (typeof body.reply_markup === 'string') {
       var rmk = null; try { rmk = JSON.parse(body.reply_markup); } catch (e) {}
@@ -7020,14 +7070,15 @@ function tgApi_(method, body) {
   if (tgTestLeak_('تلگرام ' + method)) return null;
   const token = PropertiesService.getScriptProperties().getProperty('TELEGRAM_TOKEN');
   const url = 'https://api.telegram.org/bot' + token + '/' + method;
-  var res = tgFetchRetry_(url, { method: 'post', contentType: 'application/json', payload: JSON.stringify(body), muteHttpExceptions: true });
+  const fetchTelegram = noAmbiguousRetry ? (url, options) => UrlFetchApp.fetch(url, options) : tgFetchRetry_;
+  var res = fetchTelegram(url, { method: 'post', contentType: 'application/json', payload: JSON.stringify(body), muteHttpExceptions: true });
   var code = res.getResponseCode(), txt = code === 200 ? '' : String(res.getContentText() || '');
   /* v166.23: HTML نادرست (E-1007) ← همان پیام بی قالب؛ فقط اگر آن هم نرفت خطا ثبت می‌شود */
   if (code === 400 && body && body.parse_mode && /can't parse entities/i.test(txt)) {
     var b2 = JSON.parse(JSON.stringify(body));
     delete b2.parse_mode;
     ['text', 'caption'].forEach(function (k) { if (typeof b2[k] === 'string') b2[k] = tgPlain_(b2[k]); });
-    res = tgFetchRetry_(url, { method: 'post', contentType: 'application/json', payload: JSON.stringify(b2), muteHttpExceptions: true });
+    res = fetchTelegram(url, { method: 'post', contentType: 'application/json', payload: JSON.stringify(b2), muteHttpExceptions: true });
     code = res.getResponseCode(); txt = code === 200 ? '' : String(res.getContentText() || '');
   }
   /* v170.39: فایلی که به شکل سند ذخیره شده (عکس پروفایل، رزومه) با sendPhoto نمی‌رود؛ همان شناسه با sendDocument */
@@ -8167,7 +8218,7 @@ function tgApiBook_(p) {
     tgCloseBookedNurture_(row, leadRow);
     tgSetVal_('meet', chat, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: row }));
 
-    if (!tgNotifyTherapist_(s, lead.name, lead.phone, zone.label || '', row)) {
+    if (!tgDispatchBookedNotice_(row, () => tgNotifyTherapist_(s, lead.name, lead.phone, zone.label || '', row))) {
       tgFlagSlotRow_(row, 'رسید اعلان درمانگر ثبت نشد؛ پذیرش هماهنگ کند');
       try { tgDeskSay_('🗓 رسید اعلان برای ' + tgEsc_(s.therapist) + ' ثبت نشد. معارفهٔ ' + tgEsc_(s.dateIso) + ' ساعت ' + tgEsc_(s.hhmm) + ' را با درمانگر هماهنگ کنید.'); } catch (eD) {}
     }
@@ -23121,7 +23172,9 @@ function tgLeadBook_(cq, me, row, code, idx) {
     tgDel_('ldbs', chat);
 
     var notified = false;
-    if (!TG_DRY) try { notified = tgNotifyTherapist_(s, l.name || 'بدون نام', l.phone, l.region || '', slotRow); } catch (eN) {}
+    if (!TG_DRY) try {
+      notified = tgDispatchBookedNotice_(slotRow, () => tgNotifyTherapist_(s, l.name || 'بدون نام', l.phone, l.region || '', slotRow));
+    } catch (eN) {}
     if (!notified && slotRow) tgFlagSlotRow_(slotRow, 'رسید اعلان درمانگر ثبت نشد؛ پذیرش هماهنگ کند');
 
     // مراجع اگر در بات است، همان لحظه خبر و امکان لغو می‌گیرد
@@ -24788,7 +24841,7 @@ function tgOnMeet_(cq, rest) {
 const TG_H_REMIND = 'یادآوری';
 function tgMeetRemindTick_() {
   if (TG_DRY) return 0;
-  var sent = 0;
+  var sent = 0, recovered = 0;
   try {
     const sh = tgSS_().getSheetByName(TG_SLOTS);
     if (!sh || sh.getLastRow() < 4) return 0;
@@ -24801,19 +24854,28 @@ function tgMeetRemindTick_() {
     for (var i = 0; i < all.length && sent < 20; i++) {
       const v = all[i];
       if (String(v[5] || '').trim() !== 'رزرو شده') continue;
-      if (!(v[1] instanceof Date)) continue;
       const hhmm = tgHHMM_(v[3]);
       if (!hhmm) continue;
-      const iso = Utilities.formatDate(v[1], TG_TZ, 'yyyy-MM-dd');
+      const iso = v[1] instanceof Date ? Utilities.formatDate(v[1], TG_TZ, 'yyyy-MM-dd') : String(v[1]).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
       const start = tgSlotUtc_({ dateIso: iso, hhmm: hhmm }).getTime();
       const left = start - now;
-      if (left <= 0 || left > 24 * 3600000) continue;
+      const ther = String(v[0] || '').trim();
+      const bookingNotice = String(v[9] || '').match(TG_BOOKED_NOTICE);
+      if (left > 0 && recovered < 5 && bookingNotice && bookingNotice[2] === 'آماده') {
+        try {
+          if (tgRecoverBookedNotice_(i + 4, bookingNotice[1], ther, iso, hhmm)) recovered++;
+        } catch (e) {
+          recovered++;
+          tgErr_('tgRecoverBookedNotice_', e);
+        }
+      }
+      if (!(v[1] instanceof Date) || left <= 0 || left > 24 * 3600000) continue;
       const flag = cR === undefined ? '' : String(v[cR] || '');
       var kind = '';
       if (left <= 2 * 3600000 && flag.indexOf('۲س') < 0) kind = '۲س';
       else if (left > 2 * 3600000 && flag.indexOf('۲۴') < 0) kind = '۲۴';
       if (!kind) continue;
-      const ther = String(v[0] || '').trim();
       const tag = String(v[7] || '');
       const nm = tag.split('·')[0].trim() || 'مراجع';
       const cid = tgMtTgId_(tag);
