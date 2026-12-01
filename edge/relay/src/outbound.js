@@ -135,7 +135,7 @@ export class OutboundReceipts {
     const windowStart = now - DAY_MS;
     const [receipts] = sql.exec(`SELECT
       COUNT(*) FILTER (WHERE json_extract(receipt, '$.ok') = 1) AS accepted_24h,
-      COUNT(*) FILTER (WHERE json_extract(receipt, '$.ok') = 0) AS rejected_24h,
+      COUNT(*) FILTER (WHERE status <> 429 AND json_extract(receipt, '$.ok') = 0) AS rejected_24h,
       COUNT(*) FILTER (WHERE receipt = '{}') AS unknown_24h,
       COUNT(*) FILTER (WHERE receipt IS NULL AND created >= ?) AS in_progress_24h,
       COUNT(*) FILTER (WHERE receipt IS NULL AND created < ?) AS stale_started_24h,
@@ -161,7 +161,8 @@ export class OutboundReceipts {
     sql.exec('DELETE FROM outbound_receipts WHERE created < ?', now - RETENTION_MS);
     sql.exec('DELETE FROM outbound_receipt_events WHERE created < ?', now - DAY_MS);
     const [existing] = sql.exec('SELECT digest, status, receipt FROM outbound_receipts WHERE id = ?', id).toArray();
-    if (existing) {
+    const retry = existing?.digest === digest && existing.status === 429;
+    if (existing && !retry) {
       const replay = existing.digest === digest && existing.receipt !== null;
       sql.exec('INSERT INTO outbound_receipt_events (created, kind) VALUES (?, ?)', now, replay ? 'replayed' : 'suppressed');
       return replay ? reply(JSON.parse(existing.receipt), existing.status)
@@ -169,18 +170,21 @@ export class OutboundReceipts {
     }
 
     // نشانه باید پیش از درخواست شبکه روی دیسک ثبت شود.
-    sql.exec('INSERT INTO outbound_receipts (id, digest, created) VALUES (?, ?, ?)', id, digest, now);
+    if (retry) {
+      sql.exec('UPDATE outbound_receipts SET created = ?, status = NULL, receipt = NULL WHERE id = ?', now, id);
+    } else {
+      sql.exec('INSERT INTO outbound_receipts (id, digest, created) VALUES (?, ?, ?)', id, digest, now);
+    }
     await this.storage.sync();
     const response = await forwardTelegram(SEND, body, env, fetchTelegram);
     const receipt = await response.json();
-    if (response.status === 429 || receipt?.error_code === 429) {
+    const status = receipt?.error_code === 429 ? 429 : response.status;
+    sql.exec('UPDATE outbound_receipts SET status = ?, receipt = ? WHERE id = ?',
+      status, JSON.stringify(receipt), id);
+    if (status === 429) {
       sql.exec('INSERT INTO outbound_receipt_events (created, kind) VALUES (?, ?)', now, 'rate_limited');
-      sql.exec('DELETE FROM outbound_receipts WHERE id = ?', id);
-    } else {
-      sql.exec('UPDATE outbound_receipts SET status = ?, receipt = ? WHERE id = ?',
-        response.status, JSON.stringify(receipt), id);
     }
     await this.storage.sync();
-    return reply(receipt, response.status);
+    return reply(receipt, status);
   }
 }

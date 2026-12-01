@@ -138,15 +138,58 @@ test('a started send survives a new instance and its eventual receipt is replaye
   assert.deepEqual(await (await restarted.send(id, JSON.stringify({ ...payload, chat_id: '456' }), env, noSend)).json(), unknownBody);
 });
 
-test('the ledger permits retry after explicit rate limiting and retains an ambiguous result', async () => {
-  const ledger = new OutboundReceipts(sqliteStorage());
+test('a rate-limited message can retry only its original payload after restart', async () => {
+  const storage = sqliteStorage();
   const id = 'c'.repeat(32), body = JSON.stringify(payload);
-  const first = await ledger.send(id, body, env, () => new Response(null, { status: 429 }));
+  const first = await new OutboundReceipts(storage).send(id, body, env, () => new Response(null, { status: 429 }));
   assert.equal(first.status, 429);
+  const ledger = new OutboundReceipts(storage);
+  const changed = await ledger.send(id, JSON.stringify({ ...payload, chat_id: '456' }), env,
+    () => assert.fail('rate-limited identifier was rebound to another chat'));
+  assert.deepEqual(await changed.json(), unknownBody);
   const second = await ledger.send(id, body, env, () => { throw new Error('connection reset'); });
   assert.deepEqual(await second.json(), unknownBody);
   const replay = await ledger.send(id, body, env, () => assert.fail('ambiguous send was repeated'));
   assert.deepEqual(await replay.json(), unknownBody);
+});
+
+test('a worker that cannot store a receipt does not send the same message after restart', async () => {
+  const storage = sqliteStorage();
+  const ledger = new OutboundReceipts(storage);
+  const id = 'd'.repeat(32), body = JSON.stringify(payload);
+  storage.sql.exec(`CREATE TRIGGER lost_receipt BEFORE UPDATE OF receipt ON outbound_receipts
+    BEGIN SELECT RAISE(FAIL, 'lost receipt'); END`);
+  let telegramCalls = 0;
+  await assert.rejects(ledger.send(id, body, env, () => {
+    telegramCalls++;
+    return Response.json(upstreamReceipt);
+  }), /lost receipt/);
+  storage.sql.exec('DROP TRIGGER lost_receipt');
+
+  const restarted = new OutboundReceipts(storage);
+  const replay = await restarted.send(id, body, env, () => assert.fail('lost receipt caused a second send'));
+  assert.deepEqual(await replay.json(), unknownBody);
+  assert.equal(telegramCalls, 1);
+});
+
+test('concurrent retries after rate limiting start a single upstream attempt', async () => {
+  const storage = sqliteStorage();
+  const id = 'a'.repeat(32), body = JSON.stringify(payload);
+  const ledger = new OutboundReceipts(storage);
+  await ledger.send(id, body, env, () => new Response(null, { status: 429 }));
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  let finish;
+  const retry = ledger.send(id, body, env, () => {
+    markStarted();
+    return new Promise(resolve => { finish = resolve; });
+  });
+  await started;
+  const other = new OutboundReceipts(storage);
+  const replay = await other.send(id, body, env, () => assert.fail('forwarded a concurrent retry'));
+  assert.deepEqual(await replay.json(), unknownBody);
+  finish(Response.json(upstreamReceipt));
+  assert.deepEqual(await (await retry).json(), upstreamReceipt);
 });
 
 test('outbound health separates outcomes, replay events and unfinished attempts in its time window', async () => {
