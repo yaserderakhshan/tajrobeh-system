@@ -354,6 +354,29 @@ test('رلهٔ تیکت پاسخ مستقیم به کارت را با متن ا�
   assert.equal(describeTelegram(JSON.stringify(u), u, false, true).target, 'bot');
 });
 
+test('تیکت مالی به نقش و گفت‌وگوی خصوصی اصلی مقید است', () => {
+  const row = 'b'.repeat(32);
+  for (const audience of ['t', 'c']) {
+    const token = 'h_' + audience + '_' + row;
+    const opened = upd(1, 2, '/start ' + token);
+    assert.equal(describeTelegram(JSON.stringify(opened), opened, false, true).target, 'bridge');
+    const reply = upd(2, 2, 'پیام آزمایشی');
+    reply.message.reply_to_message = {
+      chat: { id: 2, type: 'private' },
+      from: { is_bot: true, username: 'sample_bot' },
+      text: 'Ticket messages\n/ticket_reply ' + token,
+    };
+    const raw = JSON.stringify(reply);
+    assert.equal(describeTelegram(raw, reply, false, true).target, 'bridge');
+    assert.equal(describeTelegram(raw, reply, false, true).body, raw);
+    assert.equal(describeTelegram(raw, reply, false, false).target, 'bot');
+    reply.message.reply_to_message.chat.id = 3;
+    assert.equal(describeTelegram(JSON.stringify(reply), reply, false, true).target, 'bot');
+  }
+  const unknownAudience = upd(3, 2, '/start h_x_' + row);
+  assert.equal(describeTelegram(JSON.stringify(unknownAudience), unknownAudience, false, true).target, 'bot');
+});
+
 test('فرمان خواندن پروفایل فقط از چت خصوصی خود کاربر و با کلید مستقل به بریج می‌رود', () => {
   const update = upd(1, 2, '/bridge_profile@sample_bot');
   const route = (u, enabled) => describeTelegram(JSON.stringify(u), u, false, false, enabled).target;

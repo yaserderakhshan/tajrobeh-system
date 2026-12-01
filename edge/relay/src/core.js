@@ -33,19 +33,22 @@ export function tgChat(u) {
   return '_';
 }
 
+const TICKET_TOKEN = '(?:k_|h_[tc]_)[a-f0-9]{32}';
+const TICKET_COMMAND = new RegExp(`^/(?:start ${TICKET_TOKEN}|ticket_reply ${TICKET_TOKEN}(?:\\s[^]*)?)$`);
+const TICKET_CARD_MARKER = new RegExp(`^/ticket_reply ${TICKET_TOKEN}$`);
+
 export function describeTelegram(raw, u, routePrivateLinks = false, routeChatActions = false, routeProfileRead = false) {
   const m = u.message;
   const privateText = m?.chat?.type === 'private' && Number.isSafeInteger(m.from?.id) && m.from.id > 0 &&
     m.chat.id === m.from.id && !m.from.is_bot && typeof m.text === 'string';
   const actions = /^\/(?:start i_[cton]_[a-f0-9]{32}_\d{1,2}|intro_continue i_c_[a-f0-9]{32}_\d{1,2}(?:\s[^]*)?)$/;
-  const tickets = /^\/(?:start k_[a-f0-9]{32}|ticket_reply k_[a-f0-9]{32}(?:\s[^]*)?)$/;
   const quoted = m?.reply_to_message;
   const ticketResponse = privateText && m.text.trim() && !m.text.trimStart().startsWith('/') &&
     quoted?.from?.is_bot === true && quoted.chat?.type === 'private' && quoted.chat.id === m.chat.id &&
-    typeof quoted.text === 'string' && /^\/ticket_reply k_[a-f0-9]{32}$/.test(quoted.text.slice(quoted.text.lastIndexOf('\n') + 1));
+    typeof quoted.text === 'string' && TICKET_CARD_MARKER.test(quoted.text.slice(quoted.text.lastIndexOf('\n') + 1));
   const profile = /^\/bridge_profile(?:@[A-Za-z0-9_]{5,32})?$/i;
   const bridge = privateText && ((routeProfileRead && profile.test(m.text.trim())) || (routePrivateLinks && /^\/start [A-Za-z0-9_-]{43}$/.test(m.text)) ||
-    (routeChatActions && (actions.test(m.text) || tickets.test(m.text) || ticketResponse)));
+    (routeChatActions && (actions.test(m.text) || TICKET_COMMAND.test(m.text) || ticketResponse)));
   return { target: bridge ? 'bridge' : 'bot', k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
 }
 
