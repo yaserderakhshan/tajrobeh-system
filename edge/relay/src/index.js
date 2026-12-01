@@ -10,7 +10,7 @@
 //   RELAY_WA_APP_SECRET   اختیاری: رمز اپ متا برای سنجش X-Hub-Signature-256.
 //   RELAY_FWD_TIMEOUT_MS  اختیاری: مهلت هر تحویل (پیش‌فرض ۲۵ ثانیه).
 import { Store, drain, forward, forwardBridge, describeTelegram, describeWhatsApp, safeEq, sha256Hex, hmacHex } from './core.js';
-import { OutboundReceipts, outboundTelegram } from './outbound.js';
+import { OutboundReceipts, outboundHealth, outboundTelegram } from './outbound.js';
 
 const MAX_BODY = 1_000_000;
 const TG_HDR = 'x-telegram-bot-api-secret-token';
@@ -75,6 +75,7 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     try {
+      if (url.pathname === '/outbound/health') return await outboundHealth(req, env);
       if (url.pathname.startsWith('/outbound/')) return await outboundTelegram(req, env, url.pathname);
       const wa = waPath(env);
       if (wa && url.pathname === wa) return await whatsapp(req, env, ctx, url);
@@ -125,6 +126,13 @@ export class RelayQueue {
   async alarm() { await this.drain(); }
   async fetch(req) {
     const p = new URL(req.url).pathname;
+    if (p === '/outbound-health' && req.method === 'GET') {
+      this.outbound ??= new OutboundReceipts(this.ctx.storage);
+      return Response.json({
+        receipt_required: this.env.RELAY_OUTBOUND_REQUIRE_MESSAGE_ID === '1',
+        ...this.outbound.health(),
+      }, { headers: { 'cache-control': 'no-store' } });
+    }
     if (p === '/outbound-send' && req.method === 'POST') {
       const { id, body } = await req.json();
       this.outbound ??= new OutboundReceipts(this.ctx.storage);

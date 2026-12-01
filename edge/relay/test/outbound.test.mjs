@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import worker, { RelayQueue } from '../src/index.js';
 import { OutboundReceipts, outboundTelegram } from '../src/outbound.js';
 
 const key = 'synthetic-bridge-relay-key-0123456789';
@@ -92,6 +93,32 @@ function sqliteStorage() {
 const unknownBody = {};
 const upstreamReceipt = { ok: true, result: { message_id: 18 } };
 
+test('outbound health is private, uncached and served by the outbound ledger', async () => {
+  const bound = {
+    ...env, RELAY_OUTBOUND_REQUIRE_MESSAGE_ID: '1',
+    RELAY: { idFromName: name => name, get: name => {
+      assert.equal(name, 'outbound');
+      const ledger = new RelayQueue({ storage: sqliteStorage() }, bound);
+      return { fetch: url => ledger.fetch(new Request(url)) };
+    } },
+  };
+  const healthRequest = (credential, method = 'GET') => new Request('https://relay.example/outbound/health', {
+    method, headers: credential ? { authorization: `Bearer ${credential}` } : {},
+  });
+  assert.equal((await worker.fetch(healthRequest(), bound)).status, 404);
+  assert.equal((await worker.fetch(healthRequest('z'.repeat(32)), bound)).status, 404);
+  assert.equal((await worker.fetch(healthRequest(key, 'POST'), bound)).status, 405);
+  assert.equal((await worker.fetch(healthRequest(key), env)).status, 503);
+  const response = await worker.fetch(healthRequest(key), bound);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), {
+    receipt_required: true,
+    accepted_24h: 0, rejected_24h: 0, unknown_24h: 0, in_progress_24h: 0, stale_started_24h: 0,
+    replayed_24h: 0, suppressed_24h: 0, rate_limited_24h: 0, oldest_started_age_s: null,
+  });
+});
+
 test('a started send survives a new instance and its eventual receipt is replayed without a second send', async () => {
   const id = 'b'.repeat(32), body = JSON.stringify(payload), storage = sqliteStorage();
   let started;
@@ -120,4 +147,35 @@ test('the ledger permits retry after explicit rate limiting and retains an ambig
   assert.deepEqual(await second.json(), unknownBody);
   const replay = await ledger.send(id, body, env, () => assert.fail('ambiguous send was repeated'));
   assert.deepEqual(await replay.json(), unknownBody);
+});
+
+test('outbound health separates outcomes, replay events and unfinished attempts in its time window', async () => {
+  const ledger = new OutboundReceipts(sqliteStorage());
+  const body = JSON.stringify(payload);
+  const now = 2 * 86_400_000;
+  const acceptedId = 'a'.repeat(32);
+  const unexpectedSend = () => assert.fail('forwarded a replay');
+  await ledger.send('e'.repeat(32), body, env, () => Response.json(upstreamReceipt), now - 86_400_001);
+  await ledger.send(acceptedId, body, env, () => Response.json(upstreamReceipt), now);
+  await ledger.send(acceptedId, body, env, unexpectedSend, now);
+  await ledger.send(acceptedId, '{}', env, unexpectedSend, now);
+  await ledger.send('b'.repeat(32), body, env, () => Response.json({ ok: false, error_code: 403 }, { status: 403 }), now);
+  await ledger.send('c'.repeat(32), body, env, () => new Response(null, { status: 429 }), now);
+  await ledger.send('d'.repeat(32), body, env, () => new Response(null, { status: 502 }), now);
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  let finish;
+  const pending = ledger.send('f'.repeat(32), body, env, () => {
+    markStarted();
+    return new Promise(resolve => { finish = resolve; });
+  }, now);
+  await started;
+  assert.equal(ledger.health(now).in_progress_24h, 1);
+  assert.deepEqual(ledger.health(now + 61_000), {
+    accepted_24h: 1, rejected_24h: 1, unknown_24h: 1, in_progress_24h: 0, stale_started_24h: 1,
+    replayed_24h: 1, suppressed_24h: 1, rate_limited_24h: 1, oldest_started_age_s: 61,
+  });
+  finish(Response.json(upstreamReceipt));
+  await pending;
+  assert.equal(ledger.health(now + 61_000).accepted_24h, 2);
 });

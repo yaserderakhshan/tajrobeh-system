@@ -5,12 +5,25 @@ const PROBE = 'getMe';
 const MAX_BODY_BYTES = 64 * 1024;
 const CREDENTIAL = /^[A-Za-z0-9_-]{32,128}$/;
 const MESSAGE_ID = /^[a-f0-9]{32}$/;
-const RETENTION_MS = 31 * 86400 * 1000;
+const DAY_MS = 86400 * 1000;
+const RETENTION_MS = 31 * DAY_MS;
+const STALE_ATTEMPT_MS = 60 * 1000;
 const BOT_TOKEN = /^\d+:[A-Za-z0-9_-]+$/;
 const reply = (data, status) => Response.json(data, {
   status,
   headers: { 'cache-control': 'no-store' },
 });
+
+export async function outboundHealth(request, env) {
+  const credential = request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9_-]{32,128})$/i)?.[1];
+  if (!credential || !CREDENTIAL.test(env.RELAY_OUTBOUND_KEY || '') || !await safeEq(credential, env.RELAY_OUTBOUND_KEY)) {
+    return reply({ ok: false }, 404);
+  }
+  if (request.method !== 'GET') return reply({ ok: false }, 405);
+  if (!env.RELAY) return reply({ ok: false }, 503);
+  const ledger = env.RELAY.get(env.RELAY.idFromName('outbound'));
+  return ledger.fetch('https://relay.internal/outbound-health');
+}
 
 export async function outboundTelegram(request, env, pathname, fetchTelegram = fetch) {
   if (!CREDENTIAL.test(env.RELAY_OUTBOUND_KEY || '') || !BOT_TOKEN.test(env.RELAY_OUTBOUND_BOT_TOKEN || '')) {
@@ -111,6 +124,33 @@ export class OutboundReceipts {
       status INTEGER, receipt TEXT
     )`);
     sql.exec('CREATE INDEX IF NOT EXISTS outbound_receipts_created ON outbound_receipts (created)');
+    sql.exec(`CREATE TABLE IF NOT EXISTS outbound_receipt_events (
+      created INTEGER NOT NULL, kind TEXT NOT NULL
+    )`);
+    sql.exec('CREATE INDEX IF NOT EXISTS outbound_receipt_events_created ON outbound_receipt_events (created)');
+  }
+
+  health(now = Date.now()) {
+    const sql = this.storage.sql;
+    const windowStart = now - DAY_MS;
+    const [receipts] = sql.exec(`SELECT
+      COUNT(*) FILTER (WHERE json_extract(receipt, '$.ok') = 1) AS accepted_24h,
+      COUNT(*) FILTER (WHERE json_extract(receipt, '$.ok') = 0) AS rejected_24h,
+      COUNT(*) FILTER (WHERE receipt = '{}') AS unknown_24h,
+      COUNT(*) FILTER (WHERE receipt IS NULL AND created >= ?) AS in_progress_24h,
+      COUNT(*) FILTER (WHERE receipt IS NULL AND created < ?) AS stale_started_24h,
+      MIN(created) FILTER (WHERE receipt IS NULL) AS oldest_started
+      FROM outbound_receipts WHERE created >= ?`, now - STALE_ATTEMPT_MS, now - STALE_ATTEMPT_MS, windowStart).toArray();
+    const [events] = sql.exec(`SELECT
+      COUNT(*) FILTER (WHERE kind = 'replayed') AS replayed_24h,
+      COUNT(*) FILTER (WHERE kind = 'suppressed') AS suppressed_24h,
+      COUNT(*) FILTER (WHERE kind = 'rate_limited') AS rate_limited_24h
+      FROM outbound_receipt_events WHERE created >= ?`, windowStart).toArray();
+    const { oldest_started: oldest, ...counts } = receipts;
+    return {
+      ...counts, ...events,
+      oldest_started_age_s: oldest === null ? null : Math.floor((now - oldest) / 1000),
+    };
   }
 
   async send(id, body, env, fetchTelegram = fetch, now = Date.now()) {
@@ -119,10 +159,12 @@ export class OutboundReceipts {
     const digest = await sha256Hex(body);
     const sql = this.storage.sql;
     sql.exec('DELETE FROM outbound_receipts WHERE created < ?', now - RETENTION_MS);
+    sql.exec('DELETE FROM outbound_receipt_events WHERE created < ?', now - DAY_MS);
     const [existing] = sql.exec('SELECT digest, status, receipt FROM outbound_receipts WHERE id = ?', id).toArray();
     if (existing) {
-      return existing.digest === digest && existing.receipt !== null
-        ? reply(JSON.parse(existing.receipt), existing.status)
+      const replay = existing.digest === digest && existing.receipt !== null;
+      sql.exec('INSERT INTO outbound_receipt_events (created, kind) VALUES (?, ?)', now, replay ? 'replayed' : 'suppressed');
+      return replay ? reply(JSON.parse(existing.receipt), existing.status)
         : reply({}, 200);
     }
 
@@ -132,6 +174,7 @@ export class OutboundReceipts {
     const response = await forwardTelegram(SEND, body, env, fetchTelegram);
     const receipt = await response.json();
     if (response.status === 429 || receipt?.error_code === 429) {
+      sql.exec('INSERT INTO outbound_receipt_events (created, kind) VALUES (?, ?)', now, 'rate_limited');
       sql.exec('DELETE FROM outbound_receipts WHERE id = ?', id);
     } else {
       sql.exec('UPDATE outbound_receipts SET status = ?, receipt = ? WHERE id = ?',
