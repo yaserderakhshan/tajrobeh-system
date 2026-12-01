@@ -24013,6 +24013,7 @@ function tgMtRead_(row, pre, preMap) {
     held: String(get(TG_H_HELD)).trim(),
     next: String(get(TG_H_NEXT)).trim(),
     start: String(get(TG_H_START)).trim(),
+    notes: String(v[9] || ''),
     /* v168 فاز ۴ */
     ask: typeof V168_H_ASK === 'undefined' ? '' : String(get(V168_H_ASK)).trim(),
     mstate: typeof V168_H_STATE === 'undefined' ? '' : String(get(V168_H_STATE)).trim()
@@ -24064,7 +24065,7 @@ function tgMeetTick(e) {
   if (!TG_DRY && !bgMeetDue_()) return 0;   /* v170.38 (سهمیهٔ اجرا): ۹ تا ۲۱ هر ساعت، بیرون از آن هر ۳ ساعت؛ تیک‌های میانی بی خواندن شیت */
   var rs0 = Date.now(); try {   /* v166.18: سنجش زمان اجرا (بدنه بی‌تغییر) */
   if (TG_DRY) return 0;
-  var asked = 0, t0 = Date.now();
+  var asked = 0, attempted = 0, t0 = Date.now();
   try {
     var sh = tgSS_().getSheetByName(TG_SLOTS);
     if (!sh || sh.getLastRow() < 4) return 0;
@@ -24072,7 +24073,7 @@ function tgMeetTick(e) {
     var all = sh.getRange(4, 1, last - 3, lc).getValues();
     var map = tgMtHeadMap_();
     var now = new Date();
-    for (var i = all.length - 1; i >= 0 && asked < TG_MT_MAX; i--) {
+    for (var i = all.length - 1; i >= 0 && attempted < TG_MT_MAX; i--) {
       if (Date.now() - t0 > 200000) { Logger.log('tgMeetTick: بودجهٔ زمانی تمام شد، ادامه در دور بعد'); break; }
       var row = i + 4;
       var r = tgMtRead_(row, all[i], map);
@@ -24084,7 +24085,9 @@ function tgMeetTick(e) {
       if (now.getTime() - end.getTime() > 21 * 86400000) continue;
 
       if (!r.held && typeof v168MeetStep_ === 'function') {   /* v168 فاز ۴: درمانگر ← پذیرش ← مسئول پذیرش، هیچ معارفه‌ای بی‌نتیجه نمی‌ماند */
-        if (v168MeetStep_(r, row, end, now)) asked++;
+        var outcome = v168MeetStep_(r, row, end, now);
+        if (outcome !== null) attempted++;
+        if (outcome) asked++;
         continue;
       }
       if (!r.held) {
@@ -24093,6 +24096,7 @@ function tgMeetTick(e) {
         tgMtAsk_(r);
         tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(now.getTime() + TG_HELD_RETRY * 60000), TG_TZ, 'yyyy-MM-dd HH:mm'));
         asked++;
+        attempted++;
         continue;
       }
       if (r.held === 'بله' && !r.start) {
@@ -24101,6 +24105,7 @@ function tgMeetTick(e) {
         tgMtAskStart_(r);
         tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(now.getTime() + 3 * 86400000), TG_TZ, 'yyyy-MM-dd HH:mm'));
         asked++;
+        attempted++;
       }
     }
   } catch (e) { try { tgErr_('tgMeetTick: ' + e); } catch (e2) {} }

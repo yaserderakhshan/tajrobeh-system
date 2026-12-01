@@ -552,18 +552,43 @@ function v168MeetAskText_(r, who) {
   return '🗓 <b>جلسهٔ معارفه</b>' + (who ? ' · ' + who : '') + '\n\n' + tgEsc_(nm) + ' با ' + tgEsc_(r.ther) +
          '\nروز ' + tgEsc_(tgLeadJ_(r.iso)) + ' ساعت ' + tgFa_(r.hhmm) + '\n\nبرگزار شد؟';
 }
-/* از tgMeetTick: یک قدم پیگیری برای یک اسلات. true یعنی پیامی رفت */
+/* از tgMeetTick: null یعنی هنوز موعد نیست؛ true یعنی تلگرام شناسهٔ پیام داد. */
 function v168MeetStep_(r, row, end, now) {
   var th = tgTherChatByName_(r.ther);
   var plan = v168MeetPlan_(r, end.getTime(), now.getTime(), !!th);
-  if (!plan) return false;
-  if (plan.to === 'ther') tgSend_(th, v168MeetAskText_(r, ''), v168MeetKb_(row, false));
-  else if (plan.to === 'desk') {
-    var t1 = v168MeetAskText_(r, th ? 'درمانگر جواب نداد' : 'درمانگر به بات وصل نیست'), sent = false;
-    try { (TG_DRY ? (TG_MEM['desk'] || []) : tgDeskRows_()).forEach(function (p) { if (!sent && p.chat) { tgSend_(String(p.chat).split(/[,،;\s]+/)[0], t1, v168MeetKb_(row, true)); sent = true; } }); } catch (e) {}
-    if (!sent) v168DeskLead_().forEach(function (c) { tgSend_(c, t1, v168MeetKb_(row, true)); });
+  if (!plan) return null;
+  var sent = false, tried = {}, noTherapistReceipt = false;
+  function ask(chat, text, desk, kind) {
+    if (!chat || tried[chat]) return false;
+    tried[chat] = true;
+    return tgIntroNoticeSend_(chat, text, v168MeetKb_(row, desk), kind, row);
   }
-  else v168DeskLead_().forEach(function (c) { tgSend_(c, v168MeetAskText_(r, 'بی‌نتیجه مانده'), v168MeetKb_(row, true)); });
+  if (plan.to === 'ther') {
+    sent = ask(th, v168MeetAskText_(r, ''), false, 'نتیجه معارفه درمانگر');
+    if (!sent) {
+      noTherapistReceipt = true;
+      plan = v168MeetPlan_(r, end.getTime(), now.getTime(), false);
+    }
+  }
+  if (plan.to === 'desk') {
+    var reason = noTherapistReceipt ? 'رسید پیام درمانگر ثبت نشد' : th ? 'درمانگر جواب نداد' : 'درمانگر به بات وصل نیست';
+    var text = v168MeetAskText_(r, reason);
+    try {
+      sent = (TG_DRY ? (TG_MEM['desk'] || []) : tgDeskRows_()).some(function (p) {
+        return p.chat && ask(String(p.chat).split(/[,،;\s]+/)[0], text, true, 'نتیجه معارفه پذیرش');
+      });
+    } catch (e) {}
+    if (!sent) sent = v168DeskLead_().some(function (c) { return ask(c, text, true, 'نتیجه معارفه پذیرش'); });
+  } else if (plan.to === 'boss') {
+    var escalated = v168MeetAskText_(r, 'بی‌نتیجه مانده');
+    v168DeskLead_().forEach(function (c) { sent = ask(c, escalated, true, 'نتیجه معارفه مسئول پذیرش') || sent; });
+  }
+  if (!sent) {
+    tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(now.getTime() + 3600000), TG_TZ, 'yyyy-MM-dd HH:mm'));
+    var failed = 'رسید پرسش نتیجهٔ معارفه ثبت نشد';
+    if (String(r.notes || '').indexOf(failed) < 0) tgFlagSlotRow_(row, failed);
+    return false;
+  }
   tgSlotSet_(row, V168_H_ASK, plan.ask);
   tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(plan.next), TG_TZ, 'yyyy-MM-dd HH:mm'));
   if (plan.lead) {
@@ -1533,6 +1558,21 @@ function tgV168Tests() {
       TG_DRY_LEAD = { row: 7, code: 'L-1042', name: 'آزمایشی', status: 'معارفه رزرو شد', owner: 'پذیرش نمونه', next: 'یادآوری معارفه', nextDate: '2026-10-01', touched: true, closed: false, booked: true, meetTher: 'درمانگر الف' };
       TG_MEM['desk'] = [{ chat: '7001', role: 'مسئول پذیرش', name: 'پذیرش نمونه' }];
       TG_MEM['mtrow'] = { row: 40, ther: 'درمانگر الف', iso: '2026-10-01', hhmm: '10:00', state: 'رزرو شده', lead: 'نمونه · L-1042 · tg:5555', held: '', next: '', start: '', ask: '', mstate: 'رزرو شد' };
+      var previousNotice = tgIntroNoticeSend_, previousTherapist = tgTherChatByName_;
+      var attempts = [];
+      try {
+        tgTherChatByName_ = function () { return '7002'; };
+        tgIntroNoticeSend_ = function (chat, text) { attempts.push([chat, text]); return chat === '7001'; };
+        var after = new Date(endMs + 31 * 60000);
+        ok('فاز ۴: بی رسید درمانگر همان دور از پذیرش رسید می‌گیرد', v168MeetStep_(TG_MEM['mtrow'], 40, new Date(endMs), after) === true &&
+          attempts.length === 2 && attempts[0][0] === '7002' && attempts[1][0] === '7001' &&
+          attempts[1][1].indexOf('رسید پیام درمانگر ثبت نشد') >= 0 && slotLog[40][V168_H_ASK] === 'پذیرش');
+        slotLog = {}; tgIntroNoticeSend_ = function () { return false; };
+        ok('فاز ۴: شکست هر دو مقصد پله را پیش نمی‌برد و برای یک ساعت بعد می‌ماند', v168MeetStep_(TG_MEM['mtrow'], 40, new Date(endMs), after) === false &&
+          !slotLog[40][V168_H_ASK] && slotLog[40][TG_H_NEXT] === fmt(after.getTime() + H));
+      } finally {
+        tgIntroNoticeSend_ = previousNotice; tgTherChatByName_ = previousTherapist;
+      }
       var cqd = { message: { chat: { id: 7001 }, message_id: 1 }, from: { first_name: 'پذیرش' } };
       TG_OUTBOX = []; tgOnMeet_(cqd, 'n:40');
       ok('فاز ۴: «مراجع نیامد» حالت پایانی و پرسش دلیل', slotLog[40][V168_H_STATE] === 'مراجع نیامد' && TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:nr:40:0') > -1; }));
