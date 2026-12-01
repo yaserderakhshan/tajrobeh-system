@@ -85,14 +85,14 @@
 ## ۶. خودکار از کد
 
 <!-- AUTO:START (node .github/scripts/bot-map.mjs) -->
-نسخهٔ کد: `v170.142`
+نسخهٔ کد: `v170.143`
 
 ### فایل‌ها (به ترتیب اجرا)
 
 | فایل | خط | تابع |
 |---|---|---|
 | `Code.gs` | ۳۹۰ | ۳۱ |
-| `telegram.gs` | ۳۸۲۵۲ | ۲۰۵۹ |
+| `telegram.gs` | ۳۸۳۴۵ | ۲۰۶۱ |
 | `building.gs` | ۲۰۵۰ | ۱۶۹ |
 | `social.gs` | ۴۸۹ | ۳۳ |
 | `partners.gs` | ۱۹۱۹ | ۱۶۱ |
@@ -340,6 +340,7 @@
 | استخر و سئو | `tgSeoTests` |
 | آمار روزانه | `tgStatTests` |
 | مدرسه | `tgSchoolTests` |
+| ورود از سایت | `tgSiteEntryTests` |
 | نظرسنجی کارکنان | `pollTests` |
 | کارت زنده | `cardTests` |
 | حساب‌های رسمی | `bizTests` |

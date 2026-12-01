@@ -1439,6 +1439,7 @@ var TG_SUITES = [
   ['استخر و سئو', 'tgSeoTests'],
   ['آمار روزانه', 'tgStatTests'],
   ['مدرسه', 'tgSchoolTests'],
+  ['ورود از سایت', 'tgSiteEntryTests'],
   ['نظرسنجی کارکنان', 'pollTests'],
   ['کارت زنده', 'cardTests'],
   ['حساب‌های رسمی', 'bizTests'],
@@ -2498,6 +2499,10 @@ function tgPrivate_(m) {
   /* v168.9: کشور محل زندگی (متن آزاد) */
   if (tgGetVal_('lctry', chat) === '?' && typeof v1689CtryText_ === 'function' && v1689CtryText_(chat, text)) return;
   // مدرسه: کد شروع و ثبت‌نام خودسرویس، پیش از هر مسیریابی نقشی
+  if (tgCmd_(text) === '/start') {
+    if (tgFlag_('siteOrg', chat)) tgDel_('siteOrg', chat);
+    if (tgFlag_('esup', chat) && tgGetVal_('esrc', chat) === 'site-supervision') tgDel_('esup', chat);
+  }
   if (text.indexOf('/start') === 0 && typeof tgSchoolStart_ === 'function') {
     const sArg = text.replace(/^\/start(@\w+)?/, '').trim();
     if (sArg && sArg !== 'ther' && sArg !== 'therapist' && sArg !== 'group' &&
@@ -6588,7 +6593,7 @@ function tgCmd_(text) {
 // یادداشت درون‌اجرایی کش: هر رفت‌وبرگشت CacheService حدود ۵۰ تا ۱۰۰ میلی‌ثانیه است؛
 // tgCachePrime_ همهٔ کلیدهای رایج این چت را با یک getAll می‌گیرد و بقیهٔ خواندن‌ها از حافظه می‌آید
 var TG_CMEMO = null;
-const TG_MEMO_KEYS = ['sign', 'await', 'ft', 'seen', 'qt', 'qg', 'nd', 'pf', 'qa', 'qm', 'tz', 'bd', 'helped', 'ts', 'pfd', 'ct', 'mzw', 'mzt', 'mzu', 'mzl', 'mzn', 'esign', 'pq', 'pr', 'em', 'emask', 'ldn', 'ldr', 'war', 'sfh', 'scg', 'sln', 'sli', 'sfl', 'alw', 'apw', 'pzw', 'rmw', 'rmv', 'cpv', 'cpp', 'cpn', 'cpl', 'apmsg', 'apreply', 'ldx', 'ldf', 'ldb', 'ldbs', 'vxc', 'vxe', 'vxu', 'mig', 'qcity', 'qpid', 'lnc', 'lnt', 'asq', 'asr', 'aslast', 'asa'];
+const TG_MEMO_KEYS = ['sign', 'await', 'ft', 'seen', 'qt', 'qg', 'nd', 'pf', 'qa', 'qm', 'tz', 'bd', 'helped', 'ts', 'pfd', 'ct', 'mzw', 'mzt', 'mzu', 'mzl', 'mzn', 'esign', 'pq', 'pr', 'em', 'emask', 'ldn', 'ldr', 'war', 'sfh', 'scg', 'sln', 'sli', 'sfl', 'alw', 'apw', 'pzw', 'rmw', 'rmv', 'cpv', 'cpp', 'cpn', 'cpl', 'apmsg', 'apreply', 'ldx', 'ldf', 'ldb', 'ldbs', 'vxc', 'vxe', 'vxu', 'mig', 'qcity', 'qpid', 'lnc', 'lnt', 'asq', 'asr', 'aslast', 'asa', 'esrc', 'esup', 'siteOrg'];
 const TG_MEMO_LISTS = ['wlist', 'drows', 'trows', 'faq', 'scols'];
 function tgCachePrime_(chat) {
   if (TG_DRY || TG_CMEMO) return;
@@ -13129,6 +13134,7 @@ var TG_START_MAP = {
   join: 'مدرسه › عضویت در بات', sch_join: 'مدرسه › عضویت در بات',
   comm: 'مدرسه › کامیونیتی در بات', community: 'مدرسه › کامیونیتی در بات',
   /* v170.124 (A → E ۲۱ آبان ۰۶:۴۸، FIXLIST ۳ لین F): کدهای شروع تازهٔ سایت؛ منبع ثبت می‌شود، مسیر مثل th_sup، sch_… و th_psy همان شروع عادی با برچسب منبع */
+  'site-get-therapy': 'سایت › شروع درمان',
   'site-supervision': 'سایت › سوپرویژن', 'site-contact': 'سایت › تماس', 'site-enterprise': 'سایت › سازمان‌ها', 'site-help': 'سایت › راهنما',
   'site-lacan': 'سایت › لکان', 'site-couple': 'سایت › زوج', 'site-individual': 'سایت › فردی', 'site-psychiatry': 'سایت › روان‌پزشکی'
 };
@@ -13296,9 +13302,21 @@ function tgSchoolStart_(chat, arg, uname) {
   if (arg === 'onboard' && typeof tgObStart_ === 'function') { tgObStart_(chat, '', null); return true; }
   if (arg === 'ivslots' && typeof tgApIvEntry_ === 'function') { return tgApIvEntry_(chat, uname || ''); }
   if (arg === 'prereg' && typeof tgPzStart_ === 'function') { tgPzStart_(chat, ''); return true; }
+  if (arg === 'pz-site-get-therapy') arg = 'site-get-therapy';
+  if (arg === 'sch-site-supervision') arg = 'site-supervision';
+  if (arg === 'org-site-enterprise') arg = 'site-enterprise';
   tgLogStart_(arg, chat);
   tgSetVal_('esrc', chat, arg);
   if (typeof spStartArg_ === 'function') spStartArg_(chat, arg);   /* v170.63: th_pre و … همان مسیر th_cpl، نوع درخواست از پیش پر */
+  if (arg === 'site-get-therapy') return tgGtStart_(chat, 'gt-hero');
+  if (arg === 'site-supervision') { tgSupAsk_(chat); return true; }
+  if (arg === 'site-enterprise') {
+    tgSetFlag_('siteOrg', chat, 900);
+    tgSend_(chat, 'درخواستتان دربارهٔ خدمات سازمانی را در یک پیام بنویسید.', {
+      keyboard: [['↩️ بازگشت']], resize_keyboard: true
+    });
+    return true;
+  }
   if (arg === 'edu' || arg === 'edu_s' || arg === 'edu_t') { tgEduSignup_(chat); return true; }
   if (arg === 'join' || arg === 'sch_join') { tgSjStart_(chat, ''); return true; }
   if (arg === 'comm' || arg === 'community') { tgCommStart_(chat, ''); return true; }
@@ -13338,6 +13356,46 @@ function tgSchoolRoute_(chat, role, text, m) {
   }
   tgSend_(chat, 'از منوی پایین یکی را بزنید.', tgSchoolMenu_(role));
   return true;
+}
+
+function tgSiteEntryTests() {
+  var out = [], pass = 0, fail = 0;
+  function ok(label, result) {
+    if (result) pass++; else fail++;
+    out.push((result ? '✅ ' : '❌ ') + label);
+  }
+  var oldDry = TG_DRY, oldMem = TG_MEM, oldOutbox = TG_OUTBOX;
+  TG_DRY = true; TG_MEM = {}; TG_OUTBOX = [];
+  try {
+    var chat = 991;
+    function message(text) {
+      tgPrivate_({ chat: { id: chat, type: 'private' }, from: { id: chat, first_name: 'آزمایشی' }, text: text });
+    }
+    message('/start site-get-therapy');
+    ok('ورود درمان از سایت: سؤال شروع درمان در چت', tgGetVal_('esrc', chat) === 'site-get-therapy' &&
+      JSON.stringify(TG_OUTBOX).indexOf('t:' + TG_TOPICS[0].k) >= 0);
+    TG_OUTBOX = [];
+    message('/start sch-site-supervision');
+    ok('ورود سوپرویژن از سایت: بدون نیاز به نقش مدرسه', tgFlag_('esup', chat) &&
+      tgGetVal_('esrc', chat) === 'site-supervision');
+    message('رویکرد نامعتبر');
+    ok('سوپرویژن سایت: انتخاب نامعتبر درخواست را تمام نمی‌کند', tgFlag_('esup', chat));
+    message(TG_APPROACH[0]);
+    ok('سوپرویژن سایت: انتخاب معتبر درخواست را تمام می‌کند', !tgFlag_('esup', chat));
+    message('/start site-enterprise');
+    message('درخواست همکاری آزمایشی');
+    message('درخواست همکاری آزمایشی');
+    var leads = TG_OUTBOX.filter(function (x) { return x.kind === 'lead'; });
+    ok('سازمانی سایت: ثبت یک درخواست در بخش سازمانی با مقصد پاسخ تلگرام', leads.length === 1 &&
+      tgSection_(leads[0].o.source, '') === 'سازمانی' && tgLeadChat_(leads[0].o.note) === String(chat));
+    ok('سازمانی سایت: درخواست به صف پذیرش درمان در بریج نمی‌رود', leads.length === 1 &&
+      !brLeadTracked_(leads[0].o.note) && brLeadPush_(leads[0].o, 2) === 'skip' &&
+      !tgChatIdIn_(leads[0].o.note, chat));
+    message('/start org-site-enterprise');
+    message('↩️ بازگشت');
+    ok('سازمانی سایت: بازگشت حالت انتظار را لغو می‌کند', !tgFlag_('siteOrg', chat));
+  } finally { TG_DRY = oldDry; TG_MEM = oldMem; TG_OUTBOX = oldOutbox; }
+  return { pass: pass, fail: fail, text: out.join('\n') };
 }
 
 function tgSchoolTests() {
@@ -13433,8 +13491,8 @@ function tgSchoolTests() {
     } finally { TG_CFG_ = kc; }
   })();
   (function () {   /* v170.124 (A → E ۰۶:۴۸): کدهای شروع سایت */
-    var codes = ['site-supervision', 'site-contact', 'site-enterprise', 'site-help', 'site-lacan', 'site-couple', 'site-individual', 'site-psychiatry'];
-    ok('کد شروع سایت: هر ۸ کد برچسب منبع «سایت › …» دارد', codes.every(function (c) { return /^سایت › /.test(tgStartLabel_(c)); }));
+    var codes = ['site-get-therapy', 'site-supervision', 'site-contact', 'site-enterprise', 'site-help', 'site-lacan', 'site-couple', 'site-individual', 'site-psychiatry'];
+    ok('کد شروع سایت: کدهای شناخته‌شده برچسب منبع دارند', codes.every(function (c) { return /^سایت › /.test(tgStartLabel_(c)); }));
     ok('کد شروع سایت: کد ناشناخته خودش را برمی‌گرداند (شروع ساده)', tgStartLabel_('site-unknown-x') === 'site-unknown-x');
   })();
   (function () {   /* v170.124 (E5، ممیزی ۷): «CLIN-؟» جملهٔ شفاف می‌گیرد */
@@ -26974,11 +27032,46 @@ function tgPathShow_(chat) {
    مسیریاب متن مدرسه، پیش از مسیریابی نقش (دام ۹)
    ================================================================== */
 
+const TG_SITE_ORG_SOURCE = 'سایت › سازمانی › تلگرام';
+
+function tgSiteText_(chat, name, text) {
+  const source = tgGetVal_('esrc', chat);
+  const org = source === 'site-enterprise' && tgFlag_('siteOrg', chat);
+  const supervision = source === 'site-supervision' && tgFlag_('esup', chat);
+  if (!org && !supervision) return false;
+
+  if (text.charAt(0) === '/' || text === '↩️ بازگشت' || text === 'بازگشت') {
+    tgDel_(org ? 'siteOrg' : 'esup', chat);
+    if (text.charAt(0) === '/') return false;
+    tgSend_(chat, 'به منوی بات برگشتید.', tgMenu_());
+    return true;
+  }
+  if (supervision) {
+    if (TG_APPROACH.indexOf(text) < 0) tgSupAsk_(chat);
+    else tgSupPick_(chat, text);
+    return true;
+  }
+  if (text.length > 1000) {
+    tgSend_(chat, 'درخواستتان را در حداکثر ۱۰۰۰ نویسه بفرستید.');
+    return true;
+  }
+  tgDel_('siteOrg', chat);
+  const row = tgAppendLead_({
+    source: TG_SITE_ORG_SOURCE, name: name, channel: 'تلگرام', firstText: text,
+    // کارت پذیرش با tgLeadChat_ پاسخ می‌دهد. قالب بالینی chat_id:␠ برای همگام‌سازی و رزرو مشتریان است.
+    note: 'chat_id:' + chat
+  });
+  const reply = row ? 'درخواستتان ثبت شد.' : 'ثبت درخواست هنوز تأیید نشده است.';
+  tgSend_(chat, reply, tgMenu_());
+  return true;
+}
+
 function tgSchText_(chat, name, uname, text) {
   var t = String(text || '').trim();
   if (!t) return false;
 
   /* حالت‌های منتظر متن */
+  if (tgSiteText_(chat, name, t)) return true;
   if (typeof scText_ === 'function' && scText_(chat, t)) return true;   /* v166.25: منتورینگ، جلسهٔ بالینی */
   if (typeof tgSlText_ === 'function' && tgSlText_(chat, name, uname, t)) return true;
   if (tgSvTimeText_(chat, uname, t)) return true;
