@@ -13,6 +13,11 @@ on:
     paths: ['edge/relay/**', '.github/workflows/relay-edge.yml']
   workflow_dispatch:
     inputs:
+      target:
+        description: 'محیط رله'
+        type: choice
+        options: [production, pilot]
+        default: production
       set_webhook:
         description: 'بعد از انتشار، setWebhook تلگرام با secret_token تازه (TELEGRAM_TOKEN لازم است)'
         type: boolean
@@ -39,7 +44,7 @@ jobs:
   deploy:
     needs: test
     # v170.99: جابه‌جایی رلهٔ زنده عمدی است؛ فقط با اجرای دستی روی main (نقشهٔ بی‌گم‌شدن در README). مرج خودش رله را عوض نمی‌کند.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'production'
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -75,12 +80,25 @@ jobs:
           RELAY_WA_PATH: ${{ secrets.RELAY_WA_PATH }}
           RELAY_WA_VERIFY: ${{ secrets.RELAY_WA_VERIFY }}
           RELAY_WA_APP_SECRET: ${{ secrets.RELAY_WA_APP_SECRET }}
+          BRIDGE_LINK_ENDPOINT: ${{ secrets.BRIDGE_LINK_ENDPOINT }}
+          BRIDGE_LINK_SECRET: ${{ secrets.BRIDGE_LINK_SECRET }}
+          BRIDGE_LINK_ENABLED: ${{ vars.BRIDGE_LINK_ENABLED || '0' }}
+          BRIDGE_CHAT_ACTIONS_ENABLED: ${{ vars.BRIDGE_CHAT_ACTIONS_ENABLED || '0' }}
+          BRIDGE_PROFILE_READ_ENABLED: ${{ vars.BRIDGE_PROFILE_READ_ENABLED || '0' }}
+          RELAY_GAS_REQUIRE_RECEIPT: ${{ vars.RELAY_GAS_REQUIRE_RECEIPT || '0' }}
+          RELAY_OUTBOUND_KEY: ${{ secrets.RELAY_OUTBOUND_KEY }}
+          RELAY_OUTBOUND_BOT_TOKEN: ${{ secrets.RELAY_OUTBOUND_BOT_TOKEN }}
+          RELAY_OUTBOUND_REQUIRE_MESSAGE_ID: ${{ vars.RELAY_OUTBOUND_REQUIRE_MESSAGE_ID || '0' }}
         run: |
           # رمزها اول می‌نشینند تا کد تازه از لحظهٔ اول آن‌ها را داشته باشد (کد قبلی این نام‌ها را نمی‌خواند).
           # مقدار هیچ رمزی چاپ نمی‌شود: فقط از فایل موقت به wrangler می‌رسد. رمز خالی فرستاده نمی‌شود.
           set -e -o pipefail
           node -e '
-            const k=["RELAY_TG_SECRET","RELAY_TG_SECRET_PREV","BOT_EXEC_URL","RELAY_WA_PATH","RELAY_WA_VERIFY","RELAY_WA_APP_SECRET"];
+            const bridgeFlags=["BRIDGE_LINK_ENABLED","BRIDGE_CHAT_ACTIONS_ENABLED","BRIDGE_PROFILE_READ_ENABLED"];
+            const k=["RELAY_TG_SECRET","RELAY_TG_SECRET_PREV","BOT_EXEC_URL","RELAY_WA_PATH","RELAY_WA_VERIFY","RELAY_WA_APP_SECRET","BRIDGE_LINK_ENDPOINT","BRIDGE_LINK_SECRET",...bridgeFlags,"RELAY_GAS_REQUIRE_RECEIPT","RELAY_OUTBOUND_KEY","RELAY_OUTBOUND_BOT_TOKEN","RELAY_OUTBOUND_REQUIRE_MESSAGE_ID"];
+            if (bridgeFlags.some(n => !["0", "1"].includes(process.env[n]))) throw new Error("Bridge relay switches must be 0 or 1");
+            if (bridgeFlags.some(n => process.env[n] === "1") && (!process.env.BRIDGE_LINK_ENDPOINT || !process.env.BRIDGE_LINK_SECRET)) throw new Error("Missing Bridge receiver configuration");
+            if (process.env.RELAY_OUTBOUND_REQUIRE_MESSAGE_ID === "1" && (!process.env.RELAY_OUTBOUND_KEY || !process.env.RELAY_OUTBOUND_BOT_TOKEN)) throw new Error("Missing Telegram outbound relay configuration");
             const o={}; for (const n of k) if (process.env[n]) o[n]=process.env[n];
             require("fs").writeFileSync("/tmp/relay-sec.json", JSON.stringify(o), {mode:0o600});'
           if ! npx -y $WRANGLER secret bulk /tmp/relay-sec.json; then
@@ -136,3 +154,74 @@ jobs:
               console.log(r.ok?"وبهوک با رمز تازه ست شد":"::error::setWebhook نشد: "+String(r.description||"").replace(/bot\d+:[\w-]+/g,"***"));
               process.exit(r.ok?0:1);
             })();'
+
+  deploy-pilot:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'pilot'
+    environment: telegram-pilot
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.PILOT_CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PILOT_CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER: wrangler@4.20.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: استقرار رلهٔ مستقل پایلوت
+        working-directory: edge/relay
+        env:
+          SET_WEBHOOK: ${{ inputs.set_webhook }}
+          PILOT_RELAY_TG_SECRET: ${{ secrets.PILOT_RELAY_TG_SECRET }}
+          PILOT_BOT_EXEC_URL: ${{ secrets.PILOT_BOT_EXEC_URL }}
+          PILOT_BRIDGE_LINK_ENDPOINT: ${{ secrets.PILOT_BRIDGE_LINK_ENDPOINT }}
+          PILOT_BRIDGE_LINK_SECRET: ${{ secrets.PILOT_BRIDGE_LINK_SECRET }}
+          PILOT_BRIDGE_LINK_ENABLED: ${{ vars.PILOT_BRIDGE_LINK_ENABLED || '0' }}
+          PILOT_BRIDGE_CHAT_ACTIONS_ENABLED: ${{ vars.PILOT_BRIDGE_CHAT_ACTIONS_ENABLED || '0' }}
+          PILOT_BRIDGE_PROFILE_READ_ENABLED: ${{ vars.PILOT_BRIDGE_PROFILE_READ_ENABLED || '0' }}
+          PILOT_RELAY_GAS_REQUIRE_RECEIPT: ${{ vars.PILOT_RELAY_GAS_REQUIRE_RECEIPT || '0' }}
+          PILOT_RELAY_OUTBOUND_KEY: ${{ secrets.PILOT_RELAY_OUTBOUND_KEY }}
+          PILOT_RELAY_OUTBOUND_BOT_TOKEN: ${{ secrets.PILOT_RELAY_OUTBOUND_BOT_TOKEN }}
+          PILOT_RELAY_OUTBOUND_REQUIRE_MESSAGE_ID: ${{ vars.PILOT_RELAY_OUTBOUND_REQUIRE_MESSAGE_ID || '0' }}
+        run: |
+          set -euo pipefail
+          if [ "$SET_WEBHOOK" = true ]; then
+            echo '::error::The pilot job never changes a Telegram webhook.'
+            exit 1
+          fi
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo '::error::The telegram-pilot environment lacks Cloudflare credentials.'
+            exit 1
+          fi
+          file=$(mktemp)
+          trap 'rm -f "$file"' EXIT
+          node scripts/pilot-bindings.mjs "$file"
+          npx -y "$WRANGLER" deploy --env pilot
+          npx -y "$WRANGLER" secret bulk "$file" --env pilot
+          existing=$(npx -y "$WRANGLER" secret list --env pilot)
+          for name in BRIDGE_LINK_ENDPOINT BRIDGE_LINK_SECRET RELAY_OUTBOUND_KEY RELAY_OUTBOUND_BOT_TOKEN; do
+            if ! jq -e --arg key "$name" 'has($key)' "$file" >/dev/null &&
+              jq -e --arg key "$name" 'any(.[]; .name == $key)' <<< "$existing" >/dev/null; then
+              echo y | npx -y "$WRANGLER" secret delete "$name" --env pilot
+            fi
+          done
+      - name: بررسی سلامت صف آزمایشی
+        env:
+          PILOT_RELAY_TG_SECRET: ${{ secrets.PILOT_RELAY_TG_SECRET }}
+        run: |
+          set -euo pipefail
+          sub=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -er '.result.subdomain | select(type == "string" and length > 0)')
+          url="https://tajrobeh-relay-pilot.$sub.workers.dev"
+          for attempt in 1 2 3 4 5 6; do
+            if health=$(curl -fsS -H "x-telegram-bot-api-secret-token: $PILOT_RELAY_TG_SECRET" "$url/health") &&
+              jq -e '.pending | type == "number"' <<< "$health" >/dev/null; then
+              printf '%s\n' "- Pilot Worker: $url" >> "$GITHUB_STEP_SUMMARY"
+              jq -r '"- Pending: \(.pending), paused: \(.paused)"' <<< "$health" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo '::error::Pilot queue health did not respond.'
+          exit 1

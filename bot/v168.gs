@@ -512,6 +512,7 @@ function tgV168QueueSetup() {
    - T («معارفه هماهنگ شد؟») و V («درمانگر معارفه») همیشه با هم: نگهبان tgLeadSet_.
    ============================================================================ */
 var V168_H_STATE = 'حالت معارفه', V168_H_WHY = 'دلیل', V168_H_FROM = 'از معارفهٔ', V168_H_ASK = 'مرحلهٔ پرسش', V168_H_BY = 'لغو توسط', V168_H_WHY2 = 'دلیل ادامه ندادن';
+var V168_H_BOOKING_ID = 'شناسه رزرو معارفه';
 var V168_MS = { BOOK: 'رزرو شد', HELD: 'برگزار شد', NOC: 'مراجع نیامد', NOT: 'درمانگر نیامد', CXL: 'لغو شد', MOVE: 'جابه‌جا شد' };
 var V168_ASK_AFTER = 30;            /* دقیقه بعد از پایان اسلات */
 var V168_ASK_DESK_H = 4;            /* ساعت تا رفتن به پذیرش */
@@ -541,10 +542,11 @@ function v168DayEnd_(nowMs) {
   var d = Utilities.formatDate(new Date(nowMs), TG_TZ, 'yyyy-MM-dd');
   return new Date(d + 'T' + (V168_DAY_END_H < 10 ? '0' : '') + V168_DAY_END_H + ':00:00+03:30').getTime();
 }
-function v168MeetKb_(row, desk) {
-  var kb = [[{ text: '✅ بله، برگزار شد', callback_data: 'mt:y:' + row }], [{ text: '🙋 مراجع نیامد', callback_data: 'mt:n:' + row }]];
-  if (desk) kb.push([{ text: '🧑‍⚕️ درمانگر نیامد', callback_data: 'mt:t:' + row }]);
-  kb.push([{ text: '↩️ لغو شده بود', callback_data: 'mt:c:' + row }]);
+function v168MeetKb_(row, desk, version) {
+  var encoded = row + ':' + version;
+  var kb = [[{ text: '✅ بله، برگزار شد', callback_data: 'mt:y:' + encoded }], [{ text: '🙋 مراجع نیامد', callback_data: 'mt:n:' + encoded }]];
+  if (desk) kb.push([{ text: '🧑‍⚕️ درمانگر نیامد', callback_data: 'mt:t:' + encoded }]);
+  kb.push([{ text: '↩️ لغو شده بود', callback_data: 'mt:c:' + encoded }]);
   return { inline_keyboard: kb };
 }
 function v168MeetAskText_(r, who) {
@@ -552,18 +554,44 @@ function v168MeetAskText_(r, who) {
   return '🗓 <b>جلسهٔ معارفه</b>' + (who ? ' · ' + who : '') + '\n\n' + tgEsc_(nm) + ' با ' + tgEsc_(r.ther) +
          '\nروز ' + tgEsc_(tgLeadJ_(r.iso)) + ' ساعت ' + tgFa_(r.hhmm) + '\n\nبرگزار شد؟';
 }
-/* از tgMeetTick: یک قدم پیگیری برای یک اسلات. true یعنی پیامی رفت */
+/* از tgMeetTick: null یعنی هنوز موعد نیست؛ true یعنی تلگرام شناسهٔ پیام داد. */
 function v168MeetStep_(r, row, end, now) {
   var th = tgTherChatByName_(r.ther);
   var plan = v168MeetPlan_(r, end.getTime(), now.getTime(), !!th);
-  if (!plan) return false;
-  if (plan.to === 'ther') tgSend_(th, v168MeetAskText_(r, ''), v168MeetKb_(row, false));
-  else if (plan.to === 'desk') {
-    var t1 = v168MeetAskText_(r, th ? 'درمانگر جواب نداد' : 'درمانگر به بات وصل نیست'), sent = false;
-    try { (TG_DRY ? (TG_MEM['desk'] || []) : tgDeskRows_()).forEach(function (p) { if (!sent && p.chat) { tgSend_(String(p.chat).split(/[,،;\s]+/)[0], t1, v168MeetKb_(row, true)); sent = true; } }); } catch (e) {}
-    if (!sent) v168DeskLead_().forEach(function (c) { tgSend_(c, t1, v168MeetKb_(row, true)); });
+  if (!plan) return null;
+  var version = tgMeetCardVersion_(r);
+  var sent = false, tried = {}, noTherapistReceipt = false;
+  function ask(chat, text, desk, kind) {
+    if (!chat || tried[chat]) return false;
+    tried[chat] = true;
+    return tgIntroNoticeSend_(chat, text, v168MeetKb_(row, desk, version), kind, row);
   }
-  else v168DeskLead_().forEach(function (c) { tgSend_(c, v168MeetAskText_(r, 'بی‌نتیجه مانده'), v168MeetKb_(row, true)); });
+  if (plan.to === 'ther') {
+    sent = ask(th, v168MeetAskText_(r, ''), false, 'نتیجه معارفه درمانگر');
+    if (!sent) {
+      noTherapistReceipt = true;
+      plan = v168MeetPlan_(r, end.getTime(), now.getTime(), false);
+    }
+  }
+  if (plan.to === 'desk') {
+    var reason = noTherapistReceipt ? 'رسید پیام درمانگر ثبت نشد' : th ? 'درمانگر جواب نداد' : 'درمانگر به بات وصل نیست';
+    var text = v168MeetAskText_(r, reason);
+    try {
+      sent = (TG_DRY ? (TG_MEM['desk'] || []) : tgDeskRows_()).some(function (p) {
+        return p.chat && ask(String(p.chat).split(/[,،;\s]+/)[0], text, true, 'نتیجه معارفه پذیرش');
+      });
+    } catch (e) {}
+    if (!sent) sent = v168DeskLead_().some(function (c) { return ask(c, text, true, 'نتیجه معارفه پذیرش'); });
+  } else if (plan.to === 'boss') {
+    var escalated = v168MeetAskText_(r, 'بی‌نتیجه مانده');
+    v168DeskLead_().forEach(function (c) { sent = ask(c, escalated, true, 'نتیجه معارفه مسئول پذیرش') || sent; });
+  }
+  if (!sent) {
+    tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(now.getTime() + 3600000), TG_TZ, 'yyyy-MM-dd HH:mm'));
+    var failed = 'رسید پرسش نتیجهٔ معارفه ثبت نشد';
+    if (String(r.notes || '').indexOf(failed) < 0) tgFlagSlotRow_(row, failed);
+    return false;
+  }
   tgSlotSet_(row, V168_H_ASK, plan.ask);
   tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(plan.next), TG_TZ, 'yyyy-MM-dd HH:mm'));
   if (plan.lead) {
@@ -620,7 +648,7 @@ function v168OnMeet_(cq, chat, act, row, a, r, lrow, code) {
     return true;
   }
   if (act === 't') {
-    tgSlotSet_(row, TG_H_HELD, V168_MS.NOT); tgSlotSet_(row, TG_H_HANS, today); tgSlotSet_(row, TG_H_HWHO, who.name);
+    tgSlotSet_(row, TG_H_HANS, today); tgSlotSet_(row, TG_H_HWHO, who.name);
     tgSlotSet_(row, TG_H_NEXT, ''); tgSlotSet_(row, V168_H_STATE, V168_MS.NOT);
     ev('برگزاری معارفه', V168_MS.NOT);
     if (lrow >= 2) tgLeadSet_(lrow, { 'نتیجه': 'درمانگر در معارفه حاضر نشد', 'اقدام بعدی': 'هماهنگی وقت معارفه', 'تاریخ اقدام بعدی': today }, who.name, 'تلگرام', 'درمانگر نیامد');
@@ -648,7 +676,8 @@ function v168SlotFresh_(slotRow) {
   if (!slotRow) return;
   var o = {};
   [[V168_H_STATE, V168_MS.BOOK], [V168_H_WHY, ''], [V168_H_FROM, ''], [V168_H_ASK, ''], [V168_H_BY, ''], [V168_H_WHY2, ''],
-   [TG_H_HELD, ''], [TG_H_START, ''], [TG_H_NEXT, '']].forEach(function (x) { o[x[0]] = x[1]; });
+   [V168_H_BOOKING_ID, Utilities.getUuid()], [TG_H_HELD, ''], [TG_H_HANS, ''], [TG_H_HWHO, ''],
+   [TG_H_REMIND, ''], [TG_H_START, ''], [TG_H_NEXT, '']].forEach(function (x) { o[x[0]] = x[1]; });
   if (TG_DRY) { TG_OUTBOX.push({ kind: 'slotfresh', row: slotRow, o: o }); return; }
   /* یک خواندن سرستون، یک خواندن و یک نوشتن روی بازهٔ پیوسته (رزرو کند نشود) */
   try {
@@ -1514,7 +1543,10 @@ function tgV168Tests() {
 
     /* ---- فاز ۴: چرخهٔ معارفه ---- */
     var slotLog = {}, keepSet = tgSlotSet_;
-    tgSlotSet_ = function (row, head, val) { (slotLog[row] = slotLog[row] || {})[head] = val; };
+    tgSlotSet_ = function (row, head, val) {
+      (slotLog[row] = slotLog[row] || {})[head] = val;
+      if (head === TG_H_HELD && TG_MEM['mtrow'] && TG_MEM['mtrow'].row === row) TG_MEM['mtrow'].held = val;
+    };
     try {
       var endMs = Date.parse('2026-10-01T10:00:00+03:30'), H = 3600000;
       var r0 = { state: 'رزرو شده', held: '', next: '', ask: '' };
@@ -1533,17 +1565,49 @@ function tgV168Tests() {
       TG_DRY_LEAD = { row: 7, code: 'L-1042', name: 'آزمایشی', status: 'معارفه رزرو شد', owner: 'پذیرش نمونه', next: 'یادآوری معارفه', nextDate: '2026-10-01', touched: true, closed: false, booked: true, meetTher: 'درمانگر الف' };
       TG_MEM['desk'] = [{ chat: '7001', role: 'مسئول پذیرش', name: 'پذیرش نمونه' }];
       TG_MEM['mtrow'] = { row: 40, ther: 'درمانگر الف', iso: '2026-10-01', hhmm: '10:00', state: 'رزرو شده', lead: 'نمونه · L-1042 · tg:5555', held: '', next: '', start: '', ask: '', mstate: 'رزرو شد' };
+      var previousNotice = tgIntroNoticeSend_, previousTherapist = tgTherChatByName_;
+      var attempts = [];
+      try {
+        tgTherChatByName_ = function () { return '7002'; };
+        tgIntroNoticeSend_ = function (chat, text) { attempts.push([chat, text]); return chat === '7001'; };
+        var after = new Date(endMs + 31 * 60000);
+        ok('فاز ۴: بی رسید درمانگر همان دور از پذیرش رسید می‌گیرد', v168MeetStep_(TG_MEM['mtrow'], 40, new Date(endMs), after) === true &&
+          attempts.length === 2 && attempts[0][0] === '7002' && attempts[1][0] === '7001' &&
+          attempts[1][1].indexOf('رسید پیام درمانگر ثبت نشد') >= 0 && slotLog[40][V168_H_ASK] === 'پذیرش');
+        slotLog = {}; tgIntroNoticeSend_ = function () { return false; };
+        ok('فاز ۴: شکست هر دو مقصد پله را پیش نمی‌برد و برای یک ساعت بعد می‌ماند', v168MeetStep_(TG_MEM['mtrow'], 40, new Date(endMs), after) === false &&
+          !slotLog[40][V168_H_ASK] && slotLog[40][TG_H_NEXT] === fmt(after.getTime() + H));
+      } finally {
+        tgIntroNoticeSend_ = previousNotice; tgTherChatByName_ = previousTherapist;
+      }
       var cqd = { message: { chat: { id: 7001 }, message_id: 1 }, from: { first_name: 'پذیرش' } };
-      TG_OUTBOX = []; tgOnMeet_(cqd, 'n:40');
+      TG_OUTBOX = []; tgOnMeet_({ message: { chat: { id: 7707 } }, from: {} }, 'y:40');
+      ok('فاز ۴: حساب بی‌اختیار نتیجه را ثبت نمی‌کند', !TG_MEM['mtrow'].held && /این حساب/.test(TG_OUTBOX[0].text));
+      TG_OUTBOX = []; tgOnMeet_(cqd, 'y:40:old-version');
+      ok('فاز ۴: کارت نسخهٔ قدیمی روی اسلات فعلی نمی‌نویسد', !TG_MEM['mtrow'].held && /نسخهٔ قبلی/.test(TG_OUTBOX[0].text));
+      var firstVersion = tgMeetCardVersion_(TG_MEM['mtrow']);
+      TG_MEM['mtrow'].bookingId = 'synthetic-rebooked';
+      TG_OUTBOX = []; tgOnMeet_(cqd, 'y:40:' + firstVersion); tgOnMeet_(cqd, 'y:40');
+      ok('فاز ۴: پس از رزرو دوباره همان سطر، کارت‌های قدیمی حتی بی نسخه معتبر نیستند',
+        !TG_MEM['mtrow'].held && TG_OUTBOX.length === 2 && TG_OUTBOX.every(function (o) { return /نسخهٔ قبلی/.test(o.text); }));
+      TG_OUTBOX = []; tgOnMeet_(cqd, 'n:40:' + tgMeetCardVersion_(TG_MEM['mtrow']));
       ok('فاز ۴: «مراجع نیامد» حالت پایانی و پرسش دلیل', slotLog[40][V168_H_STATE] === 'مراجع نیامد' && TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:nr:40:0') > -1; }));
       var card = TG_OUTBOX.filter(function (o) { return /حاضر نشد/.test(o.text || ''); })[0];
       ok('فاز ۴: کارت سه‌دکمه‌ای برای پذیرش (روی کد قبلی مردود)', !!card && ['ld:rs:L-1042', 'ld:sw:L-1042', 'ld:close:L-1042'].every(function (x) { return JSON.stringify(card.markup).indexOf(x) > -1; }));
+      var currentVersion = tgMeetCardVersion_(TG_MEM['mtrow']);
+      TG_OUTBOX = []; tgOnMeet_(cqd, 'n:40:' + currentVersion); tgOnMeet_(cqd, 'y:40:' + currentVersion);
+      ok('فاز ۴: پاسخ تکراری یا متفاوت نتیجه را عوض نمی‌کند و کارت دوم نمی‌سازد',
+        TG_MEM['mtrow'].held === 'مراجع نیامد' && TG_OUTBOX.length === 2 &&
+        TG_OUTBOX.every(function (o) { return /قبلاً ثبت شده/.test(o.text) && !o.markup; }));
       tgOnMeet_(cqd, 'nr:40:1');
       ok('فاز ۴: دلیل عدم حضور از فهرست بسته', slotLog[40][V168_H_WHY] === 'پشیمان شد');
+      TG_MEM['mtrow'].held = '';
+      delete TG_MEM['mtrow'].bookingId;
       slotLog = {}; TG_OUTBOX = []; tgOnMeet_(cqd, 'c:40');
       ok('فاز ۴: لغو ← حالت و پرسش «توسط کی»', slotLog[40][V168_H_STATE] === 'لغو شد' && TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:cb:40:m') > -1; }));
       tgOnMeet_(cqd, 'cb:40:t'); tgOnMeet_(cqd, 'cr:40:t:2');
       ok('فاز ۴: لغو با «توسط کی» و دلیل', slotLog[40][V168_H_BY] === 'درمانگر' && slotLog[40][V168_H_WHY] === 'مرخصی درمانگر');
+      TG_MEM['mtrow'].held = '';
       slotLog = {}; TG_OUTBOX = []; tgOnMeet_(cqd, 't:40');
       ok('فاز ۴: «درمانگر نیامد» حالت و دلیل', slotLog[40][V168_H_STATE] === 'درمانگر نیامد' && TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:tr:40:') > -1; }));
       TG_OUTBOX = []; tgOnMeet_(cqd, 's0:40');
@@ -1710,7 +1774,12 @@ function tgV168Tests() {
     ok('فاز ۸: سهم خارج از ایران', out8.some(function (r) { return r[0] === 'خارج از ایران' && r[1] === 1 && r[2] === '۲۵٪'; }));
     ok('فاز ۸: تاریخ شمسی نوشته‌شده خوانده می‌شود', v168Iso_('۹ مهر ۱۴۰۵ ۱۰:۰۰') === '2026-10-01' && v168JRange_(1405, 7).from === '2026-09-23');
     ok('فاز ۸: نام مراجع در ورودی گزارش نیست', String(v168MonthInput_).indexOf("name: String(r[3]") < 0);
-    ok('فاز ۴: رزرو تازه حالت اسلات را از نو می‌گذارد', (function () { TG_OUTBOX = []; v168SlotFresh_(9); var x = TG_OUTBOX[0]; return x && x.o[V168_H_STATE] === 'رزرو شد' && x.o[TG_H_HELD] === ''; })());
+    ok('فاز ۴: رزرو دوباره برای همان سطر شناسهٔ تازه می‌گیرد و نشانهٔ یادآوری قبلی پاک می‌شود', (function () {
+      TG_OUTBOX = []; v168SlotFresh_(9); v168SlotFresh_(9);
+      var first = TG_OUTBOX[0].o, second = TG_OUTBOX[1].o;
+      return first[V168_H_STATE] === 'رزرو شد' && first[TG_H_HELD] === '' && first[TG_H_REMIND] === '' &&
+        !!first[V168_H_BOOKING_ID] && !!second[V168_H_BOOKING_ID] && first[V168_H_BOOKING_ID] !== second[V168_H_BOOKING_ID];
+    })());
     ok('فاز ۲: فهرست‌ها از تب واژگان', v168Vocab_('اقدام بعدی').indexOf('یادآوری معارفه') > -1 && v168Vocab_('دلیل عقب‌انداختن').length >= 3);
   } catch (e) { fail++; log.push('✗ خطا: ' + e + (e && e.stack ? ' ' + String(e.stack).slice(0, 300) : '')); }
   TG_DRY = keep; TG_MEM = memK; TG_OUTBOX = outK; TG_DRY_LEAD = leadK;
@@ -2009,6 +2078,7 @@ function tgTick5(e) {
   try { if (typeof dqTick5_ === 'function') bgPart_('dqTick5_', function () { return run('dqTick5_', dqTick5_); }); } catch (x5) { tgErr_('tgTick5 dqTick5_', x5); }   /* v170: صف ارسال، هر ۱۰ دقیقه */
   try { if (typeof secWipeTick_ === 'function') bgPart_('secWipeTick_', secWipeTick_); } catch (x7) { tgErr_('tgTick5 secWipeTick_', x7); }   /* v170.99 (E27): پیام راز بعد از ۱۵ دقیقه پاک */
   try { if (!calls && typeof brLeadRetryTick_ === 'function') bgPart_('brLeadRetryTick_', brLeadRetryTick_); } catch (x11) { tgErr_('tgTick5 brLeadRetryTick_', x11); }   /* v170.108 (E40): صف ۴۲۹ لید پل */
+  try { if (!calls && typeof brLeadSheetTick_ === 'function' && brLeadReceiptEnabled_() && bgOk_('light', 'brLeadSheetTick_')) bgPart_('brLeadSheetTick_', brLeadSheetTick_); } catch (xLead) { tgErr_('tgTick5 brLeadSheetTick_', xLead); }
   try { if (!calls && typeof lgE48Tick_ === 'function') lgE48Tick_(); } catch (x12) { tgErr_('tgTick5 lgE48Tick_', x12); }
   try { if (!calls && typeof brFeedTick_ === 'function' && typeof brFeedDue_ === 'function' && brFeedDue_() && bgOk_('light', 'brFeedTick_')) { v16810Prop_('BR_FEED_AT', v16810Now_()); bgPart_('brFeedTick_', brFeedTick_); } } catch (x13) { tgErr_('tgTick5 brFeedTick_', x13); }   /* v170.119 (E64): خوراک مچ در کش و فرستادن به پل */   /* v170.111 (E48): کارت تأیید مالک، یک بار */
   try { if (!calls && typeof coTick_ === 'function') bgPart_('coTick_', coTick_); } catch (x14) { tgErr_('tgTick5 coTick_', x14); }   /* v170.123 (E70): خوراک برش هاب برای پل، هر بخش روزی یک بار */
