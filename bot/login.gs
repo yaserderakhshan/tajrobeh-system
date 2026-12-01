@@ -360,17 +360,21 @@ function lgTests() {
       b0.fullName === 'مراجع آزمون' && b0.mobile === '09000000000' && b0.telegramUsername === 'test_user9' && b0.message === 'سلام', L0().body);
     ok('E55: سرآیند Tajrobeh-Signature = v1=HMAC(«reception-public-lead.v1:<ts>:<بدنه>»)', L0().h['Tajrobeh-Signature'] === 'v1=' + brHex_(Utilities.computeHmacSha256Signature('reception-public-lead.v1:' + L0().h['Tajrobeh-Timestamp'] + ':' + L0().body, 'test-only-handoff-secret-0123456789', Utilities.Charset.UTF_8)) && !L0().h['X-Tajrobeh-Signature']);   /* v170.126: بدنهٔ فارسی؛ امضا UTF-8 (E17) */
     var long = brLeadBody_({ name: '', firstText: new Array(700).join('ا'), note: '' }, 'L-1', '1');
+    ok('کد هاب در فرم امضاشده یک فیلد مستقل است', long.sourceLeadCode === 'L-1');
     ok('message حداکثر ۵۰۰ و نام خالی پر می‌شود', long.message.length === 500 && long.message.indexOf('[L-1] ') === 0 && !!long.fullName);
     ok('بی موبایل و یوزرنیم به پل نمی‌رود (۴۰۰ می‌شد)', brLeadPush_({ name: 'x', note: 'chat_id: 5' }, 0) === 'skip' && TG_MEM['br:leads'].length === 1);
     ok('لید فرم سایت (بی chat_id) به پل نمی‌رود', brLeadPush_({ name: 'x', note: '' }, 0) === 'skip' && TG_MEM['br:leads'].length === 1);
     TG_MEM['br:leadCode'] = 500;
-    ok('شکست پل خطا بالا نمی‌دهد و شمرده می‌شود', brLeadPush_(o, 0) === 'fail' && /۱ لید بات رسید، ۱ شکست/.test(brLeadNightLine_()), brLeadNightLine_());
+    ok('شکست پل خطا بالا نمی‌دهد و شمرده می‌شود', brLeadPush_(o, 0) === 'fail' && /۱ پاسخ موفق API لید، ۱ شکست/.test(brLeadNightLine_()), brLeadNightLine_());
     TG_MEM['br:leadCode'] = 429;
-    ok('E40: ۴۲۹ شکست نیست؛ در صف می‌ماند', brLeadPush_(o, 0) === 'later' && brLeadState_().q.length === 1 && /۱ در صف ۴۲۹/.test(brLeadNightLine_()), brLeadNightLine_());
+    ok('E40: ۴۲۹ شکست نیست؛ در صف می‌ماند', brLeadPush_(o, 0) === 'later' && brLeadState_().q.length === 1 && /۱ در صف تلاش مجدد/.test(brLeadNightLine_()), brLeadNightLine_());
     TG_MEM['br:leadCodes'] = [429];
     ok('تیک: ۴۲۹ دوباره، صف می‌ماند', brLeadRetryTick_() === 0 && brLeadState_().q.length === 1);
     TG_MEM['br:leadCode'] = 200;
-    ok('تیک: بعد از سقف، صف خالی و شمرده', brLeadRetryTick_() === 1 && brLeadState_().q.length === 0 && /۲ لید بات رسید/.test(brLeadNightLine_()), brLeadNightLine_());
+    ok('تیک: بعد از سقف، صف خالی و شمرده', brLeadRetryTick_() === 1 && brLeadState_().q.length === 0 && /۲ پاسخ موفق API لید/.test(brLeadNightLine_()), brLeadNightLine_());
+    var miniLead = brLeadBody_({ name: 'آزمون', phone: '@synthetic_user', note: 'chat_id: 123 · @synthetic_user' }, 'L-123', '123');
+    ok('لید مینی‌اپ یوزرنیم را در فیلد موبایل تکرار نمی‌کند', !miniLead.mobile && miniLead.telegramUsername === 'synthetic_user' && miniLead.sourceLeadCode === 'L-123');
+    ok('شناسهٔ عددی چت جای موبایل ارسال نمی‌شود', !brLeadBody_({ phone: '123' }, '', '123').mobile);
     ok('صف ۴۲۹ در tgTick5', /brLeadRetryTick_/.test(String(tgTick5)));
     TG_CFG_ = { BRIDGE_LEAD_URL: 'off' };
     ok('BRIDGE_LEAD_URL = off خاموش می‌کند', brLeadPush_(o, 0) === 'skip');

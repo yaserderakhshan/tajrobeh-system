@@ -253,5 +253,34 @@ export function runFlows(botDir) {
     chk('اتصال: با تأیید یاسر chat_id نوشته شد و درخواست بسته شد', chatCell() === '9001' && !pend(), chatCell());
     chk('اتصال: قفل آزاد است', b.lockState.held === false);
   }
+  // ورودی آزمایشی با وبهوک فعال، تریگر به‌جامانده و خطای گذرای تلگرام
+  {
+    const b = loadBot(botDir);
+    b.run(`
+      var methods = [], hookInfo = {ok: true, result: {url: 'https://example.invalid/relay'}};
+      var allowSwitch = false;
+      tgApi_ = function (method, body) {
+        methods.push(method);
+        const result = method === 'getWebhookInfo' ? hookInfo :
+          method === 'getUpdates' ? {ok: true, result: []} :
+          {ok: allowSwitch && body.drop_pending_updates === false, result: allowSwitch};
+        return {getContentText: function () { return JSON.stringify(result); }};
+      };
+      ScriptApp.newTrigger('tgPoll').timeBased().everyMinutes(1).create();
+      tgPoll();
+    `);
+    chk('وبهوک موجود تریگر کهنه را جمع کرد', !b.triggers.length && b.props.getProperty('TG_INBOUND_MODE') === 'webhook');
+    b.run('tgPoll(); tgUsePolling(); tgPoll();');
+    chk('تغییر حالت ناموفق پولینگ را روشن نکرد', b.run("methods.join(',')") === 'getWebhookInfo,deleteWebhook');
+    b.run("hookInfo = {ok:false}; try { tgInspectInbound_(); } catch (e) {}");
+    chk('خطای بررسی، وبهوک را حذف نکرد', b.run("methods.filter(x => x === 'deleteWebhook').length") === 1);
+    b.run("allowSwitch = true; tgUsePolling(); tgUsePolling(); hookInfo = {ok:true,result:{url:''}};");
+    const poll = b.triggers.filter(t => t.fn === 'tgPoll');
+    chk('یک تریگر پولینگ بعد از اجرای دوباره', poll.length === 1);
+    b.run("methods = []; tgPoll({triggerUid:'stale'});");
+    chk('تریگر قدیمی مالک ورودی نیست', b.run('methods.length') === 0);
+    b.run(`tgPoll({triggerUid:${JSON.stringify(poll[0]?.uid)}})`);
+    chk('مالک پولینگ با وبهوک خالی پیام را بررسی کرد', b.run("methods.join(',')") === 'getWebhookInfo,getUpdates');
+  }
   return problems;
 }

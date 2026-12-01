@@ -9,7 +9,8 @@
 //   RELAY_WA_VERIFY       توکن تأیید متا (hub.verify_token).
 //   RELAY_WA_APP_SECRET   اختیاری: رمز اپ متا برای سنجش X-Hub-Signature-256.
 //   RELAY_FWD_TIMEOUT_MS  اختیاری: مهلت هر تحویل (پیش‌فرض ۲۵ ثانیه).
-import { Store, drain, forward, describeTelegram, describeWhatsApp, safeEq, sha256Hex, hmacHex } from './core.js';
+import { Store, drain, forward, forwardBridge, describeTelegram, describeWhatsApp, safeEq, sha256Hex, hmacHex } from './core.js';
+import { outboundTelegram } from './outbound.js';
 
 const MAX_BODY = 1_000_000;
 const TG_HDR = 'x-telegram-bot-api-secret-token';
@@ -42,7 +43,7 @@ async function telegram(req, env, ctx, url) {
   /* آزمون tgSwitchRelay و tgRelayCheck: { ping: 1 } فقط ۲۰۰ می‌خواهد */
   if (u.update_id === undefined) return u.ping ? txt('pong') : txt('no update_id', 400);
   if (!Number.isSafeInteger(u.update_id) || u.update_id < 0) return txt('bad update_id', 400);
-  const r = await call(env, '/enqueue', describeTelegram(raw, u));
+  const r = await call(env, '/enqueue', describeTelegram(raw, u, env.BRIDGE_LINK_ENABLED === '1'));
   if (!r.ok) return txt('store failed', 500);   // ۵۰۰ یعنی تلگرام همین آپدیت را دوباره می‌فرستد
   ctx.waitUntil(call(env, '/drain'));
   return txt('ok');
@@ -74,6 +75,7 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     try {
+      if (url.pathname.startsWith('/outbound/')) return await outboundTelegram(req, env, url.pathname);
       const wa = waPath(env);
       if (wa && url.pathname === wa) return await whatsapp(req, env, ctx, url);
       if (url.pathname === '/health' || url.pathname === '/pause' || url.pathname === '/resume') {
@@ -101,6 +103,7 @@ export class RelayQueue {
     this.running = null; this.again = false;
   }
   fwd(item) {
+    if (item.target === 'bridge') return forwardBridge(this.env.BRIDGE_LINK_ENDPOINT, this.env.BRIDGE_LINK_SECRET, item, fetch, Number(this.env.RELAY_FWD_TIMEOUT_MS) || 25000);
     return forward(this.env.BOT_EXEC_URL, this.env.RELAY_TG_SECRET, item, fetch, Number(this.env.RELAY_FWD_TIMEOUT_MS) || 25000);
   }
   drain() {

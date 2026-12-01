@@ -33,8 +33,12 @@ export function tgChat(u) {
   return '_';
 }
 
-export function describeTelegram(raw, u) {
-  return { k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
+export function describeTelegram(raw, u, routePrivateLinks = false) {
+  const m = u.message;
+  const link = routePrivateLinks && m?.chat?.type === 'private' &&
+    Number.isSafeInteger(m.from?.id) && m.from.id > 0 && m.chat.id === m.from.id &&
+    !m.from.is_bot && typeof m.text === 'string' && /^\/start [A-Za-z0-9_-]{43}$/.test(m.text);
+  return { target: link ? 'bridge' : 'bot', k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
 }
 
 /* واتس‌اپ: کلید از هش بدنه (متا همان رویداد را دوباره می‌فرستد)، ترتیب با زمان رسیدن، چت با شمارهٔ فرستنده */
@@ -64,6 +68,9 @@ export class Store {
   constructor(sql) {
     this.sql = sql;
     for (const s of SCHEMA) sql.exec(s).toArray();
+    if (!this.rows('PRAGMA table_info(q)').some(c => c.name === 'target')) {
+      this.run("ALTER TABLE q ADD COLUMN target TEXT NOT NULL DEFAULT 'bot'");
+    }
   }
   rows(q, ...b) { return this.sql.exec(q, ...b).toArray(); }
   run(q, ...b) { const c = this.sql.exec(q, ...b); c.toArray(); return c.rowsWritten || 0; }
@@ -77,12 +84,12 @@ export class Store {
 
   /* true یعنی تازه ذخیره شد؛ false یعنی همین کلید قبلاً بوده (تکراری) */
   add(item, now) {
-    return this.run('INSERT OR IGNORE INTO q (k, chat, ord, body, recv, next_at, held) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      item.k, item.chat, item.ord, item.body, now, now, this.breaker().fails > 0 ? 1 : 0) > 0;
+    return this.run('INSERT OR IGNORE INTO q (k, chat, ord, body, recv, next_at, held, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      item.k, item.chat, item.ord, item.body, now, now, this.breaker().fails > 0 ? 1 : 0, item.target || 'bot') > 0;
   }
   chats() { return this.rows('SELECT DISTINCT chat FROM q WHERE done = 0 ORDER BY chat').map((r) => r.chat); }
   head(chat) {
-    const r = this.rows('SELECT k, chat, ord, body, recv, tries, next_at, unc, held FROM q WHERE done = 0 AND chat = ? ORDER BY ord, recv, k LIMIT 1', chat);
+    const r = this.rows('SELECT k, chat, ord, body, recv, tries, next_at, unc, held, target FROM q WHERE done = 0 AND chat = ? ORDER BY ord, recv, k LIMIT 1', chat);
     return r.length ? r[0] : null;
   }
   ev(kind, n, now) { if (n > 0) this.run('INSERT INTO ev (ts, kind, n) VALUES (?, ?, ?)', now, kind, n); }
@@ -93,8 +100,9 @@ export class Store {
   failed(h, now, r) {
     const tries = h.tries + 1;
     this.run('UPDATE q SET tries = ?, next_at = ?, last_err = ?, unc = MAX(unc, ?) WHERE k = ?',
-      tries, now + backoff(tries), String(r.err || '').slice(0, 80), r.unc ? 1 : 0, h.k);
-    this.run('UPDATE q SET held = 1 WHERE done = 0 AND held = 0');
+      tries, now + Math.max(backoff(tries), r.retryAfterMs || 0), String(r.err || '').slice(0, 80), r.unc ? 1 : 0, h.k);
+    if (h.target === 'bridge') this.run('UPDATE q SET held = 1 WHERE chat = ? AND done = 0', h.chat);
+    else this.run('UPDATE q SET held = 1 WHERE done = 0 AND held = 0');
     this.setMeta('last_err', String(r.err || ''));
   }
   /* بعد از برگشتن بات، همه تلاش بعدی را همین حالا می‌گیرند (نه تا ۱۰ دقیقه بعد) */
@@ -159,6 +167,7 @@ export async function drain(store, forward, now = Date.now, conc = 4) {
           if (store.breaker().fails) { store.setBreaker(0, 0); store.wakeAll(t); }
         } else {
           store.failed(h, t, r); res.failed++;
+          if (h.target === 'bridge') break;
           const f = store.breaker().fails + 1;
           store.setBreaker(f, t + backoff(f));
           broken = true;
@@ -178,15 +187,31 @@ export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25
   u.searchParams.set('t', secret);
   if (item.tries) u.searchParams.set('rt', String(item.tries));
   if (item.unc) u.searchParams.set('unc', '1');
+  return postInbound(u.toString(), { 'content-type': 'application/json' }, item.body, timeoutMs, fetchFn, true);
+}
+
+export async function forwardBridge(endpoint, secret, item, fetchFn = fetch, timeoutMs = 25000) {
+  if (!URL.canParse(endpoint) || !secret) return { ok: false, err: 'no-bridge-config' };
+  const url = new URL(endpoint);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    return { ok: false, err: 'bad-bridge-url' };
+  }
+  return postInbound(url.href, { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    item.body, timeoutMs, fetchFn, false);
+}
+
+async function postInbound(url, headers, body, timeoutMs, fetchFn, acceptRedirect) {
   const ac = new AbortController();
   const tm = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const r = await fetchFn(u.toString(), {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: item.body, redirect: 'manual', signal: ac.signal,
+    const r = await fetchFn(url, {
+      method: 'POST', headers, body, redirect: 'manual', signal: ac.signal,
     });
     try { if (r.body && r.body.cancel) await r.body.cancel(); } catch (e) { /* بدنه لازم نیست */ }
-    const ok = r.status >= 200 && r.status < 400;
-    return { ok, code: r.status, err: ok ? '' : 'http ' + r.status, unc: false };
+    const ok = r.status >= 200 && r.status < (acceptRedirect ? 400 : 300);
+    const after = Number(r.headers.get('retry-after'));
+    const retryAfterMs = r.status === 429 && Number.isFinite(after) && after > 0 ? Math.min(DAY_MS, after * 1000) : 0;
+    return { ok, code: r.status, err: ok ? '' : 'http ' + r.status, unc: false, retryAfterMs };
   } catch (e) {
     return { ok: false, code: 0, err: ac.signal.aborted ? 'timeout' : 'net', unc: true };
   } finally { clearTimeout(tm); }

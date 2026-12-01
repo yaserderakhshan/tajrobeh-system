@@ -1826,14 +1826,7 @@ function tgAllowAll() {
     drop_pending_updates: false
   };
   if (sec) body.secret_token = sec;
-  const r = tgApi_('setWebhook', body);
-  let ok = false, desc = '';
-  try { const j = JSON.parse(r.getContentText()); ok = !!j.ok; desc = j.description || ''; } catch (e) { desc = String(e); }
-  if (!ok) return 'نشد: ' + desc;
-  const r2 = tgApi_('getWebhookInfo', {});
-  let a = '';
-  try { a = JSON.stringify((JSON.parse(r2.getContentText()).result || {}).allowed_updates); } catch (e2) {}
-  return 'وبهوک دوباره ست شد. allowed: ' + a;
+  return tgSetInboundWebhook_(body) ? 'وبهوک با فهرست به‌روز ثبت شد.' : 'ثبت وبهوک تأیید نشد.';
 }
 
 const TG_SHEET_ID = cfg_('TG_SHEET_ID', '');
@@ -4900,6 +4893,7 @@ function tgOnBook_(chat, name, idx) {
     const note  = (s.weekly ? 'از وقت هفتگی · ' : '') + 'خودرزرو از بات ' + stamp;
     const info  = (tgTherapistInfo_()[s.therapist] || {});
     const bookedRow = tgWriteSlot_(s, chat, lead.name, note, leadRow0);
+    tgCloseBookedNurture_(bookedRow, leadRow0);
     tgSetVal_('meet', chat, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: bookedRow, ev: '' }));
 
     const notified = tgNotifyTherapist_(s, lead.name, lead.phone, z.label || '');
@@ -5261,6 +5255,11 @@ function tgWriteSlot_(s, chat, clientName, note, leadRow) {
   tgSlotsBust_();   /* v166.7 */
   if (typeof v168SlotFresh_ === 'function') v168SlotFresh_(s.row);   /* v168: حالت معارفه از نو */
   return s.row;
+}
+
+function tgCloseBookedNurture_(slotRow, leadRow) {
+  try { if (typeof nuAfterBooking_ === 'function') nuAfterBooking_(slotRow, leadRow); }
+  catch (e) { tgErr_('nuAfterBooking_', e); }
 }
 
 function tgFlagSlotRow_(row, text) {
@@ -7032,7 +7031,8 @@ function tgBotName_() {
 
 function tgBootstrap() {
   tgSetup();
-  tgUsePolling();
+  tgInspectInbound_();
+  tgEnsureInboundWatchdog_(ScriptApp.getProjectTriggers());
   tgSelfTest();
 }
 
@@ -7070,15 +7070,80 @@ function tgEnsureMeetColumn_() {
   if (!String(cell.getValue()).trim()) cell.setValue('لینک جلسه (گوگل میت)');
 }
 
-function tgUsePolling() {
-  tgApi_('deleteWebhook', { drop_pending_updates: false });
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    const f = t.getHandlerFunction();
-    if (f === 'tgPoll' || f === 'tgWatchdog') ScriptApp.deleteTrigger(t);
+function tgInboundLocked_(run) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { return run(PropertiesService.getScriptProperties()); }
+  finally { lock.releaseLock(); }
+}
+
+function tgWebhookInfo_() {
+  const reply = JSON.parse(tgApi_('getWebhookInfo', {}).getContentText());
+  if (reply.ok !== true || !reply.result || typeof reply.result.url !== 'string') {
+    throw new Error('وضعیت وبهوک تأیید نشد.');
+  }
+  return reply.result;
+}
+
+function tgRecordWebhook_(props) {
+  if (props.getProperty('TG_INBOUND_MODE') !== 'webhook') props.setProperty('TG_INBOUND_MODE', 'webhook');
+  if (props.getProperty('TG_POLL_TRIGGER_UID')) props.deleteProperty('TG_POLL_TRIGGER_UID');
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'tgPoll')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+}
+
+function tgSetInboundWebhook_(body) {
+  return tgInboundLocked_(function (props) {
+    const reply = JSON.parse(tgApi_('setWebhook', body).getContentText());
+    if (reply.ok !== true || reply.result !== true) return false;
+    tgRecordWebhook_(props);
+    props.setProperty('TG_HOOK_SET_AT', String(Math.floor(Date.now() / 1000)));
+    return true;
   });
-  ScriptApp.newTrigger('tgPoll').timeBased().everyMinutes(1).create();
-  ScriptApp.newTrigger('tgWatchdog').timeBased().everyHours(1).create();
-  Logger.log('پولینگ تطبیقی روشن شد.');
+}
+
+function tgEnsurePoll_(props) {
+  const triggers = ScriptApp.getProjectTriggers();
+  const polls = triggers.filter(t => t.getHandlerFunction() === 'tgPoll');
+  const owner = polls[0] || ScriptApp.newTrigger('tgPoll').timeBased().everyMinutes(1).create();
+  PropertiesService.getUserProperties().setProperty('TG_MY_POLL_UID', owner.getUniqueId());
+  props.setProperty('TG_POLL_TRIGGER_UID', owner.getUniqueId());
+  props.setProperty('TG_INBOUND_MODE', 'polling');
+  polls.slice(1).forEach(t => ScriptApp.deleteTrigger(t));
+  tgEnsureInboundWatchdog_(triggers);
+}
+
+function tgEnsureInboundWatchdog_(triggers) {
+  if (!triggers.some(t => t.getHandlerFunction() === 'tgWatchdog')) {
+    ScriptApp.newTrigger('tgWatchdog').timeBased().everyHours(1).create();
+  }
+}
+
+function tgInspectInbound_() {
+  return tgInboundLocked_(function (props) {
+    const info = tgWebhookInfo_();
+    if (info.url) {
+      tgRecordWebhook_(props);
+    } else if (props.getProperty('TG_INBOUND_MODE') === 'webhook') {
+      tgErr_('tgWatchdog', 'وبهوک انتخاب شده و نشانی ثبت‌شده خالی است.');
+    } else {
+      const uid = props.getProperty('TG_POLL_TRIGGER_UID');
+      const mine = PropertiesService.getUserProperties().getProperty('TG_MY_POLL_UID');
+      if (!uid || (uid === mine && !ScriptApp.getProjectTriggers().some(t => t.getUniqueId() === uid))) {
+        tgEnsurePoll_(props);
+      }
+    }
+    return info;
+  });
+}
+
+function tgUsePolling() {
+  return tgInboundLocked_(function (props) {
+    const reply = JSON.parse(tgApi_('deleteWebhook', { drop_pending_updates: false }).getContentText());
+    if (reply.ok !== true || reply.result !== true) return false;
+    tgEnsurePoll_(props);
+    return true;
+  });
 }
 
 function tgUseWebhook() {
@@ -7090,24 +7155,25 @@ function tgUseWebhook() {
   }
   let secret = props.getProperty('TG_HOOK_SECRET');
   if (!secret) { secret = Utilities.getUuid().replace(/-/g, ''); props.setProperty('TG_HOOK_SECRET', secret); }
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'tgPoll') ScriptApp.deleteTrigger(t);
-  });
   const url = relay + (relay.indexOf('?') > -1 ? '&' : '?') + 't=' + secret;
-  props.setProperty('TG_HOOK_SET_AT', String(Math.floor(Date.now() / 1000)));
-  Logger.log('setWebhook → ' + tgApi_('setWebhook', {
+  return tgSetInboundWebhook_({
     url: url, max_connections: 40, drop_pending_updates: false,
     allowed_updates: tgAllowedUpdates_(false)
-  }).getContentText());
-  Utilities.sleep(1500);
-  Logger.log('getWebhookInfo → ' + tgApi_('getWebhookInfo', {}).getContentText().replace(/([?&]t=)[^"&]+/g, '$1***'));   /* v170.9: رمز در لاگ نیاید */
+  });
 }
 
-function tgPoll() {
+function tgPoll(e) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(2000)) return;
   try {
     const props = PropertiesService.getScriptProperties();
+    if (props.getProperty('TG_INBOUND_MODE') === 'webhook') return;
+    const owner = props.getProperty('TG_POLL_TRIGGER_UID');
+    if (owner && e && e.triggerUid && String(e.triggerUid) !== owner) return;
+    if (tgWebhookInfo_().url) {
+      tgRecordWebhook_(props);
+      return;
+    }
     let offset = Number(props.getProperty('TG_OFFSET') || 0);
     const started = Date.now();
     let round = 0, idle = 0;
@@ -7148,9 +7214,7 @@ function tgWatchdog(e) {
      نمی‌رسید). وبهوک گیرکرده دیگر خودکار به پولینگ نمی‌رود (پولینگ هر دقیقه سهمیهٔ ۹۰ دقیقه‌ای را در یکی دو ساعت تمام می‌کرد
      و هیچ‌وقت خودش برنمی‌گشت)؛ به یاسر خبر می‌رود. فقط وقتی هیچ وبهوکی ثبت نیست پولینگ روشن می‌شود تا پیامی گم نشود. */
   try {
-    const info = JSON.parse(tgApi_('getWebhookInfo', {}).getContentText());
-    const r = (info && info.result) || {};
-    const hasPoll = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'tgPoll'; });
+    const r = tgInspectInbound_();
     if (r.url) {
       const setAt = Number(PropertiesService.getScriptProperties().getProperty('TG_HOOK_SET_AT') || 0);
       const fresh = r.last_error_date && r.last_error_date > setAt && (Date.now() / 1000 - r.last_error_date) < 1800;
@@ -7165,7 +7229,7 @@ function tgWatchdog(e) {
       }
       tgRelayPing_(r.url);
       try { if (typeof tgRelayHealth_ === 'function') tgRelayHealth_(r.url); } catch (eRh) {}   /* v170.99 (E19): صف رلهٔ پایدار */
-    } else if (!hasPoll) tgUsePolling();
+    }
   } catch (e) { tgErr_('tgWatchdog: ' + e); }
   /* v170.23.12.5 (سهمیهٔ اجرا، bg* ته v168.gs): هر قدم رده و زمان جدا دارد (RSW:<روز>). واجب‌ها هر ساعت؛ سبک‌ها هر ساعت مگر
      مصرف امروز از ۷۵ دقیقه گذشته باشد؛ سنگین‌ها فقط در BG_HEAVY_HOURS و تا ۵۵ دقیقه. پیش از این همه هر ساعت می‌رفتند
@@ -7981,6 +8045,7 @@ function tgApiBook_(p) {
     const stamp = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd HH:mm');
     const leadRow0 = tgWriteBooking_(chat, s, lead.name);
     const row = tgWriteSlot_(s, chat, lead.name, 'خودرزرو از مینی‌اپ ' + stamp, leadRow0);
+    tgCloseBookedNurture_(row, leadRow0);
     tgSetVal_('meet', chat, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: row }));
 
     if (!tgNotifyTherapist_(s, lead.name, lead.phone, zone.label || '')) {
@@ -19835,6 +19900,17 @@ function tgQueueFlush_() {
   for (var i = 0; i < v.length && sent < 40; i++) {
     var st = String(v[i][7]).trim(), mt = st.match(/^خطا(?:\s*([0-9۰-۹]))?$/);
     if (st !== 'منتظر' && !mt) continue;
+    try {
+      var nurture = typeof nuQueueDisposition_ === 'function' ? nuQueueDisposition_(v[i][4], v[i][6]) : '';
+      if (nurture === 'hold') continue;
+      if (nurture === 'stop') {
+        sh.getRange(i + 2, 8).setValue('لغو');
+        continue;
+      }
+    } catch (eRead) {
+      tgErr_('tgQueueFlush_ nurture', eRead);
+      continue;
+    }
     var tries = mt ? Number(tgLatinDigits_(mt[1] || '1')) : 0;
     var kb = null; try { kb = v[i][6] ? JSON.parse(v[i][6]) : null; } catch (e0) {}
     var r = tgNotify_(String(v[i][2]), String(v[i][3]), String(v[i][5]), { ref: String(v[i][4] || ''), markup: kb, force: true });
@@ -22434,6 +22510,7 @@ function tgLeadBook_(cq, me, row, code, idx) {
     if (!l.ref1) ch['درمانگر پیشنهادی ۱'] = s.therapist;
     if (!l.owner) ch['مسئول'] = me;
     tgLeadSet_(row, ch, me, 'تلگرام', 'رزرو معارفه از کارت · ' + s.therapist + ' ' + s.dateIso + ' ' + s.hhmm);
+    tgCloseBookedNurture_(slotRow, row);
     tgDel_('ldbs', chat);
 
     var notified = false;

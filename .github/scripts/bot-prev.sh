@@ -13,7 +13,7 @@ set -euo pipefail
 export LC_ALL=C
 
 fp() {
-  (cd "$1" && for f in $(ls -1 | sort); do printf '%s  ' "$f"; sed -e '$a\' "$f" | tr -d '\r' | sha256sum | cut -d' ' -f1; done) | sha256sum | cut -d' ' -f1
+  (cd "$1" && for f in $(ls -1 | sort); do printf '%s  ' "$f"; awk '{print}' "$f" | tr -d '\r' | sha256sum | cut -d' ' -f1; done) | sha256sum | cut -d' ' -f1
 }
 
 reviewed_fp() {
@@ -48,8 +48,8 @@ rollback_src() {
   fi
   git archive "$ref" bot | tar -x -C "$out" --strip-components=1
   # برگهٔ مینی‌اپ همان شکلی که آن کامیت می‌خواند (v170.5 به بعد app_page.gs، پیش از آن app_page.html)
-  if [ -f "$out/wppage.gs" ] && git show "$ref:site/pages/503886-app.html" > /tmp/prev_page.html 2>/dev/null; then
-    if grep -q WP_PAGE_SRC "$out/wppage.gs"; then node .github/scripts/page-gs.mjs /tmp/prev_page.html "$out/app_page.gs" > /dev/null; else cp /tmp/prev_page.html "$out/app_page.html"; fi
+  if [ -f "$out/wppage.gs" ] && git show "$ref:site/pages/503886-app.html" > "$scratch/prev_page.html" 2>/dev/null; then
+    if grep -q WP_PAGE_SRC "$out/wppage.gs"; then node .github/scripts/page-gs.mjs "$scratch/prev_page.html" "$out/app_page.gs" > /dev/null; else cp "$scratch/prev_page.html" "$out/app_page.html"; fi
   fi
   # v170.9: .clasp.json در گیت شناسهٔ پروژه ندارد؛ بی این خط clasp push برگشت به پروژهٔ نامعلوم می‌رفت و شکست می‌خورد
   cp "$clasp" "$out/.clasp.json"
@@ -60,8 +60,8 @@ ref_code() {
   local ref="$1" out="$2" all="$2.all"
   rm -rf "$out" "$all"; mkdir -p "$out" "$all"
   git archive "$ref" bot | tar -x -C "$all" --strip-components=1
-  if [ -f "$all/wppage.gs" ] && git show "$ref:site/pages/503886-app.html" > /tmp/ref_page.html 2>/dev/null; then
-    if grep -q WP_PAGE_SRC "$all/wppage.gs"; then node .github/scripts/page-gs.mjs /tmp/ref_page.html "$all/app_page.gs" > /dev/null; else cp /tmp/ref_page.html "$all/app_page.html"; fi
+  if [ -f "$all/wppage.gs" ] && git show "$ref:site/pages/503886-app.html" > "$scratch/ref_page.html" 2>/dev/null; then
+    if grep -q WP_PAGE_SRC "$all/wppage.gs"; then node .github/scripts/page-gs.mjs "$scratch/ref_page.html" "$all/app_page.gs" > /dev/null; else cp "$scratch/ref_page.html" "$all/app_page.html"; fi
   fi
   (cd "$all" && for f in *.gs *.html appsscript.json; do [ -f "$f" ] && [ "$f" != ci_key.gs ] && cp "$f" "$out/"; done) || true
   rm -rf "$all"
@@ -69,7 +69,7 @@ ref_code() {
 
 # پشتوانهٔ برگشت باید دقیقاً همان کد زنده باشد؛ بی برچسب یا برچسب ناهمخوان یعنی توقف پیش از هر نوشتن.
 prev_ref() {
-  local tag="$1" live="$2" bak="${3:-}" rev="${4:-}" snap=/tmp/prev_ref_code
+  local tag="$1" live="$2" bak="${3:-}" rev="${4:-}" snap="$scratch/prev_ref_code"
   if [ -z "$tag" ]; then
     [ -n "$bak" ] && [ -n "$rev" ] || { echo "::error::برچسب bot-live نیست؛ بدون آن برگشت خودکار ممکن نیست. انتشار انجام نمی‌شود." >&2; return 1; }
     firstrun "$live" "$bak" "$rev" >&2 || return 1
@@ -84,7 +84,7 @@ prev_ref() {
 # v170.64: کد زندهٔ پروژه دقیقاً کد یکی از این کامیت‌هاست؟ همان کامیت را چاپ می‌کند، وگرنه ۱.
 # برای وقتی که کد پروژه کامیت دیگری از گیت است، نه bot-live (۲۲ مهر: آزمون شبانه کد خودش را در پروژه جا گذاشت و برگشت را پوشاند).
 known() {
-  local live="$1" snap=/tmp/known_ref_code want c; shift || true
+  local live="$1" snap="$scratch/known_ref_code" want c; shift || true
   [ -d "$live" ] && [ -n "$(ls -A "$live" 2>/dev/null)" ] || return 1
   want=$(fp "$live")
   for c in "$@"; do
@@ -96,6 +96,11 @@ known() {
 }
 
 cmd="${1:-}"; shift || true
+case "$cmd" in
+  rollback-src|prev-ref|known)
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/bridge-bot-prev.XXXXXXXX")
+    trap 'rm -rf "$scratch"' EXIT ;;
+esac
 case "$cmd" in
   fp) fp "$@" ;;
   rollback-src) rollback_src "$@" ;;

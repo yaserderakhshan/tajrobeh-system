@@ -10,7 +10,7 @@ export function memSql() {
   return {
     exec(q, ...b) {
       const st = db.prepare(q);
-      if (/^\s*(select|with)\b/i.test(q)) return cursor(st.all(...b).map((r) => ({ ...r })), 0);
+      if (/^\s*(select|with|pragma)\b/i.test(q)) return cursor(st.all(...b).map((r) => ({ ...r })), 0);
       return cursor([], Number(st.run(...b).changes));
     },
   };

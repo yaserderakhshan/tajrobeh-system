@@ -97,6 +97,57 @@ function nuEnroll_() {
 function nuActSync_() { var m = {}; nuTab_().rows.forEach(function (o) { if (o['وضعیت'] === 'فعال') m[o['chat']] = 1; }); nuProp_('NU_ACT', JSON.stringify(m)); }
 function nuStop_(o, why) { var t = nuTab_(); t.set(o._row, 'وضعیت', 'متوقف'); t.set(o._row, 'دلیل توقف', why); o['وضعیت'] = 'متوقف'; o['دلیل توقف'] = why; }
 
+function nuLead_(code) {
+  if (nuDry_() && TG_MEM['nu:lead']) return TG_MEM['nu:lead'](code);
+  var row = typeof tgLeadByCode_ === 'function' ? tgLeadByCode_(code) : 0;
+  return row > 1 ? tgLeadRead_(row) : null;
+}
+
+/** رزرو ثبت‌شده فقط دنبالهٔ فرم همان لید را می‌بندد؛ دوباره‌خوانی بی‌اثر است. */
+function nuAfterBooking_(slotRow, leadRow) {
+  if (!nuOn_() || slotRow < 2 || leadRow < 2) return 0;
+  if (!nuDry_()) SpreadsheetApp.flush();
+  var lead = tgLeadRead_(leadRow);
+  if (!lead || !lead.code || !lead.booked) return 0;
+  var stopped = 0;
+  nuTab_().rows.forEach(function (o) {
+    if (o['کد لید'] !== lead.code || o['گروه'] !== NU_G.form || o['وضعیت'] !== 'فعال') return;
+    nuStop_(o, 'معارفه رزرو شد');
+    stopped++;
+  });
+  if (stopped) nuActSync_();
+  return stopped;
+}
+
+/** صف تلگرام هم پیش از ارسال دوباره لید را از روی همان کد می‌خواند. */
+function nuQueueDisposition_(ref, markup) {
+  var match = /^NU-FORM-(L-\d+)$/.exec(String(ref || ''));
+  if (!match) {
+    match = /^NU-(L-\d+)$/.exec(String(ref || ''));
+    if (!match) return '';
+    try {
+      if (!JSON.parse(markup || '{}').inline_keyboard.some(function (row) {
+        return row.some(function (button) { return button.callback_data === 'go'; });
+      })) return '';
+    } catch (e) { return ''; }
+  }
+  var lead = nuLead_(match[1]);
+  if (lead && lead.booked) return 'stop';
+  var bridge = brNurtureBooking_(match[1]);
+  return bridge === 'booked' ? 'stop' : bridge === 'unknown' ? 'hold' : '';
+}
+
+/** تصمیم ارسال از وضعیت فعلی لید ساخته می‌شود، نه از نمونهٔ خوانده‌شده برای نامزدها. */
+function nuLeadForSend_(o) {
+  var lead = nuLead_(o['کد لید']);
+  if (!lead || lead.closed) { nuStop_(o, 'لید بسته شد'); return null; }
+  if (o['گروه'] === NU_G.form && lead.booked) { nuStop_(o, 'معارفه رزرو شد'); return null; }
+  if (lead.status !== o['وضعیت لید']) { nuStop_(o, 'اقدام پذیرش'); return null; }
+  var since = (nuNow_() - new Date((o['آخرین ارسال'] || o['شروع']).slice(0, 10) + 'T00:00:00+03:30').getTime()) / 60000;
+  if (lead.touched && lead.idle < since) { nuStop_(o, 'اقدام پذیرش'); return null; }
+  return lead;
+}
+
 /** امروز به چه کسانی؟ هر ردیف فعالی که موعد مرحله‌اش رسیده؛ اقدام پذیرش پیش از آن متوقفش می‌کند */
 function nuDue_() {
   var today = nuDay_(), out = [], t = nuTab_();
@@ -106,13 +157,7 @@ function nuDue_() {
     if (step === 0 && !String(o['آخرین ارسال'] || '') && nuOld_(o['شروع'], today)) { nuStop_(o, 'قدیمی'); return; }   /* v170.90 */
     if (String(o['شروع']).slice(0, 10) > today) return;
     if (String(o['آخرین ارسال'] || '').slice(0, 10) === today) return;
-    var row = typeof tgLeadByCode_ === 'function' ? tgLeadByCode_(o['کد لید']) : 0, l = row > 1 ? tgLeadRead_(row) : null;
-    if (nuDry_() && TG_MEM['nu:lead']) l = TG_MEM['nu:lead'](o['کد لید']);
-    if (!l || l.closed) { nuStop_(o, 'لید بسته شد'); return; }
-    if (l.status !== o['وضعیت لید'] || (o['گروه'] === NU_G.form && l.booked)) { nuStop_(o, 'اقدام پذیرش'); return; }
-    var since = (nuNow_() - new Date((o['آخرین ارسال'] || o['شروع']).slice(0, 10) + 'T00:00:00+03:30').getTime()) / 60000;
-    if (l.touched && l.idle < since) { nuStop_(o, 'اقدام پذیرش'); return; }
-    out.push({ o: o, l: l, step: step });
+    if (nuLeadForSend_(o)) out.push({ o: o, step: step });
   });
   return out;
 }
@@ -140,13 +185,20 @@ function nuTick_() {
 function nuSend_(due) {
   var t = nuTab_(), n = 0, stamp = Utilities.formatDate(new Date(nuNow_()), TG_TZ, 'yyyy-MM-dd HH:mm');
   (due || nuDue_()).forEach(function (x) {
-    var r = tgNotify_(String(x.o['chat']), TG_NK.invite, tgEsc_(nuText_(x.o['گروه'], x.step, x.l.name)), { ref: 'NU-' + x.o['کد لید'], markup: nuKb_(x.o['گروه'], x.o['کد لید']) });
+    var lead = nuLeadForSend_(x.o);
+    if (!lead) return;
+    if (x.o['گروه'] === NU_G.form) {
+      var bridge = brNurtureBooking_(x.o['کد لید']);
+      if (bridge === 'booked') { nuStop_(x.o, 'معارفه رزرو شد'); return; }
+      if (bridge === 'unknown') return;
+    }
+    var r = tgNotify_(String(x.o['chat']), TG_NK.invite, tgEsc_(nuText_(x.o['گروه'], x.step, lead.name)), { ref: (x.o['گروه'] === NU_G.form ? 'NU-FORM-' : 'NU-') + x.o['کد لید'], markup: nuKb_(x.o['گروه'], x.o['کد لید']) });
     nuRes_('ارسال ' + r);
     if (r === 'خطا') { nuStop_(x.o, 'نرسید'); return; }
     if (r === 'سقف' || r === 'خاموش') return;   /* سقف روزانه یا سیاست پیام: فردا دوباره، مرحله جلو نمی‌رود */
     t.set(x.o._row, 'مرحله', x.step + 1); t.set(x.o._row, 'آخرین ارسال', stamp); x.o['مرحله'] = x.step + 1; x.o['آخرین ارسال'] = stamp;
     if (x.step + 1 >= NU_STEPS) nuStop_(x.o, 'پایان');   /* v170.92 (E14): یک پیام؛ بی پاسخ هم یادآوری دیگری نیست */
-    try { tgLeadNote_(x.l.row, 'پیگیری خودکار ' + x.o['گروه'] + ' · پیام ' + (x.step + 1) + ' رفت', 'بات'); } catch (e) {}
+    try { tgLeadNote_(lead.row, 'پیگیری خودکار ' + x.o['گروه'] + ' · پیام ' + (x.step + 1) + ' رفت', 'بات'); } catch (e) {}
     n++;
   });
   var c = nuJson_('NU_COUNT', {}), today = nuDay_(); c[today] = (c[today] || 0) + n; nuProp_('NU_COUNT', JSON.stringify(c));
@@ -219,7 +271,7 @@ function nuV17090Count() {
 /* ───── آزمون ───── */
 function nuTests() {
   var out = [], pass = 0, fail = 0, ok = function (n, c, d) { c ? pass++ : fail++; out.push((c ? '✅ ' : '❌ ') + n + (c || !d ? '' : ' · ' + d)); };
-  var keep = { dry: TG_DRY, mem: TG_MEM, box: TG_OUTBOX, cfg: TG_CFG_, own: TG_OWNER_CHAT }, st = { clin: tgDutyClinic_, note: tgLeadNote_, by: tgLeadByCode_, set: tgLeadSet_ };
+  var keep = { dry: TG_DRY, mem: TG_MEM, box: TG_OUTBOX, cfg: TG_CFG_, own: TG_OWNER_CHAT }, st = { clin: tgDutyClinic_, note: tgLeadNote_, by: tgLeadByCode_, set: tgLeadSet_, read: tgLeadRead_, queue: tgQueueSheet_, quiet: tgQuietNow_, notify: tgNotify_ };
   TG_DRY = true; TG_OUTBOX = []; TG_CFG_ = { NURTURE_ENABLED: 'بله' }; TG_OWNER_CHAT = '9001';
   TG_MEM = { 'nu:now': new Date('2026-10-10T10:00:00+03:30').getTime(), notify: [] };
   try {
@@ -264,6 +316,57 @@ function nuTests() {
     cur['L-10'] = L({ code: 'L-10', chatId: '510', status: 'در پیگیری' }); TG_MEM['nup:NU_DONE_DAY'] = ''; TG_OUTBOX = [];
     nuDue_();
     ok('اقدام پذیرش (وضعیت عوض شد) پیام را نگه می‌دارد', TG_MEM['as:' + NU_TAB][0]['دلیل توقف'] === 'اقدام پذیرش');
+    /* رزرو بعد از گرفتن فهرست نامزدهای ارسال */
+    var form = { _row: 2, 'کد لید': 'L-11', 'گروه': NU_G.form, 'chat': '511', 'شروع': '2026-10-26', 'مرحله': 0, 'آخرین ارسال': '', 'وضعیت': 'فعال', 'وضعیت لید': 'جدید' };
+    var afterIntro = Object.assign({}, form, { _row: 3, 'گروه': NU_G.intro });
+    TG_MEM['as:' + NU_TAB] = [form];
+    cur['L-11'] = L({ code: 'L-11', chatId: '511', row: 7 });
+    var pending = nuDue_();
+    TG_MEM['as:' + NU_TAB].push(afterIntro);
+    tgLeadRead_ = function (row) { return row === 7 ? cur['L-11'] : null; };
+    ok('پیش از ذخیرهٔ اسلات، رزرو دنباله را نمی‌بندد', nuAfterBooking_(0, 7) === 0 && form['وضعیت'] === 'فعال');
+    cur['L-11'].booked = true;
+    ok('رزرو ثبت‌شده فقط دنبالهٔ فرم همان لید را یک بار می‌بندد',
+      nuAfterBooking_(4, 7) === 1 && nuAfterBooking_(4, 7) === 0 && form['دلیل توقف'] === 'معارفه رزرو شد' &&
+      afterIntro['وضعیت'] === 'فعال');
+    TG_OUTBOX = [];
+    ok('ارسال نامزد قدیمی بعد از رزرو انجام نمی‌شود', pending.length === 1 && nuSend_(pending) === 0 && TG_OUTBOX.length === 0);
+    ok('صف شب فقط پیام فرم رزروشده را می‌شناسد',
+      nuQueueDisposition_('NU-FORM-L-11') === 'stop' && nuQueueDisposition_('NU-L-11', JSON.stringify(nuKb_(NU_G.form, 'L-11'))) === 'stop' &&
+      !nuQueueDisposition_('NU-L-11', JSON.stringify(nuKb_(NU_G.intro, 'L-11'))) && !nuQueueDisposition_('NU-FORM-L-1'));
+    var queue = [
+      ['Q-1', '', '511', 'دعوت', 'NU-FORM-L-11', 'synthetic', '', 'منتظر', ''],
+      ['Q-2', '', '512', 'دعوت', 'NU-FORM-L-12', 'synthetic', '', 'منتظر', '']
+    ];
+    tgQueueSheet_ = function () {
+      return { getLastRow: function () { return queue.length + 1; }, getRange: function (row, col) {
+        return { getValues: function () { return queue; }, setValue: function (value) { queue[row - 2][col - 1] = value; } };
+      } };
+    };
+    tgQuietNow_ = function () { return false; };
+    tgLeadByCode_ = function (code) { return code === 'L-11' ? 7 : 8; };
+    tgLeadRead_ = function (row) { return row === 7 ? cur['L-11'] : L({ code: 'L-12', row: 8 }); };
+    var sentRefs = [];
+    tgNotify_ = function (chat, kind, text, options) { sentRefs.push(options.ref); return 'رفت'; };
+    TG_DRY = false;
+    ok('خالی‌کردن صف، پیگیری رزروشده را لغو می‌کند و لید دیگر را می‌فرستد',
+      tgQueueFlush_() === 1 && queue[0][7] === 'لغو' && queue[1][7] === 'رفت' && sentRefs.join() === 'NU-FORM-L-12');
+    TG_DRY = true;
+    tgNotify_ = st.notify;
+    TG_CFG_.BRIDGE_NURTURE_SYNC = 'بله';
+    var fromBridge = Object.assign({}, form, { 'کد لید': 'L-12', 'chat': '512', 'وضعیت': 'فعال', 'دلیل توقف': '' });
+    TG_MEM['as:' + NU_TAB] = [fromBridge];
+    cur['L-12'] = L({ code: 'L-12', row: 8, chatId: '512' });
+    TG_MEM['nu:bridge'] = function () { return 'unknown'; };
+    var prior = nuDue_();
+    TG_OUTBOX = [];
+    ok('وضع نامعلوم بریج، ارسال مستقیم و صف را موقتاً نگه می‌دارد',
+      nuSend_(prior) === 0 && fromBridge['وضعیت'] === 'فعال' && nuQueueDisposition_('NU-FORM-L-12') === 'hold');
+    TG_MEM['nu:bridge'] = function (code) { return code === 'L-12' ? 'booked' : 'unbooked'; };
+    ok('رزرو همین کد در بریج نیز پیگیری را متوقف می‌کند',
+      nuSend_(prior) === 0 && fromBridge['دلیل توقف'] === 'معارفه رزرو شد' &&
+      nuQueueDisposition_('NU-FORM-L-12') === 'stop' && TG_OUTBOX.length === 0);
+    delete TG_CFG_.BRIDGE_NURTURE_SYNC;
     TG_MEM['nu:now'] = new Date('2026-10-26T22:00:00+03:30').getTime();
     ok('بیرون از ۹ تا ۲۱ هیچ', nuTick_() === 0);
     /* سلامت (v170.90) */
@@ -290,7 +393,8 @@ function nuTests() {
     ok('پیش‌نویس‌ها حداکثر دو جمله، بی تخفیف', Object.keys(NU_DRAFT).every(function (k) { return NU_DRAFT[k].split(/[.!؟]/).filter(function (x) { return x.trim(); }).length <= 2 && !/تخفیف|٪|درصد/.test(NU_DRAFT[k]); }));
   } catch (e) { ok('خطا: ' + e + ' ' + String(e.stack || '').slice(0, 300), false); }
   finally {
-    tgDutyClinic_ = st.clin; tgLeadNote_ = st.note; tgLeadByCode_ = st.by; tgLeadSet_ = st.set;
+    tgDutyClinic_ = st.clin; tgLeadNote_ = st.note; tgLeadByCode_ = st.by; tgLeadSet_ = st.set; tgLeadRead_ = st.read;
+    tgQueueSheet_ = st.queue; tgQuietNow_ = st.quiet; tgNotify_ = st.notify;
     TG_DRY = keep.dry; TG_MEM = keep.mem; TG_OUTBOX = keep.box; TG_CFG_ = keep.cfg; TG_OWNER_CHAT = keep.own;
   }
   return { pass: pass, fail: fail, text: out.filter(function (x) { return x.indexOf('❌') === 0; }).join('\n') };

@@ -210,20 +210,45 @@ function brLeadUrl_() {
 /** E40: شکل دقیق public-leads پل (camelCase). fullName اجباری؛ دست‌کم یکی از mobile یا telegramUsername؛ message حداکثر ۵۰۰؛ homepage همیشه خالی (فیلد دام) */
 function brLeadBody_(o, code, chat) {
   var um = String(o.note || '').match(/@([A-Za-z0-9_]{4,32})/);
+  var mobile = tgLatinDigits_(String(o.phone || '').trim());
+  if (mobile.charAt(0) === '@' || (chat && mobile === String(chat))) mobile = '';
   var msg = (code ? '[' + code + '] ' : '') + String(o.firstText || '');
-  return { fullName: String(o.name || '').trim() || 'بدون نام', mobile: String(o.phone || '').trim(), telegramUsername: um ? um[1] : '',
+  var body = { fullName: String(o.name || '').trim().slice(0, 200) || 'بدون نام', mobile: mobile, telegramUsername: um ? um[1] : '',
     message: msg.slice(0, 500), source: 'Bot', homepage: '' };
+  if (/^L-\d{1,16}$/.test(String(code || ''))) body.sourceLeadCode = code;
+  return body;
 }
+cfg_('BRIDGE_NURTURE_SYNC', '');
+
+function brNurtureBooking_(code) {
+  if (String(cfg_('BRIDGE_NURTURE_SYNC', '') || '').trim() !== 'بله') return 'unbooked';
+  if (!/^L-\d{1,16}$/.test(String(code || ''))) return 'unknown';
+  if (TG_DRY) return TG_MEM['nu:bridge'] ? TG_MEM['nu:bridge'](code) : 'unknown';
+  var secret = brHandoffSecret_();
+  if (!secret) return 'unknown';
+  var query = 'sourceLeadCode=' + encodeURIComponent(code) + '&nonce=' + encodeURIComponent(Utilities.getUuid());
+  var ts = String(Math.floor(lgNow_() / 1000));
+  var headers = {
+    'Tajrobeh-Timestamp': ts,
+    'Tajrobeh-Signature': brSign_('reception-bot-nurture-booking.v1:' + ts + ':' + query, secret)
+  };
+  try {
+    var response = UrlFetchApp.fetch('https://bridge.tajrobeh.life/api/v2/reception/bot/nurture-booking?' + query,
+      { method: 'get', headers: headers, muteHttpExceptions: true, followRedirects: false });
+    if (response.getResponseCode() !== 200) return 'unknown';
+    var outcome = JSON.parse(response.getContentText());
+    return outcome.known !== true || typeof outcome.booked !== 'boolean' ? 'unknown' : outcome.booked === true ? 'booked' : 'unbooked';
+  } catch (e) { return 'unknown'; }
+}
+
 /** یک POST امضاشده؛ خروجی کد HTTP (در آزمون از TG_MEM) */
 function brLeadPost_(url, body, sec) {
   var ts = String(Math.floor(lgNow_() / 1000));
   var h = { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_('reception-public-lead.v1:' + ts + ':' + body, sec) };   /* v170.114: قرارداد لین D (E55) */
   if (TG_DRY) { (TG_MEM['br:leads'] = TG_MEM['br:leads'] || []).push({ url: url, body: body, h: h }); var q = TG_MEM['br:leadCodes']; return Number(q && q.length ? q.shift() : (TG_MEM['br:leadCode'] || 200)); }
   var r = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', payload: body, headers: h, muteHttpExceptions: true, followRedirects: false });
-  BR_LAST_TXT = String(r.getContentText() || '').slice(0, 160);
   return r.getResponseCode();
 }
-var BR_LAST_TXT = '';
 /** وضعیت یک‌جا در یک کلید (BRL): شمار امروز و صف ۴۲۹. جای کلیدهای روزانهٔ BRL:<روز> v170.107 */
 function brLeadState_(v) {
   if (v !== undefined) { lgProp_('BRL', JSON.stringify(v)); return v; }
@@ -469,7 +494,7 @@ function brLinkCount_() { var st = brLeadState_(); st.ln = (st.ln || 0) + 1; brL
 function brLeadNightLine_() {
   var c = brLeadState_();
   var inv = 0; try { inv = Object.keys(JSON.parse(lgProp_('LG_INV') || '{}')).length; } catch (e2) {}
-  return '🌉 پل امروز: ' + tgFa_(c.ok || 0) + ' لید بات رسید' + (c.fail ? '، ' + tgFa_(c.fail) + ' شکست' : '') + (c.q.length ? '، ' + tgFa_(c.q.length) + ' در صف ۴۲۹' : '') + ' · پیوند «ورود به تجربه» امروز: ' + tgFa_(c.ln || 0) + ' · دعوت تا امروز: ' + tgFa_(inv) + ' درمانگر' + (c.sch ? ' · ثبت مدرسه به پل: ' + tgFa_(c.sch.ok || 0) + (c.sch.fail ? '، ' + tgFa_(c.sch.fail) + ' شکست' : '') : '');
+  return '🌉 پل امروز: ' + tgFa_(c.ok || 0) + ' پاسخ موفق API لید' + (c.fail ? '، ' + tgFa_(c.fail) + ' شکست' : '') + (c.q.length ? '، ' + tgFa_(c.q.length) + ' در صف تلاش مجدد' : '') + ' · پیوند «ورود به تجربه» امروز: ' + tgFa_(c.ln || 0) + ' · دعوت تا امروز: ' + tgFa_(inv) + ' درمانگر' + (c.sch ? ' · پاسخ موفق API مدرسه: ' + tgFa_(c.sch.ok || 0) + (c.sch.fail ? '، ' + tgFa_(c.sch.fail) + ' شکست' : '') : '');
 }
 function brTests() {
   var log = [], fail = 0;

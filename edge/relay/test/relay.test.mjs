@@ -258,3 +258,52 @@ test('واتس‌اپ با رمز اپ: امضای غلط رد می‌شود', a
     await E.settle();
   });
 });
+
+test('فرمان خصوصی اتصال پس از تحویل مجدد و تغییر تنظیم، همان گیرنده را دارد', async () => {
+  const endpoint = 'https://bridge.example.invalid/api/v2/communication/webhooks/telegram-webhook';
+  const E = makeEnv({ BRIDGE_LINK_ENABLED: '1', BRIDGE_LINK_ENDPOINT: endpoint, BRIDGE_LINK_SECRET: 'receiver-fixture' });
+  const command = upd(405, 8, '/start ' + 'a'.repeat(43));
+  E.obj.store.setPaused(true);
+  const submit = async u => {
+    assert.equal((await worker.fetch(tgReq(u), E.env, E.ctx)).status, 200);
+    await E.settle();
+  };
+  await submit(command);
+  const sameStore = new Store(E.ctxDo.storage.sql);
+  assert.equal(sameStore.head('tg:8').target, 'bridge');
+  E.env.BRIDGE_LINK_ENABLED = '0';
+  await submit(command);
+  E.obj.store.setPaused(false);
+  const deliveries = [];
+  await withBot((i, url, init) => {
+    deliveries.push({url, headers: new Headers(init.headers), redirect: init.redirect, body: init.body});
+    return i === 0 ? 302 : 200;
+  }, async () => {
+    await E.obj.drain();
+    assert.equal(sameStore.health(Date.now()).pending, 1);
+    sameStore.wakeAll(Date.now());
+    await E.obj.drain();
+    await submit(command);
+  });
+  assert.equal(sameStore.health(Date.now()).pending, 0);
+  assert.equal(deliveries.length, 2);
+  for (const delivery of deliveries) {
+    assert.equal(delivery.url, endpoint);
+    assert.equal(delivery.headers.get('X-Telegram-Bot-Api-Secret-Token'), 'receiver-fixture');
+    assert.equal(delivery.redirect, 'manual');
+    assert.deepEqual(JSON.parse(delivery.body), command);
+  }
+});
+
+test('فرمان‌های عادی و پیام‌های خارج از چت خصوصی مسیر پیشین را دارند', () => {
+  const link = '/start ' + 'a'.repeat(43);
+  const group = upd(1, 2, link);
+  group.message.chat.type = 'group';
+  const other = upd(2, 2, link);
+  other.message.from.id = 3;
+  for (const u of [group, other, upd(3, 2, '/start ther'), upd(4, 2, 'hello')]) {
+    assert.equal(describeTelegram(JSON.stringify(u), u, true).target, 'bot');
+  }
+  const off = upd(5, 2, link);
+  assert.equal(describeTelegram(JSON.stringify(off), off).target, 'bot');
+});

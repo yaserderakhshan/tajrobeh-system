@@ -131,7 +131,7 @@ function prqTests() {
     ok('صف پل: key ایدمپوتنت و ثابت، هر فیلد جدا', it[0].key === prqItems_(v, snap, ['title'], 901, Date.UTC(2026, 10, 15, 6, 0))[0].key && it[0].key !== it[1].key && it[0].key.length === 32);
     ok('صف پل: کلید خاموش', prqOn_() === false);
     TG_CFG_ = { BRIDGE_PROFILE_QUEUE: '1' };
-    TG_MEM['prq:now'] = Date.UTC(2026, 10, 15, 6, 0);
+    TG_MEM['pra:now'] = TG_MEM['prq:now'] = Date.UTC(2026, 10, 15, 6, 0);
     TG_MEM['prq:resp'] = rec({});
     var r1 = prqPost_(it), q0 = TG_MEM['prq:reqs'][0];
     ok('صف پل: مسیر Legacy نهایی، امضای تازه، بدنهٔ items، رسید Created', r1.state === 'ok' && q0.url === 'https://bridge.tajrobeh.life/api/v2/legacy/bot-profile-changes' && q0.m === 'post' && /^v1=/.test(q0.h['Tajrobeh-Signature']) && r1.by[it[0].key].result === 'Created');
