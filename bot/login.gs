@@ -34,7 +34,7 @@ function lgKb_() { return { inline_keyboard: [[{ text: '🔑 ' + LG_BTN, callbac
 function lgPhone_(p) { var d = tgLatinDigits_(String(p || '')).replace(/[^\d]/g, ''); return d ? '+' + d : ''; }
 
 function lgContinuePath_(intent) {
-  return String(cfg_('BRIDGE_CONTINUE', '') || '').trim() === 'بله' &&
+  return String(cfg_('BRIDGE_CONTINUE', '') || '').trim() === 'بله' && brPilotOrigin_() !== '' &&
     Object.prototype.hasOwnProperty.call(LG_CONTINUE_PATHS, intent) ? LG_CONTINUE_PATHS[intent] : '';
 }
 
@@ -43,7 +43,7 @@ function lgContinueRows_(intent) {
   if (!path) return [];
   return [
     [{ text: 'ادامه در بریج با تلگرام', callback_data: 'lgn:continue:' + intent }],
-    [{ text: 'ادامه در بریج با شماره', url: LG_BRIDGE_ROOT + 'auth/identify?returnTo=' + encodeURIComponent(path) }]
+    [{ text: 'ادامه در بریج با شماره', url: brScopedUrl_(LG_BRIDGE_ROOT) + 'auth/identify?returnTo=' + encodeURIComponent(path) }]
   ];
 }
 
@@ -106,10 +106,12 @@ function lgContact_(chat, m) {
   return lgSend_(chat, ph, intent);
 }
 function lgSend_(chat, ph, intent) {
+  var handoff = brScopedUrl_(BR_HANDOFF_URL);
+  if (!handoff) { tgSend_(chat, T_PNL_OFF); return false; }
   var t = brToken_(chat, ph);
   if (!t) { tgSend_(chat, T_PNL_OFF); tgErr_('lgSend_', 'راز handoff نیست (توکن بات؟)'); return false; }
   var path = lgContinuePath_(intent);
-  var url = path ? BR_HANDOFF_URL.replace('#t=', '?returnTo=' + encodeURIComponent(path) + '#t=') : BR_HANDOFF_URL;
+  var url = path ? handoff.replace('#t=', '?returnTo=' + encodeURIComponent(path) + '#t=') : handoff;
   var keyboard = [[{ text: '🔑 ' + LG_BTN, url: url + t }]];
   if (path) keyboard.push([{ text: 'ساخت پیوند تازه', callback_data: 'lgn:continue:' + intent }]);
   tgSend_(chat, T_LG_LINK, { inline_keyboard: keyboard });
@@ -213,7 +215,7 @@ var WV_URL_DEF = 'https://bridge.tajrobeh.life/api/v2/legacy/bot-feed?wave=1';
 /** نشانی خوراک موج (قرارداد لین D، E55): پیش‌فرض bot-feed؛ BRIDGE_WAVE_URL جایش را می‌گیرد؛ off یعنی خاموش؛ فقط bridge.tajrobeh.life */
 function wvUrl_() {
   var v = String(cfg_('BRIDGE_WAVE_URL', '') || '').trim();
-  if (/^(off|0|خاموش)$/i.test(v)) return '';
+  if (/^(off|0|خاموش)$/i.test(v) || brPilotOrigin_() !== null) return '';
   v = v || WV_URL_DEF;
   return /^https:\/\/bridge\.tajrobeh\.life\//.test(v) ? v : '';
 }
@@ -333,6 +335,7 @@ function lgInv2Kb_() { return { inline_keyboard: [[{ text: LG_BTN, url: LG_BRIDG
 function lgInv2Rows_() { return (TG_DRY ? (TG_MEM['pnl:thers'] || []) : tgTherapistRows_()).filter(function (t) { return t && !/پایان|غیرفعال|متوقف/.test(String(t.status || '')); }); }
 /** کارت مالک: پیش‌نمایش عین متن و شمار گیرنده‌ها؛ چیزی برای درمانگرها نمی‌رود */
 function lgInvite2Card_() {
+  if (brPilotOrigin_() !== null) return 0;
   var inv = {}; try { inv = JSON.parse(lgProp_('LG_INV2') || '{}') || {}; } catch (e) {}
   var n = 0; lgInv2Rows_().forEach(function (t) { var c = typeof pnlChatOf_ === 'function' ? pnlChatOf_(t) : String(t.chat || ''); if (c && !inv[c]) n++; });
   tgSend_(String(TG_OWNER_CHAT), '📨 <b>دعوت درمانگرها به پل (E61)</b>\nپیش‌نمایش پیام:\n\n' + tgEsc_(T_LG_INV2.replace('{نام}', 'نام')) + '\n\nدکمه: «' + LG_BTN + '» به ' + LG_BRIDGE_ROOT +
@@ -340,6 +343,7 @@ function lgInvite2Card_() {
   return n;
 }
 function lgInvite2All_() {
+  if (brPilotOrigin_() !== null) return { sent: 0, none: 0, had: 0 };
   var inv = {}; try { inv = JSON.parse(lgProp_('LG_INV2') || '{}') || {}; } catch (e) {}
   var out = { sent: 0, none: 0, had: 0 }, now = Utilities.formatDate(new Date(lgNow_()), TG_TZ, 'yyyy-MM-dd HH:mm');
   lgInv2Rows_().forEach(function (t) {

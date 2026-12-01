@@ -16,8 +16,8 @@ function prqOn_() { return String(cfg_('BRIDGE_PROFILE_QUEUE', '')) === '1'; }
 function prqUrl_() {
   var u = String(cfg_('BRIDGE_PROFILE_URL', '') || '').trim();
   if (/^(off|0|خاموش)$/i.test(u)) return '';
-  if (!u) return PRQ_URL_DEF;
-  return /^https:\/\/bridge\.tajrobeh\.life\//.test(u) ? u : '';
+  if (brPilotOrigin_() === null && u && u.indexOf('https://bridge.tajrobeh.life/') !== 0) return '';
+  return brScopedUrl_(PRQ_URL_DEF, u);
 }
 function prqKey_(chat, field, at) {
   var d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(chat) + '|' + field + '|' + at, Utilities.Charset.UTF_8);
@@ -57,12 +57,14 @@ function prqCityWriteChats_() {
 function prqCityWriteEnabled_(chat) { return prqCityWriteChats_().indexOf(String(chat)) >= 0; }
 function prqConfirmedCity_(chat) {
   if (!prqCityViewEnabled_() || !/^[1-9][0-9]{0,18}$/.test(String(chat))) return null;
+  var url = brScopedUrl_(PRQ_CITY_URL);
+  if (!url) return null;
   var sec = brHandoffSecret_();
   if (!sec) return null;
   var ts = String(Math.floor((prqDry_() && TG_MEM['prq:now'] ? Number(TG_MEM['prq:now']) : Date.now()) / 1000));
   var msg = 'legacy-confirmed-profile-city.v1:' + ts + ':chatId=' + chat;
   var headers = { 'Tajrobeh-Chat-Id': String(chat), 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(msg, sec) };
-  var res = prqHttp_('get', PRQ_CITY_URL, '', headers);
+  var res = prqHttp_('get', url, '', headers);
   if (res.code !== 200 || res.text.length > 1024) return null;
   var data; try { data = JSON.parse(res.text); } catch (e) { return null; }
   if (!data || Object.keys(data).length !== 2 ||

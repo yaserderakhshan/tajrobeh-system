@@ -85,7 +85,7 @@
 ## ۶. خودکار از کد
 
 <!-- AUTO:START (node .github/scripts/bot-map.mjs) -->
-نسخهٔ کد: `v170.154`
+نسخهٔ کد: `v170.155`
 
 ### فایل‌ها (به ترتیب اجرا)
 
@@ -113,14 +113,14 @@
 | `magseo.gs` | ۶۱۶ | ۴۴ |
 | `panel.gs` | ۲۰۹ | ۱۹ |
 | `secrets.gs` | ۱۹۵ | ۱۱ |
-| `bridge.gs` | ۱۱۵۴ | ۸۴ |
-| `login.gs` | ۷۳۸ | ۴۱ |
+| `bridge.gs` | ۱۱۸۴ | ۸۶ |
+| `login.gs` | ۷۴۲ | ۴۱ |
 | `wink.gs` | ۱۷۹ | ۱۱ |
 | `stuck.gs` | ۵۰۹ | ۳۳ |
 | `leadmodel.gs` | ۸۲۱ | ۴۴ |
 | `comments.gs` | ۱۰۸۰ | ۶۸ |
 | `dq.gs` | ۶۰۳ | ۴۹ |
-| `cfg.gs` | ۲۱۹ | ۱۴ |
+| `cfg.gs` | ۲۲۰ | ۱۴ |
 | `ops.gs` | ۱۱۳۱ | ۱۰۰ |
 | `social_ig.gs` | ۳۲۹ | ۱۴ |
 | `v17013.gs` | ۵۵۷ | ۴۰ |
@@ -157,7 +157,7 @@
 | `poll.gs` | ۹۹ | ۱۱ |
 | `card.gs` | ۸۴ | ۷ |
 | `biz.gs` | ۱۰۹ | ۱۲ |
-| `prq.gs` | ۴۳۴ | ۲۷ |
+| `prq.gs` | ۴۳۶ | ۲۷ |
 | `hubro.gs` | ۹۲ | ۲۶ |
 
 ### کارهای زمان‌دار

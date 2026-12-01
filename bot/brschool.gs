@@ -15,7 +15,7 @@ function brsDry_() { return typeof TG_DRY !== 'undefined' && TG_DRY; }
 function brsOn_() { return String(cfg_('BRIDGE_SCHOOL_READ', '')) === '1'; }
 function brsUrl_() {
   var u = String(cfg_('BRIDGE_SCHOOL_URL', '') || '').trim();
-  if (/^(off|0|خاموش)$/i.test(u)) return '';
+  if (/^(off|0|خاموش)$/i.test(u) || brPilotOrigin_() !== null) return '';
   if (!u) return BRS_URL_DEF;
   return /^https:\/\/bridge\.tajrobeh\.life\//.test(u) ? u : '';
 }

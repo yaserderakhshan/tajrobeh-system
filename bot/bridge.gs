@@ -35,7 +35,28 @@ function brBkKeepInfo_() {
     return 'درایو ' + g(u) + ' از ' + (l > 0 ? g(l) : '∞') + ' گیگ · نگه‌داشت پشتیبان ' + brBkKeep_(u, l) + ' پرونده'; } catch (e) { return 'جای درایو خوانده نشد'; }
 }
 var BR_BK_SKEW_MS = 10 * 60000;
-var BR_HANDOFF_URL = 'https://bridge.tajrobeh.life/auth/telegram/handoff#t=';
+var BR_ORIGIN_DEF = 'https://bridge.tajrobeh.life';
+var BR_HANDOFF_URL = BR_ORIGIN_DEF + '/auth/telegram/handoff#t=';
+cfg_('BRIDGE_PILOT_ORIGIN', '');
+
+function brPilotOrigin_() {
+  var setting = String(cfg_('BRIDGE_PILOT_ORIGIN', '') || '').trim();
+  if (!setting) return null;
+  var match = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([0-9]{1,5}))?\/?$/i.exec(setting);
+  if (!match || match[1].length > 253) return '';
+  var host = match[1].toLowerCase();
+  var port = match[2] ? Number(match[2]) : 443;
+  if (port < 1 || port > 65535 || 'https://' + host === BR_ORIGIN_DEF) return '';
+  return 'https://' + host + (port === 443 ? '' : ':' + port);
+}
+
+function brScopedUrl_(defaultUrl, override) {
+  var pilot = brPilotOrigin_();
+  if (pilot === null) return override || defaultUrl;
+  if (!pilot) return '';
+  if (override) return override.indexOf(pilot + '/') === 0 ? override : '';
+  return pilot + defaultUrl.slice(BR_ORIGIN_DEF.length);
+}
 var BR_TTL_S = 180;
 /* v170.110 (E46، تصمیم لین A): راز handoff از توکن بات ساخته می‌شود، نه تصادفی؛ هیچ آدمی راز جابه‌جا نمی‌کند.
    راز = base64url بی پرکننده از HMAC-SHA256(کلید = توکن بات به UTF-8، متن = BR_HANDOFF_LABEL). پل همین را می‌سازد (K222).
@@ -57,7 +78,7 @@ var BR_SEC_LABEL = 'tajrobeh-bridge-telegram-mirror-v1';
 function brTgUrl_() {
   var v = String(cfg_('BRIDGE_TG_URL', '') || '').trim();
   if (/^(off|0|خاموش)$/i.test(v)) return '';
-  return v || BR_TG_URL_DEF;
+  return brScopedUrl_(BR_TG_URL_DEF, v);
 }
 /* راز سربرگ بی دست انسان (E36 بند ۳): اگر صندوق رازی نداده، HMAC-SHA256 با کلید توکن همین بات روی BR_SEC_LABEL (۶۴ رقم هگز).
    پل توکن همین بات را دارد (پاسخ آزمایشی را با آن می‌فرستد)، پس همین مقدار را خودش می‌سازد؛ با عوض شدن توکن هر دو سو با هم عوض می‌شوند */
@@ -199,13 +220,13 @@ function brToken_(tid, ph) {
   var payload = brB64_(JSON.stringify(p));
   return payload + '.' + brB64_(Utilities.computeHmacSha256Signature(payload, sec));
 }
-function brUrl_(tid) { var t = brToken_(tid); return t ? BR_HANDOFF_URL + t : ''; }
+function brUrl_(tid) { var url = brScopedUrl_(BR_HANDOFF_URL); var t = url && brToken_(tid); return t ? url + t : ''; }
 
 /* ───── ۴) لید تازهٔ بات به پل ───── */
 function brLeadUrl_() {
   var v = String(cfg_('BRIDGE_LEAD_URL', '') || '').trim();
   if (/^(off|0|خاموش)$/i.test(v)) return '';
-  return v || BR_LEAD_URL_DEF;
+  return brScopedUrl_(BR_LEAD_URL_DEF, v);
 }
 /** E40: شکل دقیق public-leads پل (camelCase). fullName اجباری؛ دست‌کم یکی از mobile یا telegramUsername؛ message حداکثر ۵۰۰؛ homepage همیشه خالی (فیلد دام) */
 function brLeadBody_(o, code, chat) {
@@ -234,6 +255,8 @@ function brLeadBookingState_(code) {
 
 function brLeadReceiptState_(code) {
   if (!/^L-\d{1,16}$/.test(String(code || ''))) return 'unknown';
+  var url = brScopedUrl_(BR_ORIGIN_DEF + '/api/v2/reception/bot/nurture-booking');
+  if (!url) return 'unknown';
   if (TG_DRY) return TG_MEM['nu:bridge'] ? TG_MEM['nu:bridge'](code) : 'unknown';
   var secret = brHandoffSecret_();
   if (!secret) return 'unknown';
@@ -244,7 +267,7 @@ function brLeadReceiptState_(code) {
     'Tajrobeh-Signature': brSign_('reception-bot-nurture-booking.v1:' + ts + ':' + query, secret)
   };
   try {
-    var response = UrlFetchApp.fetch('https://bridge.tajrobeh.life/api/v2/reception/bot/nurture-booking?' + query,
+    var response = UrlFetchApp.fetch(url + '?' + query,
       { method: 'get', headers: headers, muteHttpExceptions: true, followRedirects: false });
     if (response.getResponseCode() !== 200) return 'unknown';
     var outcome = JSON.parse(response.getContentText());
@@ -335,6 +358,8 @@ function brVerifiedLeadSnapshot_(lead) {
 
 function brVerifiedLeadSend_(job, secret, pending) {
   if (!brVerifiedLeadEnabled_()) return pending;
+  var url = brScopedUrl_(BR_VERIFIED_LEAD_URL);
+  if (!url) return pending;
   try {
     var snapshot = JSON.parse(job.verified);
     if (!snapshot || !Number.isSafeInteger(snapshot.telegramChatId) || snapshot.telegramChatId <= 0 ||
@@ -347,11 +372,11 @@ function brVerifiedLeadSend_(job, secret, pending) {
     var headers = { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(BR_VERIFIED_LEAD_PURPOSE + ts + ':' + body, secret) };
     var status, content;
     if (TG_DRY) {
-      (TG_MEM['br:verifiedRequests'] = TG_MEM['br:verifiedRequests'] || []).push({ url: BR_VERIFIED_LEAD_URL, body: body, headers: headers });
+      (TG_MEM['br:verifiedRequests'] = TG_MEM['br:verifiedRequests'] || []).push({ url: url, body: body, headers: headers });
       var test = TG_MEM['br:verifiedResponse'] || {};
       status = test.status; content = test.content;
     } else {
-      var response = UrlFetchApp.fetch(BR_VERIFIED_LEAD_URL, { method: 'post', contentType: 'application/json', payload: body,
+      var response = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', payload: body,
         headers: headers, muteHttpExceptions: true, followRedirects: false });
       status = response.getResponseCode(); content = response.getContentText();
     }
@@ -613,7 +638,12 @@ function brFeedTick_() {
   return 'push ' + code;
 }
 var BR_SLOTS_URL_DEF = 'https://bridge.tajrobeh.life/api/v2/legacy/bot-slots/intake';   /* E65 */
-function brSlotsUrl_() { var u = String(cfg_('BRIDGE_SLOTS_URL', '') || '').trim(); if (/^(off|0|خاموش)$/i.test(u)) return ''; if (!u) return BR_SLOTS_URL_DEF; return /^https:\/\/bridge\.tajrobeh\.life\//.test(u) ? u : ''; }
+function brSlotsUrl_() {
+  var u = String(cfg_('BRIDGE_SLOTS_URL', '') || '').trim();
+  if (/^(off|0|خاموش)$/i.test(u)) return '';
+  if (brPilotOrigin_() === null && u && u.indexOf(BR_ORIGIN_DEF + '/') !== 0) return '';
+  return brScopedUrl_(BR_SLOTS_URL_DEF, u);
+}
 /** یک‌بارهٔ خودکار v170.119 (E64، فقط‌خواندنی): زمان ساخت خوراک، و درخواست‌های پل تا الان */
 function brV170119Stat() {
   var h0 = {}; try { h0 = JSON.parse(lgProp_('BRF') || '{}') || {}; } catch (e) {}
@@ -646,7 +676,7 @@ function brTherSlots_() {
    Tajrobeh-Intake-Secret = base64url(HMAC-SHA256(کلید = راز مشترک بات، «tajrobeh-school-intake-v1»)). راز از بات بیرون نمی‌رود.
    تنظیم: BRIDGE_SCH_URL (off خاموش)، BRIDGE_SCH_FORMS (پیش‌فرض 19). شکست یا ۴۲۹ در صف مشترک BRL (t:'sch') می‌ماند. */
 var BR_SCH_URL_DEF = 'https://bridge.tajrobeh.life/api/v2/school/course-registrations/intake';
-function brSchUrl_() { var u = String(cfg_('BRIDGE_SCH_URL', '') || '').trim(); if (u === 'off') return ''; return /^https:\/\/bridge\.tajrobeh\.life\//.test(u) ? u : BR_SCH_URL_DEF; }
+function brSchUrl_() { var u = String(cfg_('BRIDGE_SCH_URL', '') || '').trim(); if (u === 'off' || brPilotOrigin_() !== null) return ''; return /^https:\/\/bridge\.tajrobeh\.life\//.test(u) ? u : BR_SCH_URL_DEF; }
 function brSchSecret_() { var s = brHandoffSecret_(); return s ? brB64_(Utilities.computeHmacSha256Signature('tajrobeh-school-intake-v1', s)) : ''; }
 function brSchForms_() { return String(cfg_('BRIDGE_SCH_FORMS', '') || '19').split(/[\s,،]+/).filter(Boolean); }
 function brSchPost_(url, body, sec) {
@@ -846,7 +876,7 @@ var CO_SECTIONS = [
     fix: function (o) { delete o.id; } }
 ];
 function coSec_(s) { for (var i = 0; i < CO_SECTIONS.length; i++) if (CO_SECTIONS[i].s === s) return CO_SECTIONS[i]; return null; }
-function coBase_() { var u = String(cfg_('BRIDGE_CUTOVER_URL', '') || '').trim(); if (/^(off|0|خاموش)$/i.test(u)) return ''; if (!u) return CO_URL_DEF; if (!/^https:\/\/bridge\.tajrobeh\.life\//.test(u)) return ''; return /\/$/.test(u) ? u : u + '/'; }
+function coBase_() { var u = String(cfg_('BRIDGE_CUTOVER_URL', '') || '').trim(); if (/^(off|0|خاموش)$/i.test(u) || brPilotOrigin_() !== null) return ''; if (!u) return CO_URL_DEF; if (!/^https:\/\/bridge\.tajrobeh\.life\//.test(u)) return ''; return /\/$/.test(u) ? u : u + '/'; }
 /** همهٔ خانه‌های تب به‌صورت نمایش هاب (تاریخ همان‌طور که در هاب است)؛ در آزمون از TG_MEM['co:<b>:<t>'] */
 function coGrid_(b, t, raw) {
   if (TG_DRY) return TG_MEM['co:' + (raw ? 'raw:' : '') + b + ':' + t] || null;

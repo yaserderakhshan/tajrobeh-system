@@ -205,16 +205,37 @@ export function runFlows(botDir) {
       !__out.some(x => JSON.stringify(x[2] || {}).includes('lgn:continue:match')) &&
       __out.some(x => JSON.stringify(x[2] || {}).includes('z:ir'))
     `));
-    b.run(`var __receiptMatches = false;
+    b.run(`var __receiptMatches = false, __pilotHttpCalls = 0;
+      var __pilot = 'https://bridge-preview.example.test';
       brHandoffSecret_ = function () { return 'synthetic-only-receipt-secret'; };
       UrlFetchApp.fetch = function (url, opts) {
-        if (url !== BR_VERIFIED_LEAD_URL) throw new Error('unexpected intake endpoint');
+        __pilotHttpCalls++;
+        if (opts.method === 'get' && url.startsWith(__pilot + '/api/v2/reception/bot/nurture-booking?'))
+          return { getResponseCode: () => 200, getContentText: () => '{"known":true,"booked":false}' };
+        if (url !== __pilot + '/api/v2/reception/bot/verified-telegram-leads') throw new Error('unexpected intake endpoint');
         var lead = JSON.parse(opts.payload);
         return { getResponseCode: () => 200, getContentText: () => JSON.stringify({
           sourceLeadCode: __receiptMatches ? lead.sourceLeadCode : 'L-999999',
           leadId: '00000000-0000-7000-8000-000000000001'
         }) };
       };`);
+    chk('پایلوت بریج: نشانی ناامن و بازنویسی مقصد به تولید صف را دست‌نخورده می‌گذارند', b.run(`
+      TG_CFG_.BRIDGE_PILOT_ORIGIN = 'https://bridge.tajrobeh.life:443/';
+      var invalid = brLeadSheetTick_() === 0 && !lgMatchRows_().length;
+      TG_CFG_.BRIDGE_PILOT_ORIGIN = 'https://bridge-preview.example.test/path';
+      invalid = invalid && brLeadSheetTick_() === 0 && !lgMatchRows_().length;
+      TG_CFG_.BRIDGE_PILOT_ORIGIN = __pilot;
+      TG_CFG_.BRIDGE_LEAD_URL = BR_LEAD_URL_DEF;
+      var mismatched = brLeadSheetTick_() === 0 && !brLeadUrl_();
+      delete TG_CFG_.BRIDGE_LEAD_URL;
+      invalid && mismatched && __pilotHttpCalls === 0
+    `) && sh.getRange(row, statusCol).getValue() === 'منتظر بریج|0|0');
+    chk('پایلوت بریج: دریافت و بازبینی پروفایل به همان محیط می‌روند و موج قدیمی نمی‌رود', b.run(`
+      brTgUrl_() === __pilot + '/api/v2/communication/webhooks/telegram-webhook' &&
+      prqUrl_() === __pilot + '/api/v2/legacy/bot-profile-changes' &&
+      brLeadReceiptState_('L-1001') === 'unbooked' &&
+      !wvUrl_() && !coBase_() && !brSchUrl_()
+    `));
     chk('پذیرش بدون شماره: پاسخ موفق با رسید پروندهٔ دیگر پیوند ورود باز نمی‌کند', b.run(`
       var wrong = brLeadSheetTick_();
       __out = []; lgOnCb_(7401, 'lgn:match');
@@ -225,8 +246,10 @@ export function runFlows(botDir) {
       __receiptMatches = true;
       var accepted = brLeadSheetTick_();
       __out = []; lgOnCb_(7401, 'lgn:match');
-      accepted === 1 && __out.length === 1 && JSON.stringify(__out[0][2]).includes('lgn:continue:match') &&
-      JSON.stringify(__out[0][2]).includes('returnTo=%2Fmatch')
+      lgOnCb_(7401, 'lgn:continue:match');
+      accepted === 1 && __out.length === 2 &&
+      __out[0][2].inline_keyboard[1][0].url === __pilot + '/auth/identify?returnTo=%2Fmatch' &&
+      __out[1][2].inline_keyboard[0][0].url.startsWith(__pilot + '/auth/telegram/handoff?returnTo=%2Fmatch#t=')
     `));
     b.run('tgPrivate_(__m)');
     chk('پذیرش بدون شماره: تکرار پیام همان پرونده را برمی‌گرداند', sh.getLastRow() === before);
