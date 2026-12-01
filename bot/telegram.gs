@@ -14550,8 +14550,16 @@ function tgPqField_(chat, k) {
   var id = tgPqId_(who);
   var row = tgPqRec_(id, true, { name: who.name, roles: w, chat: String(chat), src: who.ther ? 'درمانگران' : 'افراد', status: 'در حال تکمیل', started: tgPqNow_() });
   var st = { id: id, w: w, name: who.name, todo: [k], i: 0, pick: [], n: 1, ther: !!who.ther };
-  var prefix = k === 'city' && st.ther && typeof prqCityPrompt_ === 'function'
-    ? prqCityPrompt_(chat, row && String(row.v.city || '').trim()) : '';
+  var prefix = '';
+  if (k === 'city' && st.ther && typeof prqCityPrompt_ === 'function') {
+    var previous = tgPqGet_(chat);
+    var snapshot = prqConfirmedCity_(chat);
+    if (prqCityWriteEnabled_(chat)) {
+      st.cityReview = snapshot;
+      if (previous && previous.cityWrite) st.cityWrite = previous.cityWrite;
+    }
+    prefix = prqCityPrompt_(chat, row && String(row.v.city || '').trim(), snapshot);
+  }
   return tgPqAsk_(chat, st, prefix);
 }
 
@@ -14728,6 +14736,10 @@ function tgPqStep_(chat, m) {
   }
   var min = q.min || (q.t === 'long' ? 20 : 2);
   if (text.length < min) { tgSend_(chat, 'کمی کامل‌تر بنویسید.', tgPqKb_(q, st)); return true; }
+  if (q.k === 'city' && st.ther && typeof prqCityWriteEnabled_ === 'function' && prqCityWriteEnabled_(chat)) {
+    prqSubmitCity_(chat, st, text);
+    return true;
+  }
   tgPqSave_(chat, st, q, text.slice(0, 3000));
   tgPqNext_(chat, st);
   return true;
@@ -14743,6 +14755,9 @@ function tgPqCb_(chat, arg) {
   if (arg === 'iy' || arg === 'in') return tgInpOfferAns_(chat, arg === 'iy');
   if (arg.indexOf('f:') === 0) return tgPqField_(chat, arg.slice(2));   /* v170.56: دکمهٔ پیام فیلد ردشده، همان یک پرسش */
   var st = tgPqGet_(chat);
+  if (arg === 'city_retry' && st && st.cityWrite && prqCityWriteEnabled_(chat)) {
+    return prqSubmitCity_(chat, st, '');
+  }
   if (arg === 're') {
     if (!st) return tgPqEntry_(chat);
     st.todo = tgPqList_(st.w).map(function (q) { return q.k; }); st.i = 0; st.pick = [];

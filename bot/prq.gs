@@ -49,6 +49,12 @@ function prqSign_(text, read) {
 }
 /* فقط هنگام باز کردن مستقیم سؤال شهر. شمارهٔ چت داخل نشانی یا لاگ نمی‌رود. */
 function prqCityViewEnabled_() { return String(cfg_('BRIDGE_CONFIRMED_PROFILE_CITY', '')) === '1'; }
+function prqCityWriteChats_() {
+  if (!prqCityViewEnabled_()) return [];
+  return String(cfg_('BRIDGE_CONFIRMED_PROFILE_CITY_WRITE_CHATS', '')).split(',').map(function (id) { return id.trim(); })
+    .filter(function (id) { return /^[1-9][0-9]{0,18}$/.test(id); });
+}
+function prqCityWriteEnabled_(chat) { return prqCityWriteChats_().indexOf(String(chat)) >= 0; }
 function prqConfirmedCity_(chat) {
   if (!prqCityViewEnabled_() || !/^[1-9][0-9]{0,18}$/.test(String(chat))) return null;
   var sec = brHandoffSecret_();
@@ -65,12 +71,47 @@ function prqConfirmedCity_(chat) {
         /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.revision)))) return null;
   return { city: data.city, revision: data.revision };
 }
-function prqCityPrompt_(chat, draft) {
-  var confirmed = prqConfirmedCity_(chat);
+function prqCityPrompt_(chat, draft, snapshot) {
+  var confirmed = arguments.length > 2 ? snapshot : prqConfirmedCity_(chat);
   if (!confirmed) return '';
   var lines = ['شهر تأییدشده در بریج · ' + (confirmed.city === null ? 'ثبت نشده' : tgEsc_(confirmed.city))];
   if (draft && draft !== confirmed.city) lines.push('مقدار ذخیره‌شده در بات · ' + tgEsc_(draft));
   return lines.join('\n') + '\n\n';
+}
+/* همان برداشت و متن در تلاش دوباره حفظ می‌شود. هیچ تغییر محلی از این مسیر منتشر نمی‌شود. */
+function prqSubmitCity_(chat, st, text) {
+  var source = st.cityReview;
+  var refresh = { inline_keyboard: [[{ text: 'بازخوانی شهر', callback_data: 'pq:f:city' }]] };
+  if (!st.cityWrite && !source) {
+    return tgSend_(chat, 'برای ثبت تغییر، ابتدا شهر را از بریج بازخوانی کنید.', refresh);
+  }
+  if (!st.cityWrite) {
+    if (text.length > 100) return tgSend_(chat, 'نام شهر را تا ۱۰۰ نویسه بنویسید.');
+    if (text === source.city) return tgSend_(chat, 'شهر همان مقدار تأییدشده است.');
+    var at = new Date().toISOString();
+    st.cityWrite = { key: Utilities.getUuid().replace(/-/g, ''), telegramChatId: String(chat), fieldKey: 'city',
+      oldValue: source.city, newValue: text, at: at, expectedCityRevision: source.revision };
+    tgPqSet_(chat, st);
+  }
+  var item = st.cityWrite;
+  var retry = { inline_keyboard: [[{ text: 'بررسی دوبارهٔ همین درخواست', callback_data: 'pq:city_retry' }]] };
+  if (text && text !== item.newValue) return tgSend_(chat, 'ابتدا نتیجهٔ درخواست قبلی شهر را بررسی کنید.', retry);
+  var receipt = prqPost_([item]);
+  if (receipt.state !== 'ok') return tgSend_(chat, 'هنوز رسید بریج نرسیده است. همان درخواست را دوباره بررسی کنید.', retry);
+  var result = receipt.by[item.key];
+  if (result.result === 'Created' || result.result === 'Existing') {
+    var pending = {};
+    pending[item.key] = { c: String(chat), f: 'city', t: Date.now() };
+    prqPendPut_(pending);
+    tgDel_('pq', chat);
+    return tgSend_(chat, 'درخواست تغییر شهر در بریج ثبت شد. بعد از انتشار، مقدار تأییدشده به‌روز می‌شود.');
+  }
+  delete st.cityWrite;
+  st.cityReview = null;
+  tgPqSet_(chat, st);
+  return tgSend_(chat, result.reason === 'revision-conflict'
+    ? 'شهر از زمان باز کردن فرم تغییر کرده است. مقدار تازه را بازخوانی کنید.'
+    : 'درخواست شهر ثبت نشد. شهر را دوباره بازخوانی کنید.', refresh);
 }
 /* ← {state:'ok'|'skip'|'fail', by:{key:{result,reason}}}. ok = رسید ۲۰۰ و همهٔ key ها در رسید. تلاش دوباره فقط برای خطای انتقال (fail). */
 function prqPost_(items) {
@@ -86,11 +127,15 @@ function prqPost_(items) {
     if (r.code !== 200) return { state: 'fail', by: by };
     var rec; try { rec = JSON.parse(r.text); } catch (e) { return { state: 'fail', by: by }; }
     var expected = new Set(chunks[i].map(function (item) { return item.key; }));
+    var versioned = new Set(chunks[i].filter(function (item) {
+      return Object.prototype.hasOwnProperty.call(item, 'expectedCityRevision');
+    }).map(function (item) { return item.key; }));
     var results = ['Created', 'Existing', 'Unmatched', 'Ambiguous', 'Rejected'];
     if (!rec || !Array.isArray(rec.items)) return { state: 'fail', by: by };
     for (var k = 0; k < rec.items.length; k++) {
       var item = rec.items[k];
-      if (!item || results.indexOf(item.result) < 0 || !expected.delete(item.key)) return { state: 'fail', by: by };
+      if (!item || results.indexOf(item.result) < 0 || !expected.delete(item.key) ||
+          (versioned.has(item.key) && item.versioned !== true)) return { state: 'fail', by: by };
       by[item.key] = { result: item.result, reason: String(item.reason || '') };
     }
     if (expected.size) return { state: 'fail', by: by };
@@ -168,7 +213,7 @@ function prqOne_(r) {
 }
 /* هر ≥۳۰ دقیقه یک دسته با چرخش کلیدها. وضعیت نامعلوم یا شکست پردازش برای پیگیری نگه داشته می‌شود. */
 function prqPoll_() {
-  if (!prqOn_()) return 0;
+  if (!prqOn_() && !prqCityWriteChats_().length) return 0;
   var url = prqUrl_(); if (!url) return 0;
   var now = praNow_(), props = prqProps_();
   var lock = prqDry_() ? null : LockService.getScriptLock();
@@ -234,6 +279,24 @@ function prqTests() {
     ok('شهر تأییدشده: مقدار تهی از قطع ارتباط متمایز است', /ثبت نشده/.test(prqCityPrompt_('901', '')));
     TG_MEM['prq:getresp'] = { code: 503, text: '' };
     ok('شهر تأییدشده: در قطعی سؤال محلی همچنان باز می‌شود', prqCityPrompt_('901', 'شهر قدیم') === '');
+    TG_CFG_ = { BRIDGE_CONFIRMED_PROFILE_CITY: '1', BRIDGE_CONFIRMED_PROFILE_CITY_WRITE_CHATS: '901' };
+    ok('ثبت نسخه‌دار فقط برای چت پایلوت', prqCityWriteEnabled_('901') && !prqCityWriteEnabled_('902'));
+    var cityState = { cityReview: { city: 'شهر بریج', revision: null } };
+    var attempted = [];
+    TG_MEM['prq:resp'] = function (body) {
+      attempted.push(body);
+      var item = JSON.parse(body).items[0];
+      return { code: 200, text: JSON.stringify({ items: [{ key: item.key, result: 'Existing', versioned: attempted.length > 1 }] }) };
+    };
+    prqSubmitCity_('901', cityState, 'شهر تازه');
+    var transmitted = JSON.parse(attempted[0]).items[0];
+    ok('ثبت نسخه‌دار: پاسخ قدیمی را رسید نمی‌داند و نسخهٔ نخست را تهی صریح می‌فرستد',
+       transmitted.oldValue === 'شهر بریج' && transmitted.expectedCityRevision === null &&
+       !!tgPqGet_('901').cityWrite && !prqPendGet_()[transmitted.key]);
+    prqSubmitCity_('901', tgPqGet_('901'), '');
+    ok('ثبت نسخه‌دار: بازپخش همان بدنه و ثبت کارِ پیگیری پس از رسید معتبر',
+       attempted[0] === attempted[1] && prqPendGet_()[transmitted.key].f === 'city' && !tgGetVal_('pq', '901'));
+    prqProps_().deleteProperty(PRQ_PENDING_PREFIX + transmitted.key);
     TG_MEM['prq:reqs'] = [];
     delete TG_MEM['prq:getresp'];
 
