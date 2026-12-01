@@ -9,6 +9,7 @@ export const BACKOFF_BASE_MS = 2000;
 export const BACKOFF_CAP_MS = 10 * 60 * 1000;
 export const PAUSED_WAKE_MS = 10 * 60 * 1000;
 const MISSING_GAS_RECEIPT = 'missing GAS receipt';
+export const DESTINATION_MISMATCH = 'queued destination changed';
 
 /* فاصلهٔ تلاش بعدی بعد از n شکست پشت سر هم: ۲، ۴، ۸ ثانیه ... تا سقف ۱۰ دقیقه */
 export function backoff(n) {
@@ -81,8 +82,12 @@ export class Store {
   constructor(sql) {
     this.sql = sql;
     for (const s of SCHEMA) sql.exec(s).toArray();
-    if (!this.rows('PRAGMA table_info(q)').some(c => c.name === 'target')) {
+    const columns = this.rows('PRAGMA table_info(q)');
+    if (!columns.some(c => c.name === 'target')) {
       this.run("ALTER TABLE q ADD COLUMN target TEXT NOT NULL DEFAULT 'bot'");
+    }
+    if (!columns.some(c => c.name === 'destination_hash')) {
+      this.run('ALTER TABLE q ADD COLUMN destination_hash TEXT');
     }
   }
   rows(q, ...b) { return this.sql.exec(q, ...b).toArray(); }
@@ -103,14 +108,17 @@ export class Store {
   }
 
   /* true یعنی تازه ذخیره شد؛ false یعنی همین کلید قبلاً بوده (تکراری) */
-  add(item, now) {
+  add(item, now, destinationHash = null) {
     const target = item.target || 'bot';
-    return this.run('INSERT OR IGNORE INTO q (k, chat, ord, body, recv, next_at, held, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      item.k, item.chat, item.ord, item.body, now, now, this.breaker(target).fails > 0 ? 1 : 0, target) > 0;
+    return this.run('INSERT OR IGNORE INTO q (k, chat, ord, body, recv, next_at, held, target, destination_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      item.k, item.chat, item.ord, item.body, now, now, this.breaker(target).fails > 0 ? 1 : 0, target, destinationHash) > 0;
+  }
+  pinDestination(k, hash) {
+    this.run('UPDATE q SET destination_hash = ? WHERE k = ? AND destination_hash IS NULL', hash, k);
   }
   chats() { return this.rows('SELECT DISTINCT chat FROM q WHERE done = 0 ORDER BY chat').map((r) => r.chat); }
   head(chat) {
-    const r = this.rows('SELECT k, chat, ord, body, recv, tries, next_at, unc, held, target FROM q WHERE done = 0 AND chat = ? ORDER BY ord, recv, k LIMIT 1', chat);
+    const r = this.rows('SELECT k, chat, ord, body, recv, tries, next_at, unc, held, target, destination_hash FROM q WHERE done = 0 AND chat = ? ORDER BY ord, recv, k LIMIT 1', chat);
     return r.length ? r[0] : null;
   }
   ev(kind, n, now) { if (n > 0) this.run('INSERT INTO ev (ts, kind, n) VALUES (?, ?, ?)', now, kind, n); }
@@ -126,6 +134,7 @@ export class Store {
       h.chat, destinationBackoff ? h.target : '');
     this.setMeta('last_err', String(r.err || ''));
     if (r.err === MISSING_GAS_RECEIPT) this.ev('gas-receipt-missing', 1, now);
+    if (r.err === DESTINATION_MISMATCH) this.ev('destination-mismatch', 1, now);
   }
   expire(now) {
     const lim = now - MAX_AGE_MS;
@@ -164,6 +173,7 @@ export class Store {
       recovered_24h: sum('rec'),
       failed_24h: sum('fail'),
       gas_receipt_missing_24h: sum('gas-receipt-missing'),
+      destination_mismatch_24h: sum('destination-mismatch'),
       paused: this.paused(),
     };
   }

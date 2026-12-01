@@ -321,7 +321,7 @@ test('ورکر: بات پایین، آپدیت‌ها می‌مانند و /heal
     assert.ok(h.oldest_age_s >= 0);
     assert.ok(E.ctxDo.storage.alarm > Date.now(), 'آلارم برای تلاش بعدی ست شده');
     assert.deepEqual(Object.keys(h).sort(),
-      ['failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'oldest_age_s', 'paused', 'pending', 'recovered_24h']);
+      ['destination_mismatch_24h', 'failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'oldest_age_s', 'paused', 'pending', 'recovered_24h']);
     assert.equal(h.gas_receipt_required, false);
     down = false;
     E.obj.store.setBreaker(0, 0);
@@ -434,6 +434,54 @@ test('فرمان خصوصی اتصال پس از تحویل مجدد و تغیی
     assert.deepEqual(JSON.parse(delivery.body), command);
   }
 });
+
+for (const target of ['bridge', 'bot']) {
+  test(`مقصد ذخیره‌شدهٔ ${target} پس از تغییر نشانی و بازپخش ثابت می‌ماند`, async () => {
+    const configKey = target === 'bridge' ? 'BRIDGE_LINK_ENDPOINT' : 'BOT_EXEC_URL';
+    const original = 'https://original.example.invalid/receive';
+    const replacement = 'https://replacement.example.invalid/receive';
+    const E = makeEnv({ BRIDGE_LINK_ENABLED: '1', BRIDGE_LINK_SECRET: 'receiver-fixture', [configKey]: original });
+    const command = target === 'bridge' ? '/start ' + 'a'.repeat(43) : 'hello';
+    const submit = async (id, chat) => {
+      assert.equal((await worker.fetch(tgReq(upd(id, chat, command)), E.env, E.ctx)).status, 200);
+      await E.settle();
+    };
+    await withBot([200], async ({ calls }) => {
+      E.obj.store.setPaused(true);
+      await submit(601, 8);
+      const store = new Store(E.ctxDo.storage.sql);
+      const hash = store.head('tg:8').destination_hash;
+      assert.match(hash, /^[a-f0-9]{64}$/);
+
+      E.env[configKey] = replacement;
+      await submit(601, 8);
+      await submit(602, 8);
+      await submit(603, 9);
+      assert.equal(store.head('tg:8').destination_hash, hash);
+      store.setPaused(false);
+      await E.obj.drain();
+      assert.deepEqual(calls.map(c => [JSON.parse(c.body).update_id, c.url.origin + c.url.pathname]),
+        [[603, replacement]]);
+      assert.equal(store.health(Date.now()).pending, 2);
+      assert.equal(store.health(Date.now()).destination_mismatch_24h, 1);
+      assert.equal(store.breaker(target).fails, 0);
+
+      E.env[configKey] = original;
+      store.run('UPDATE q SET next_at = ? WHERE done = 0', Date.now());
+      await E.obj.drain();
+      assert.deepEqual(calls.map(c => [JSON.parse(c.body).update_id, c.url.origin + c.url.pathname]),
+        [[603, replacement], [601, original]]);
+      assert.equal(store.health(Date.now()).pending, 1);
+
+      E.env[configKey] = replacement;
+      store.run('UPDATE q SET next_at = ? WHERE done = 0', Date.now());
+      await E.obj.drain();
+      assert.deepEqual(calls.map(c => [JSON.parse(c.body).update_id, c.url.origin + c.url.pathname]),
+        [[603, replacement], [601, original], [602, replacement]]);
+      assert.equal(store.health(Date.now()).pending, 0);
+    });
+  });
+}
 
 test('فرمان‌های عادی و پیام‌های خارج از چت خصوصی مسیر پیشین را دارند', () => {
   const link = '/start ' + 'a'.repeat(43);

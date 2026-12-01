@@ -9,7 +9,8 @@
 //   RELAY_WA_VERIFY       توکن تأیید متا (hub.verify_token).
 //   RELAY_WA_APP_SECRET   اختیاری: رمز اپ متا برای سنجش X-Hub-Signature-256.
 //   RELAY_FWD_TIMEOUT_MS  اختیاری: مهلت هر تحویل (پیش‌فرض ۲۵ ثانیه).
-import { Store, drain, forward, forwardBridge, describeTelegram, describeWhatsApp, safeEq, sha256Hex, hmacHex } from './core.js';
+import { Store, drain, forward, forwardBridge, describeTelegram, describeWhatsApp, safeEq, sha256Hex, hmacHex,
+  DESTINATION_MISMATCH } from './core.js';
 import { OutboundReceipts, outboundHealth, outboundTelegram } from './outbound.js';
 
 const MAX_BODY = 1_000_000;
@@ -104,10 +105,21 @@ export class RelayQueue {
     this.store = new Store(ctx.storage.sql);
     this.running = null; this.again = false;
   }
-  fwd(item) {
-    if (item.target === 'bridge') return forwardBridge(this.env.BRIDGE_LINK_ENDPOINT, this.env.BRIDGE_LINK_SECRET, item, fetch, Number(this.env.RELAY_FWD_TIMEOUT_MS) || 25000);
-    return forward(this.env.BOT_EXEC_URL, this.env.RELAY_TG_SECRET, item, fetch, Number(this.env.RELAY_FWD_TIMEOUT_MS) || 25000,
-      this.env.RELAY_GAS_REQUIRE_RECEIPT === '1');
+  endpoint(target) {
+    return target === 'bridge' ? this.env.BRIDGE_LINK_ENDPOINT : this.env.BOT_EXEC_URL;
+  }
+  async fwd(item) {
+    const endpoint = this.endpoint(item.target);
+    if (item.k) {
+      const destinationHash = await fingerprintEndpoint(endpoint);
+      if (item.destination_hash && item.destination_hash !== destinationHash) {
+        return { ok: false, code: 409, err: DESTINATION_MISMATCH, unc: false };
+      }
+      if (!item.destination_hash && destinationHash) this.store.pinDestination(item.k, destinationHash);
+    }
+    const timeoutMs = Number(this.env.RELAY_FWD_TIMEOUT_MS) || 25000;
+    if (item.target === 'bridge') return forwardBridge(endpoint, this.env.BRIDGE_LINK_SECRET, item, fetch, timeoutMs);
+    return forward(endpoint, this.env.RELAY_TG_SECRET, item, fetch, timeoutMs, this.env.RELAY_GAS_REQUIRE_RECEIPT === '1');
   }
   drain() {
     if (this.running) { this.again = true; return this.running; }
@@ -142,7 +154,9 @@ export class RelayQueue {
     }
     if (p === '/enqueue') {
       const it = await req.json();
-      const stored = this.store.add(it, Date.now());
+      const receivedAt = Date.now();
+      const destinationHash = await fingerprintEndpoint(this.endpoint(it.target));
+      const stored = this.store.add(it, receivedAt, destinationHash);
       await this.schedule();   // اگر waitUntil ورکر قطع شد، آلارم تحویل را می‌گیرد
       return json({ stored, dup: !stored });
     }
@@ -165,4 +179,8 @@ export class RelayQueue {
     }
     return txt('not found', 404);
   }
+}
+
+function fingerprintEndpoint(endpoint) {
+  return URL.canParse(endpoint) ? sha256Hex(new URL(endpoint).href) : null;
 }
