@@ -17923,13 +17923,21 @@ function tgPayConfirm_(inv, row, v, g) {
 
 /* ───── «پرداخت کردم» و کد تراکنش ───── */
 function tgPayCheck_(chat, id) {
-  var f = tgPayFind_(id); if (!f) return tgSend_(chat, 'این فاکتور پیدا نشد.');
-  if (f.v[TG_PC.st - 1] === TG_PST.paid) return tgSend_(chat, '✅ پرداخت شما تأیید شده است. ممنون!');
-  try { tgPayTick(); } catch (e) {}
-  f = tgPayFind_(id);
-  if (f.v[TG_PC.st - 1] === TG_PST.paid || f.v[TG_PC.st - 1] === TG_PST.under) return;
-  tgSetVal_('paytx', chat, id);
-  return tgSend_(chat, 'هنوز واریزی با مبلغ ' + f.v[TG_PC.usdt - 1] + ' USDT ندیدیم. تأیید شبکه معمولاً تا یک دقیقه طول می‌کشد.\n\nاگر فرستاده‌اید، کد تراکنش (TXID یا Hash) را همین‌جا بفرستید تا بررسی کنیم.');
+  var f = tgPayFind_(id);
+  if (!f) return tgSend_(chat, 'این فاکتور پیدا نشد.');
+  var status = f.v[TG_PC.st - 1];
+  if (status === TG_PST.wait || status === TG_PST.exp) {
+    tgSetVal_('paytx', chat, id);
+    if (status === TG_PST.exp || Number(f.v[TG_PC.end - 1]) <= tgPayNow_()) {
+      return tgSend_(chat, 'مهلت فاکتور تمام شده است. اگر واریز کرده‌اید، کد تراکنش (TXID یا Hash) را همین‌جا بفرستید تا بررسی شود.');
+    }
+    return tgSend_(chat, 'تأیید پرداخت هنوز ثبت نشده است. بات نتیجهٔ بررسی خودکار را همین‌جا اعلام می‌کند. اگر کد تراکنش (TXID یا Hash) را دارید، می‌توانید آن را همین‌جا بفرستید.');
+  }
+  if (tgGetVal_('paytx', chat) === id) tgDel_('paytx', chat);
+  if (status === TG_PST.paid) return tgSend_(chat, '✅ پرداخت شما تأیید شده است. ممنون!');
+  if (status === TG_PST.under) return tgSend_(chat, 'مبلغ واریزی کمتر از مبلغ فاکتور ثبت شده است. پذیرش تجربه برای پیگیری با شما هماهنگ می‌کند.');
+  if (status === TG_PST.cancel) return tgSend_(chat, 'این فاکتور لغو شده است. با پذیرش تجربه در تماس باشید.');
+  return tgSend_(chat, 'برای ادامه، فاکتور را باز کنید و شبکهٔ پرداخت را انتخاب کنید.');
 }
 function tgPayTxText_(chat, text) {
   var id = tgGetVal_('paytx', chat);
@@ -18106,20 +18114,30 @@ function tgPayTests() {
     ok('BSC: خواندن رویداد ۱۸ رقمی و تأیید', v3[TG_PC.st - 1] === TG_PST.paid && v3[TG_PC.tx - 1] === '0xdd44' && v3[TG_PC.from - 1] === '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' && v3[TG_PC.sp - 1] === '' && TG_MEM['bsclast'] === 1000280);
     ok('سازندهٔ یاسر: یک خبر، نه دو', TG_OUTBOX.filter(function (x) { return x.chat === '99'; }).length === 1);
     /* کد تراکنش و کم‌پرداخت */
-    TG_OUTBOX = []; TG_MEM.http['trongrid.io/v1/accounts'] = { data: [] };
+    var chainCalls = 0;
+    TG_OUTBOX = []; TG_MEM.http['trongrid.io/v1/accounts'] = function () { chainCalls++; return { data: [] }; };
+    var savedTxCount = TG_MEM['fin:tx'].length;
     tgPayCb_('600', 'c:P2');
-    ok('«پرداخت کردم» بی‌واریز: کد تراکنش خواسته می‌شود', said().indexOf('TXID') > -1 && tgGetVal_('paytx', '600') === 'P2');
+    tgPayCb_('600', 'c:P2');
+    ok('«پرداخت کردم» فقط وضعیت فاکتور را می‌خواند و کد تراکنش می‌پذیرد',
+      chainCalls === 0 && TG_MEM['fin:tx'].length === savedTxCount && said().indexOf('TXID') > -1 && tgGetVal_('paytx', '600') === 'P2');
     ok('متن بی‌ربط: راهنما', tgPayTxText_('600', 'فرستادم') === true && said().indexOf('۶۴') > -1);
     var tx64 = 'ee55'.repeat(16);
     TG_MEM.http['/events'] = { data: [{ event_name: 'Transfer', contract_address: TG_PAY_NETS.TRON.token, transaction_id: tx64, block_timestamp: TG_MEM.now + 60000, result: { from: 'TFromX', to: 'TFAKEtronReceiveAddress0000000000', value: '120000000' } }] };
     TG_OUTBOX = []; tgPayTxText_('600', 'hash: ' + tx64);
     var v2 = TG_MEM['fin:inv'][1];
     ok('کد تراکنش: کم‌پرداخت ثبت و به مراجع گفته می‌شود', v2[TG_PC.st - 1] === TG_PST.under && v2[TG_PC.got - 1] === '120.00' && said().indexOf('کمتر') > -1 && !tgGetVal_('paytx', '600'));
+    tgPayCb_('600', 'c:P2');
+    ok('«پرداخت کردم» کسری ثبت‌شده را بدون اسکن دوباره نشان می‌دهد',
+      said().indexOf('کمتر') > -1 && chainCalls === 0 && !tgGetVal_('paytx', '600'));
     TG_MEM['fin:inv'].push(['P4', '', '', 'یاسر', '99', '', '', '', 'x', '10', 'TRON', '0.86', 'test', '11.64', 'TFAKEtronReceiveAddress0000000000', String(TG_MEM.now), String(TG_MEM.now + 3600000), '', TG_PST.wait]);
     tgSetVal_('paytx', '800', 'P4'); TG_OUTBOX = []; tgPayTxText_('800', tx64);
     ok('یک تراکنش برای دو فاکتور قبول نمی‌شود', said().indexOf('قبلاً') > -1 && TG_MEM['fin:inv'][3][TG_PC.st - 1] === TG_PST.wait);
     TG_MEM.now += 2 * 3600000; tgPayTick();
     ok('بعد از مهلت: منقضی', TG_MEM['fin:inv'][3][TG_PC.st - 1] === TG_PST.exp);
+    tgPayCb_('800', 'c:P4');
+    ok('فاکتور منقضی وضعیت مهلت و مسیر پیگیری با کد تراکنش را دارد',
+      said().indexOf('مهلت') > -1 && said().indexOf('TXID') > -1 && tgGetVal_('paytx', '800') === 'P4');
     ok('عدد بزرگ هگز درست خوانده می‌شود', Math.abs(tgPayHexNum_('0x' + raw, 18) - 58.15) < 1e-9);
     /* v166.31 */
     var nInv = TG_MEM['fin:inv'].length;
