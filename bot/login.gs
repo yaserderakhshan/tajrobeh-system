@@ -21,7 +21,7 @@ var T_LG_LINK = '🔐 پیوند ورود شما آماده است. فقط یک 
 /* v170.116 (E61، متن K273 تأییدشدهٔ یاسر): دعوت همهٔ درمانگرهای فعال به پل، روز استقرار دستهٔ v پل؛ دکمه نشانی ریشهٔ پل */
 var T_LG_INV2 = 'سلام {نام}. پل تجربه دارد برای پذیرش مراجعان تازه آماده می‌شود. وقت‌هایی را که در بات داده بودید به پنلتان آوردیم. لطفاً وارد شوید، وقت‌ها را تأیید کنید و اطلاعات نمایه‌تان را کامل کنید؛ مراجعان تازه شما را با همین نمایه می‌بینند.';
 var LG_BRIDGE_ROOT = 'https://bridge.tajrobeh.life/';
-var LG_CONTINUE_PATHS = { match: '/match', sessions: '/sessions' };
+var LG_CONTINUE_PATHS = { match: '/match', sessions: '/sessions', wallet: '/wallet' };
 cfg_('BRIDGE_CONTINUE', '');
 var T_LG_INVITE = 'سلام {نام}. پنل تازهٔ تجربه آماده است. با دکمهٔ «ورود به تجربه» وارد شوید؛ اگر بات شماره‌تان را خواست، دکمهٔ اشتراک شماره را بزنید.';
 
@@ -50,6 +50,12 @@ function lgContinueRows_(intent) {
 /* ───── ۱) ورود به تجربه ───── */
 function lgCmd_(chat, t) {
   t = String(t || '').trim();
+  if (/^\/wallet(@\w+)?$/.test(t)) {
+    var rows = lgContinueRows_('wallet');
+    if (!rows.length) return false;
+    tgSend_(chat, 'برای مشاهده یا شارژ کیف پول، وارد بریج شوید.', { inline_keyboard: rows });
+    return true;
+  }
   if (/^\/login(@\w+)?$/.test(t) || /^\/start(@\w+)?\s+login$/.test(t) || t === LG_BTN || t === '🔑 ' + LG_BTN) { lgStart_(chat); return true; }
   return false;
 }
@@ -402,6 +408,9 @@ function lgTests() {
     tgOnCallback_({ data: 'lgn:continue:match', message: { chat: { id: -5550061, type: 'supergroup' } }, from: { id: 5550060 } });
     tgOnCallback_({ data: 'lgn:continue:match', message: { chat: { id: 5550060, type: 'private' } }, from: { id: 5550061 } });
     ok('در گروه یا برای حساب دیگر پیوند ورود صادر نمی‌شود', !TG_OUTBOX.length);
+    ok('فرمان کیف پول هر دو روش ورود را به همان کیف پول می‌برد', lgCmd_('5550060', '/wallet') &&
+      TG_OUTBOX[0].markup.inline_keyboard[0][0].callback_data === 'lgn:continue:wallet' &&
+      TG_OUTBOX[0].markup.inline_keyboard[1][0].url === LG_BRIDGE_ROOT + 'auth/identify?returnTo=%2Fwallet');
     delete TG_CFG_.BRIDGE_CONTINUE;
 
     /* لید به پل (E40: شکل دقیق camelCase) */
