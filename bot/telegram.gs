@@ -12300,7 +12300,7 @@ function tgLeadEmailSet_(chat, email) {
 }
 
 /* سطر اسلات: نوشتن در ستونی که با نام هدر پیدا (یا ساخته) می‌شود */
-function tgSlotSet_(row, head, val) {
+function tgSlotSet_(row, head, val, strict) {
   if (TG_DRY || !row) return;
   try {
     var sh = tgSS_().getSheetByName(TG_SLOTS), lc = sh.getLastColumn();
@@ -12308,7 +12308,10 @@ function tgSlotSet_(row, head, val) {
     for (var i = 0; i < lc; i++) if (String(hd[i]).trim() === head) { c = i + 1; break; }
     if (!c) { c = lc + 1; sh.getRange(3, c).setValue(head).setFontWeight('bold'); }
     sh.getRange(row, c).setValue(val);
-  } catch (e) { tgErr_('tgSlotSet_: ' + e); }
+  } catch (e) {
+    tgErr_('tgSlotSet_: ' + e);
+    if (strict) throw e;
+  }
 }
 
 function tgSaveEmail_(chat, text) {
@@ -24013,6 +24016,7 @@ function tgMtRead_(row, pre, preMap) {
     held: String(get(TG_H_HELD)).trim(),
     next: String(get(TG_H_NEXT)).trim(),
     start: String(get(TG_H_START)).trim(),
+    bookingId: String(get(V168_H_BOOKING_ID)).trim(),
     notes: String(v[9] || ''),
     /* v168 فاز ۴ */
     ask: typeof V168_H_ASK === 'undefined' ? '' : String(get(V168_H_ASK)).trim(),
@@ -24034,11 +24038,7 @@ function tgMtAsk_(r) {
   const t = '🗓 <b>جلسهٔ معارفه</b>\n\n' + tgEsc_(nm) +
             '\nروز ' + tgEsc_(r.iso) + ' ساعت ' + tgEsc_(r.hhmm) +
             '\n\nبرگزار شد؟';
-  const kb = { inline_keyboard: [
-    [{ text: '✅ بله، برگزار شد', callback_data: 'mt:y:' + r.row }],
-    [{ text: '🙋 مراجع نیامد', callback_data: 'mt:n:' + r.row }],
-    [{ text: '↩️ لغو شده بود', callback_data: 'mt:c:' + r.row }]
-  ] };
+  const kb = v168MeetKb_(r.row, false, tgMeetCardVersion_(r));
   const th = tgTherChatByName_(r.ther);
   if (th && tgIntroNoticeSend_(th, t, kb, 'نتیجه معارفه', r.row)) return 'ther';
   tgDeskSay_('🗓 رسید پرسش نتیجه برای ' + tgEsc_(r.ther) + ' ثبت نشد. معارفهٔ ' + tgEsc_(nm) + ' روز ' + tgEsc_(r.iso) + ' ساعت ' + tgEsc_(r.hhmm) + ' برگزار شد؟ لطفاً خودتان بپرسید و در تب اسلات معارفه ثبت کنید.');
@@ -24113,14 +24113,56 @@ function tgMeetTick(e) {
   } finally { tgRunStat_('tgMeetTick', rs0); }
 }
 
+function tgMeetCardVersion_(r) {
+  const key = JSON.stringify([r.row, r.bookingId || '', r.ther, r.iso, r.hhmm, r.lead]);
+  return brHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, key, Utilities.Charset.UTF_8)).slice(0, 16);
+}
+
+function tgMeetCanAnswer_(r, chat) {
+  if (String(chat) === String(TG_OWNER_CHAT) || String(chat) === tgTherChatByName_(r.ther)) return true;
+  const desks = TG_DRY ? (TG_MEM['desk'] || []) : tgDeskRows_();
+  return desks.some(function (desk) { return desk.chat && tgChatIn_(desk.chat, chat); });
+}
+
+/* خواندن آخرین وضعیت و نوشتن نتیجه زیر همان قفل انجام می‌شود. */
+function tgClaimMeetOutcome_(row, value, chat, version) {
+  const lock = TG_DRY || TG_LOCK_HELD ? null : tgLock_();
+  const ownsLock = lock && !lock.hasLock();
+  if (ownsLock && !lock.tryLock(2500)) return { busy: true };
+  try {
+    const r = tgMtRead_(row);
+    if (!r) return { slot: r };
+    if (!tgMeetCanAnswer_(r, chat)) return { denied: true };
+    if ((r.bookingId || version) && version !== tgMeetCardVersion_(r)) return { outdated: true };
+    if (r.state !== 'رزرو شده' || r.held) return { slot: r };
+    tgSlotSet_(row, TG_H_HELD, value, true);
+    if (!TG_DRY) SpreadsheetApp.flush();
+    return { slot: r, recorded: true };
+  } catch (e) {
+    return { busy: true };
+  } finally {
+    if (ownsLock) lock.releaseLock();
+  }
+}
+
 function tgOnMeet_(cq, rest) {
   const chat = cq.message.chat.id;
   const p = String(rest || '').split(':');
   const act = p[0] || '';
   const row = Number(p[1] || 0);
-  if (!row) return null;
-  const r = tgMtRead_(row);
+  if (!Number.isSafeInteger(row) || row < 4) return null;
+  const resultValue = act === 'y' ? 'بله' : act === 'n' ? 'مراجع نیامد'
+    : act === 'c' ? 'لغو شده بود' : act === 't' ? 'درمانگر نیامد' : '';
+  const claim = resultValue ? tgClaimMeetOutcome_(row, resultValue, chat, p[2]) : { slot: tgMtRead_(row) };
+  if (claim.busy) return tgSend_(chat, 'ثبت نتیجه کامل نشد. کمی بعد دوباره امتحان کنید.');
+  if (claim.denied) return tgSend_(chat, 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.');
+  if (claim.outdated) return tgSend_(chat, 'این کارت مربوط به نسخهٔ قبلی وقت است. از پیام تازه استفاده کنید.');
+  const r = claim.slot;
   if (!r) return tgSend_(chat, 'این وقت پیدا نشد.');
+  if (!resultValue && !tgMeetCanAnswer_(r, chat)) return tgSend_(chat, 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.');
+  if (resultValue && !claim.recorded) {
+    return tgSend_(chat, r.held ? 'نتیجهٔ این معارفه قبلاً ثبت شده است.' : 'این وقت دیگر برای ثبت نتیجه فعال نیست.');
+  }
   const me = (typeof v168MeetActor_ === 'function') ? v168MeetActor_(chat, cq, r).name : ((typeof tgTherByChat_ === 'function' && tgTherByChat_(chat)) ? tgTherByChat_(chat).name : r.ther);
   const today = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd');
   const nm = String(r.lead).split('·')[0].trim() || 'مراجع';
@@ -24133,8 +24175,7 @@ function tgOnMeet_(cq, rest) {
   }
 
   if (act === 'y' || act === 'n' || act === 'c') {
-    const val = act === 'y' ? 'بله' : (act === 'n' ? 'مراجع نیامد' : 'لغو شده بود');
-    tgSlotSet_(row, TG_H_HELD, val);
+    const val = resultValue;
     tgSlotSet_(row, TG_H_HANS, today);
     tgSlotSet_(row, TG_H_HWHO, me);
     tgSlotSet_(row, TG_H_NEXT, '');
