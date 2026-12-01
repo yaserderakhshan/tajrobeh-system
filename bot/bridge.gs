@@ -85,7 +85,7 @@ function brMirrorPost_(url, raw, sec) {
 }
 var BR_MIRROR_Q_MAX_LEN = 3000;
 /** از doPost بعد از tgHandle؛ خروجی: true اگر رونوشت رفت. v170.109: شکست موقت (۴۲۹، ۵xx، شبکه) در صف مشترک پل می‌ماند */
-function brMirror_(raw, u) {
+function brMirror_(raw, u, relayRetains) {
   var chat = '', url = '', sec = '';
   try {
     chat = brChatOf_(u);
@@ -95,9 +95,9 @@ function brMirror_(raw, u) {
     var c = brMirrorPost_(url, raw, sec);
     if (c < 300) return true;
     try { Logger.log('brMirror_: پل HTTP ' + c); } catch (eL) {}
-    if (c === 429 || c >= 500) brOutQueue_({ t: 'tg', b: raw });
+    if (!relayRetains && (c === 429 || c >= 500)) brOutQueue_({ t: 'tg', b: raw });
     return false;
-  } catch (e) { try { Logger.log('brMirror_: ' + String(e.message || e).slice(0, 120)); } catch (e2) {} if (url && sec) brOutQueue_({ t: 'tg', b: raw }); return false; }
+  } catch (e) { try { Logger.log('brMirror_: ' + String(e.message || e).slice(0, 120)); } catch (e2) {} if (!relayRetains && url && sec) brOutQueue_({ t: 'tg', b: raw }); return false; }
 }
 
 /* ───── پشتیبان (E31) ───── */
@@ -722,7 +722,8 @@ function brTests() {
     ok('تیک: پل برگشت، همان بدنهٔ خام با سربرگ راز می‌رود و صف خالی', brLeadRetryTick_() === 0 && brLeadState_().q.length === 0 && TG_MEM['br:mirror'].length === nM + 1 &&
       TG_MEM['br:mirror'][nM].raw === raw1 && !!TG_MEM['br:mirror'][nM].h[BR_MIRROR_HDR]);
     ok('doPost پاسخ بات را فقط با brMuted_ کنار می‌گذارد', /brMuted_\(body\)[\s\S]{0,80}tgHandle\(body\)/.test(String(doPost)));
-    ok('doPost بعد از پاسخ بات رونوشت می‌فرستد و مسیر پشتیبان دارد', /tgHandle\(body\);[\s\S]{0,200}brMirror_\(raw, body\)/.test(String(doPost)) && /bridge_backup/.test(String(doPost)));
+    ok('doPost بعد از پاسخ بات رونوشت می‌فرستد و مسیر پشتیبان دارد',
+      /tgHandle\(body\);[\s\S]*brMirror_\(raw, body, muted && receiptRequested\)/.test(String(doPost)) && /bridge_backup/.test(String(doPost)));
 
     /* پشتیبان */
     var bytes = Utilities.newBlob('پروندهٔ رمزشدهٔ آزمون').getBytes(), b64 = Utilities.base64Encode(bytes);

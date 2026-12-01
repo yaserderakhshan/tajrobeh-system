@@ -85,6 +85,48 @@ test('فقط ریدایرکت خروجی اپس‌اسکریپت پذیرفته 
   assert.equal((await forward('', SECRET, { body: '{}' }, fakeBot([200]).f)).ok, false, 'بی نشانی بات، نگه داشته می‌شود');
 });
 
+test('رسید آپدیت از خروجی گوگل بدون ارسال راز یا بدنه به نشانی دوم گرفته می‌شود', async () => {
+  const item = { k: 'tg:901', body: JSON.stringify(upd(901, 7)) };
+  const content = 'https://script.googleusercontent.com/macros/echo?receipt=synthetic';
+  let nonce;
+  const methods = [];
+  const result = await forward(BOT, SECRET, item, async (url, init) => {
+    methods.push(init.method);
+    if (init.method === 'POST') {
+      const request = new URL(url);
+      assert.equal(request.searchParams.get('t'), SECRET);
+      assert.equal(init.body, item.body);
+      nonce = request.searchParams.get('relay_receipt');
+      return new Response(null, { status: 302, headers: { location: content } });
+    }
+    assert.equal(url, content);
+    assert.equal(init.redirect, 'manual');
+    assert.equal(init.headers, undefined);
+    assert.equal(init.body, undefined);
+    return Response.json({ receipt: 'telegram-v1', updateId: 901, nonce });
+  }, 25000, true);
+  assert.equal(result.ok, true);
+  assert.deepEqual(methods, ['POST', 'GET']);
+});
+
+test('پاسخ قدیمی، رسید آپدیت دیگر و رسید تلاش قبلی صف را تأیید نمی‌کنند', async () => {
+  const item = { k: 'tg:901', body: JSON.stringify(upd(901, 7)) };
+  for (const change of [{ receipt: undefined }, { updateId: 902 }, { nonce: 'prior-attempt' }]) {
+    const result = await forward(BOT, SECRET, item, async (url) => Response.json({
+      receipt: 'telegram-v1', updateId: 901, nonce: new URL(url).searchParams.get('relay_receipt'), ...change,
+    }), 25000, true);
+    assert.equal(result.ok, false);
+    assert.equal(result.unc, true);
+  }
+  const large = await forward(BOT, SECRET, item, async () => Response.json({ data: 'x'.repeat(2048) }), 25000, true);
+  assert.equal(large.ok, false);
+  const whatsapp = await forward(BOT, SECRET, { k: 'wa:synthetic', body: '{}' }, async url => {
+    assert.equal(new URL(url).searchParams.get('relay_receipt'), null);
+    return Response.json({ status: 'ok' });
+  }, 25000, true);
+  assert.equal(whatsapp.ok, true);
+});
+
 test('update_id تکراری یک بار ذخیره و یک بار تحویل می‌شود، حتی بعد از تحویل', async () => {
   const s = new Store(memSql()), c = clock();
   assert.equal(add(s, upd(20, 1), c.t), true);
@@ -202,7 +244,9 @@ test('ورکر: بات پایین، آپدیت‌ها می‌مانند و /heal
     assert.equal(h.pending, 3); assert.equal(h.recovered_24h, 0); assert.equal(h.failed_24h, 0);
     assert.ok(h.oldest_age_s >= 0);
     assert.ok(E.ctxDo.storage.alarm > Date.now(), 'آلارم برای تلاش بعدی ست شده');
-    assert.deepEqual(Object.keys(h).sort(), ['failed_24h', 'oldest_age_s', 'paused', 'pending', 'recovered_24h']);
+    assert.deepEqual(Object.keys(h).sort(),
+      ['failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'oldest_age_s', 'paused', 'pending', 'recovered_24h']);
+    assert.equal(h.gas_receipt_required, false);
     down = false;
     E.obj.store.setBreaker(0, 0); E.obj.store.wakeAll(Date.now());
     await E.obj.alarm();

@@ -147,6 +147,34 @@ export function runFlows(botDir) {
     b.run(`CacheService.getScriptCache().put('lr123', '2', 21600)`);
     chk('لید: سطر کش‌شدهٔ کهنه دوباره سنجیده می‌شود', b.run('tgFindLead_(123)') === r123);
   }
+  // رسید ورودی پس از کنترل رمز و پذیرش مسیر همان آپدیت
+  {
+    const b = loadBot(botDir);
+    b.run(`var __nonce = 'abcdef01-2345-4678-aaaa-000000000001', __handled = 0, __mirror = false;
+      tgHookSecret_ = function () { return 'synthetic-hook'; };
+      tgHandle = function () { __handled++; };
+      brMuted_ = function () { return false; };
+      brMirror_ = function (raw, body, relayRetains) { return __mirror && relayRetains; };
+      logError_ = function () {};
+      function __post(secret, nonce, body) {
+        return JSON.parse(doPost({ parameter: { t: secret, relay_receipt: nonce },
+          postData: { contents: JSON.stringify(body) } }).getContent());
+      }`);
+    chk('رسید ورودی تلگرام: رمز اشتباه و تماس قدیمی رسید نسخه‌دار نمی‌گیرند', b.run(`
+      __post('wrong', __nonce, { update_id: 9101 }).status === 'ok' && __handled === 0 &&
+      __post('synthetic-hook', '', { update_id: 9101 }).status === 'ok' && __handled === 1
+    `));
+    chk('رسید ورودی تلگرام: همان سری درخواست و آپدیت برمی‌گردد', b.run(`
+      var r = __post('synthetic-hook', __nonce, { update_id: 9102 });
+      r.receipt === 'telegram-v1' && r.updateId === 9102 && r.nonce === __nonce && __handled === 2
+    `));
+    chk('رسید ورودی تلگرام: در حالت واگذاری آزمایشی فقط پس از قبول بریج صادر می‌شود', b.run(`
+      brMuted_ = function () { return true; };
+      var missing = __post('synthetic-hook', __nonce, { update_id: 9103 });
+      __mirror = true;
+      missing.status === 'ok' && __post('synthetic-hook', __nonce, { update_id: 9103 }).receipt === 'telegram-v1' && __handled === 2
+    `));
+  }
   // درخواست بدون شماره از پیام خصوصی تلگرام و ثبت روی شیت
   {
     const b = loadBot(botDir); seedFixtures(b);

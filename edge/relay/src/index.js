@@ -106,7 +106,8 @@ export class RelayQueue {
   }
   fwd(item) {
     if (item.target === 'bridge') return forwardBridge(this.env.BRIDGE_LINK_ENDPOINT, this.env.BRIDGE_LINK_SECRET, item, fetch, Number(this.env.RELAY_FWD_TIMEOUT_MS) || 25000);
-    return forward(this.env.BOT_EXEC_URL, this.env.RELAY_TG_SECRET, item, fetch, Number(this.env.RELAY_FWD_TIMEOUT_MS) || 25000);
+    return forward(this.env.BOT_EXEC_URL, this.env.RELAY_TG_SECRET, item, fetch, Number(this.env.RELAY_FWD_TIMEOUT_MS) || 25000,
+      this.env.RELAY_GAS_REQUIRE_RECEIPT === '1');
   }
   drain() {
     if (this.running) { this.again = true; return this.running; }
@@ -146,7 +147,10 @@ export class RelayQueue {
       return json({ stored, dup: !stored });
     }
     if (p === '/drain') { await this.drain(); return json({ ok: true }); }
-    if (p === '/health') return json(this.store.health(Date.now()));
+    if (p === '/health') return json({
+      ...this.store.health(Date.now()),
+      gas_receipt_required: this.env.RELAY_GAS_REQUIRE_RECEIPT === '1',
+    });
     if (p === '/pause' || p === '/resume') {
       this.store.setPaused(p === '/pause');
       await this.schedule();

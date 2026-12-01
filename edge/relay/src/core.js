@@ -8,6 +8,7 @@ export const KEEP_MS = DAY_MS + 2 * 3600 * 1000;  // ردیف تحویل‌شد�
 export const BACKOFF_BASE_MS = 2000;
 export const BACKOFF_CAP_MS = 10 * 60 * 1000;
 export const PAUSED_WAKE_MS = 10 * 60 * 1000;
+const MISSING_GAS_RECEIPT = 'missing GAS receipt';
 
 /* فاصلهٔ تلاش بعدی بعد از n شکست پشت سر هم: ۲، ۴، ۸ ثانیه ... تا سقف ۱۰ دقیقه */
 export function backoff(n) {
@@ -116,6 +117,7 @@ export class Store {
     if (h.target === 'bridge') this.run('UPDATE q SET held = 1 WHERE chat = ? AND done = 0', h.chat);
     else this.run('UPDATE q SET held = 1 WHERE done = 0 AND held = 0');
     this.setMeta('last_err', String(r.err || ''));
+    if (r.err === MISSING_GAS_RECEIPT) this.ev('gas-receipt-missing', 1, now);
   }
   /* بعد از برگشتن بات، همه تلاش بعدی را همین حالا می‌گیرند (نه تا ۱۰ دقیقه بعد) */
   wakeAll(now) { this.run('UPDATE q SET next_at = ? WHERE done = 0 AND next_at > ?', now, now); }
@@ -153,6 +155,7 @@ export class Store {
       oldest_age_s: p.n ? Math.max(0, Math.floor((now - p.r) / 1000)) : 0,
       recovered_24h: sum('rec'),
       failed_24h: sum('fail'),
+      gas_receipt_missing_24h: sum('gas-receipt-missing'),
       paused: this.paused(),
     };
   }
@@ -193,13 +196,16 @@ export async function drain(store, forward, now = Date.now, conc = 4) {
 
 /* فرستادن یک آپدیت به اپس‌اسکریپت با رمز ?t= (همان TG_HOOK_SECRET بات). پاسخ موفق یا نشانی خروجی Content Service نشانهٔ رسیدن درخواست است.
    rt: شمار تلاش‌های قبلی · unc=1: تلاش قبلی با مهلت یا خطای شبکه تمام شد و شاید بات آن را پردازش کرده باشد. */
-export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25000) {
+export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25000, requireReceipt = false) {
   if (!url || !secret) return { ok: false, code: 0, err: 'no-config', unc: false };
   const u = new URL(url);
   u.searchParams.set('t', secret);
   if (item.tries) u.searchParams.set('rt', String(item.tries));
   if (item.unc) u.searchParams.set('unc', '1');
-  return postInbound(u.toString(), { 'content-type': 'application/json' }, item.body, timeoutMs, fetchFn, true);
+  const telegramId = requireReceipt && /^tg:\d+$/.test(item.k || '') ? Number(item.k.slice(3)) : null;
+  const receipt = telegramId === null ? null : { updateId: telegramId, nonce: crypto.randomUUID() };
+  if (receipt) u.searchParams.set('relay_receipt', receipt.nonce);
+  return postInbound(u.toString(), { 'content-type': 'application/json' }, item.body, timeoutMs, fetchFn, true, receipt);
 }
 
 export async function forwardBridge(endpoint, secret, item, fetchFn = fetch, timeoutMs = 25000) {
@@ -212,14 +218,13 @@ export async function forwardBridge(endpoint, secret, item, fetchFn = fetch, tim
     item.body, timeoutMs, fetchFn, false);
 }
 
-async function postInbound(url, headers, body, timeoutMs, fetchFn, acceptAppsScriptRedirect) {
+async function postInbound(url, headers, body, timeoutMs, fetchFn, acceptAppsScriptRedirect, receipt = null) {
   const ac = new AbortController();
   const tm = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const r = await fetchFn(url, {
       method: 'POST', headers, body, redirect: 'manual', signal: ac.signal,
     });
-    try { if (r.body && r.body.cancel) await r.body.cancel(); } catch (e) { /* بدنه لازم نیست */ }
     const redirect = r.status >= 300 && r.status < 400;
     const contentLocation = acceptAppsScriptRedirect && (r.status === 302 || r.status === 303)
       ? r.headers.get('location') : null;
@@ -227,6 +232,16 @@ async function postInbound(url, headers, body, timeoutMs, fetchFn, acceptAppsScr
     const googleContent = contentUrl?.origin === 'https://script.googleusercontent.com'
       && !contentUrl.username && !contentUrl.password;
     const ok = r.ok || googleContent;
+    if (ok && receipt) {
+      if (googleContent) await r.body?.cancel();
+      const response = googleContent ? await fetchFn(contentUrl.href, {
+        method: 'GET', redirect: 'manual', signal: ac.signal,
+      }) : r;
+      const confirmed = await matchesAppsScriptReceipt(response, receipt);
+      return { ok: confirmed, code: response.status, err: confirmed ? '' : MISSING_GAS_RECEIPT,
+        unc: !confirmed, retryAfterMs: 0 };
+    }
+    try { await r.body?.cancel(); } catch (e) { /* بدنه لازم نیست */ }
     const after = Number(r.headers.get('retry-after'));
     const retryAfterMs = r.status === 429 && Number.isFinite(after) && after > 0 ? Math.min(DAY_MS, after * 1000) : 0;
     return { ok, code: r.status, err: ok ? '' : redirect ? 'unexpected redirect' : 'http ' + r.status,
@@ -234,6 +249,27 @@ async function postInbound(url, headers, body, timeoutMs, fetchFn, acceptAppsScr
   } catch (e) {
     return { ok: false, code: 0, err: ac.signal.aborted ? 'timeout' : 'net', unc: true };
   } finally { clearTimeout(tm); }
+}
+
+async function matchesAppsScriptReceipt(response, expected) {
+  const reader = response.body?.getReader();
+  if (!reader) return false;
+  try {
+    if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) return false;
+    const decoder = new TextDecoder();
+    let text = '', size = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 1024) return false;
+      text += decoder.decode(value, { stream: true });
+    }
+    const data = JSON.parse(text + decoder.decode());
+    return data?.receipt === 'telegram-v1' && data.updateId === expected.updateId && data.nonce === expected.nonce;
+  } catch {
+    return false;
+  } finally { await reader.cancel().catch(() => {}); }
 }
 
 /* مقایسهٔ زمان‌ثابت روی هش SHA-256 هر دو (مثل tgSafeEq_ بات) */
