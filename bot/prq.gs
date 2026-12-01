@@ -2,19 +2,22 @@
  * prq.gs · v170.124 · ۲۱ آبان ۱۴۰۵ · سمت بات صف بازبینی پروفایل در پل (K404.6، K406، E10/E11، K423)
  *
  * با BRIDGE_PROFILE_QUEUE=1 (پیش‌فرض خاموش) بات پروفایل را خودش منتشر نمی‌کند و فقط هر فیلد عوض‌شده را به پل می‌دهد؛ گارد، انتشار و دوباره‌تلاش با پل است (D6).
- * قرارداد پذیرفته‌شدهٔ A (E11): POST /v2/bot/profile-changes؛ امضا: «legacy-profile-changes.v1:<ts>:<بدنه>» با سرآیندهای Tajrobeh-Timestamp و Tajrobeh-Signature
+ * قرارداد صف: POST /api/v2/legacy/bot-profile-changes؛ امضا: «legacy-profile-changes.v1:<ts>:<بدنه>» با سرآیندهای Tajrobeh-Timestamp و Tajrobeh-Signature
  * (همان طرح خوراک اسلات)؛ بدنه {items:[{key, telegramChatId, fieldKey, oldValue, newValue, at}]}؛ key = هش chat|field|at (ایدمپوتنت)؛ پل درمانگر را از چت تلگرام می‌یابد.
- * موفق (۲xx): عکس‌فوری و ستون‌های «بازبینی شد» مثل انتشار به‌روز می‌شود تا دوباره نرود؛ شکست: هیچ‌چیز عوض نمی‌شود و تیک بعد با همان key دوباره می‌فرستد.
- * خوانش وضعیت (GET ?since=) و پیام ردشدن به خود درمانگر: وقتی پل فرمت پاسخ را نوشت (⛔ منتظر D6).
+ * رسید باید برای تک‌تک کلیدهای همان دسته نتیجهٔ معتبر داشته باشد. Created و Existing در صف خواندن وضعیت دنبال می‌شوند.
+ * خواندن وضعیت کلید از GET جداگانه است و انتشار را از دریافت اولیه متمایز می‌کند.
  */
 var PRQ_URL_DEF = 'https://bridge.tajrobeh.life/api/v2/legacy/bot-profile-changes';   /* قرارداد نهایی D6 ۰۴:۵۵: مسیرهای Legacy (نه /v2/bot) */
+var PRQ_CITY_URL = 'https://bridge.tajrobeh.life/api/v2/legacy/bot-confirmed-profile-city';
+var PRQ_PENDING_PREFIX = 'PRQ_PENDING_';
+var PRQ_STATUS_URL_LIMIT = 2000;
 function prqDry_() { return typeof TG_DRY !== 'undefined' && TG_DRY; }
 function prqOn_() { return String(cfg_('BRIDGE_PROFILE_QUEUE', '')) === '1'; }
 function prqUrl_() {
   var u = String(cfg_('BRIDGE_PROFILE_URL', '') || '').trim();
   if (/^(off|0|خاموش)$/i.test(u)) return '';
-  if (!u) return PRQ_URL_DEF;
-  return /^https:\/\/bridge\.tajrobeh\.life\//.test(u) ? u : '';
+  if (brPilotOrigin_() === null && u && u.indexOf('https://bridge.tajrobeh.life/') !== 0) return '';
+  return brScopedUrl_(PRQ_URL_DEF, u);
 }
 function prqKey_(chat, field, at) {
   var d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(chat) + '|' + field + '|' + at, Utilities.Charset.UTF_8);
@@ -44,6 +47,133 @@ function prqSign_(text, read) {
   if (prqDry_()) (TG_MEM['prq:signed'] = TG_MEM['prq:signed'] || []).push(msg);
   return { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(msg, sec) };
 }
+/* فقط هنگام باز کردن مستقیم سؤال شهر. شمارهٔ چت داخل نشانی یا لاگ نمی‌رود. */
+function prqCityViewEnabled_() { return String(cfg_('BRIDGE_CONFIRMED_PROFILE_CITY', '')) === '1'; }
+function prqCityWriteChats_() {
+  if (!prqCityViewEnabled_()) return [];
+  return String(cfg_('BRIDGE_CONFIRMED_PROFILE_CITY_WRITE_CHATS', '')).split(',').map(function (id) { return id.trim(); })
+    .filter(function (id) { return /^[1-9][0-9]{0,18}$/.test(id); });
+}
+function prqCityWriteEnabled_(chat) { return prqCityWriteChats_().indexOf(String(chat)) >= 0; }
+function prqConfirmedCity_(chat) {
+  if (!prqCityViewEnabled_() || !/^[1-9][0-9]{0,18}$/.test(String(chat))) return null;
+  var url = brScopedUrl_(PRQ_CITY_URL);
+  if (!url) return null;
+  var sec = brHandoffSecret_();
+  if (!sec) return null;
+  var ts = String(Math.floor((prqDry_() && TG_MEM['prq:now'] ? Number(TG_MEM['prq:now']) : Date.now()) / 1000));
+  var msg = 'legacy-confirmed-profile-city.v1:' + ts + ':chatId=' + chat;
+  var headers = { 'Tajrobeh-Chat-Id': String(chat), 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(msg, sec) };
+  var res = prqHttp_('get', url, '', headers);
+  if (res.code !== 200 || res.text.length > 1024) return null;
+  var data; try { data = JSON.parse(res.text); } catch (e) { return null; }
+  if (!data || Object.keys(data).length !== 2 ||
+      !(data.city === null || (typeof data.city === 'string' && data.city.length > 0 && data.city.length <= 100)) ||
+      !(data.revision === null || (typeof data.revision === 'string' &&
+        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.revision)))) return null;
+  return { city: data.city, revision: data.revision };
+}
+function prqCityPrompt_(chat, draft, snapshot) {
+  var confirmed = arguments.length > 2 ? snapshot : prqConfirmedCity_(chat);
+  if (!confirmed) return '';
+  var lines = ['شهر تأییدشده در بریج · ' + (confirmed.city === null ? 'ثبت نشده' : tgEsc_(confirmed.city))];
+  if (draft && draft !== confirmed.city) lines.push('مقدار ذخیره‌شده در بات · ' + tgEsc_(draft));
+  return lines.join('\n') + '\n\n';
+}
+/* مینی‌اپ فقط با برگهٔ امضاشدهٔ همان چت می‌تواند نسخه‌ای را که دیده بفرستد. */
+function prqCityTicket_(chat, snapshot) {
+  var key = brHandoffSecret_();
+  if (!key || !snapshot) return '';
+  var wire = brB64_(Utilities.newBlob(JSON.stringify([String(chat), snapshot.city, snapshot.revision, Date.now()])).getBytes());
+  return wire + '.' + brSign_('profile-city-editor.v1:' + wire, key);
+}
+function prqReadCityTicket_(chat, ticket) {
+  if (typeof ticket !== 'string' || ticket.length > 1024) return null;
+  var parts = ticket.split('.'), key = brHandoffSecret_();
+  if (!key || parts.length !== 2 || !/^[A-Za-z0-9_-]+$/.test(parts[0]) ||
+      !tgSafeEq_(parts[1], brSign_('profile-city-editor.v1:' + parts[0], key))) return null;
+  try {
+    var payload = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0] + '==='.slice((parts[0].length + 3) % 4))).getDataAsString());
+    var now = Date.now();
+    if (!Array.isArray(payload) || payload.length !== 4 || payload[0] !== String(chat) ||
+        !Number.isSafeInteger(payload[3]) || payload[3] > now || now - payload[3] > 30 * 60000) return null;
+    return { city: payload[1], revision: payload[2], at: payload[3] };
+  } catch (e) { return null; }
+}
+function prqCityItem_(chat, snapshot, text) {
+  var proposal = JSON.stringify([snapshot.revision, snapshot.city, text]);
+  return { key: prqKey_(chat, 'city-edit.v1', proposal), telegramChatId: String(chat), fieldKey: 'city',
+    oldValue: snapshot.city, newValue: text, at: new Date(snapshot.at || Date.now()).toISOString(),
+    expectedCityRevision: snapshot.revision };
+}
+function prqSendCity_(chat, item) {
+  var receipt = prqPost_([item]);
+  if (receipt.state !== 'ok') return { ok: false, error: 'unknown' };
+  var result = receipt.by[item.key];
+  if (result.result !== 'Created' && result.result !== 'Existing') return { ok: false, error: result.reason || 'rejected' };
+  var pending = {};
+  pending[item.key] = { c: String(chat), f: 'city', t: Date.now() };
+  prqPendPut_(pending);
+  prqRememberCity_(chat, item);
+  return { ok: true, status: 'Queued' };
+}
+function prqRememberCity_(chat, item) {
+  var property = 'PRQ_CITY_LAST_' + chat, props = prqProps_(), time = Date.parse(item.at);
+  var lock = prqDry_() ? null : LockService.getScriptLock();
+  if (lock && !lock.tryLock(250)) return;
+  try {
+    var previous = prqReadPendingJson_(props.getProperty(property));
+    if (previous && previous.at > time) return;
+    var tracked = {};
+    tracked[property] = JSON.stringify({ key: item.key, at: time });
+    props.setProperties(tracked);
+  } finally { if (lock) lock.releaseLock(); }
+}
+function prqCityStatus_(chat) {
+  var value = prqProps_().getProperty('PRQ_CITY_LAST_' + chat);
+  var tracked = prqReadPendingJson_(value);
+  var key = tracked ? tracked.key : value;
+  if (!key || !/^[a-f0-9]{32}$/.test(key)) return null;
+  var url = prqUrl_(), query = 'keys=' + key, headers = prqSign_(query, true);
+  if (!url || !headers) return 'Unknown';
+  var res = prqHttp_('get', url + '?' + query, '', headers);
+  if (res.code !== 200 || res.text.length > 2048) return 'Unknown';
+  try {
+    var data = JSON.parse(res.text);
+    var item = data.items.length === 1 ? data.items[0] : null;
+    return item && item.key === key && ['Pending', 'Published', 'Rejected', 'Failed', 'RolledBack'].indexOf(item.status) >= 0
+      ? item.status : 'Unknown';
+  } catch (e) { return 'Unknown'; }
+}
+/* همان برداشت و متن در تلاش دوباره حفظ می‌شود. هیچ تغییر محلی از این مسیر منتشر نمی‌شود. */
+function prqSubmitCity_(chat, st, text) {
+  var source = st.cityReview;
+  var refresh = { inline_keyboard: [[{ text: 'بازخوانی شهر', callback_data: 'pq:f:city' }]] };
+  if (!st.cityWrite && !source) {
+    return tgSend_(chat, 'برای ثبت تغییر، ابتدا شهر را از بریج بازخوانی کنید.', refresh);
+  }
+  if (!st.cityWrite) {
+    if (text.length > 100) return tgSend_(chat, 'نام شهر را تا ۱۰۰ نویسه بنویسید.');
+    if (text === source.city) return tgSend_(chat, 'شهر همان مقدار تأییدشده است.');
+    st.cityWrite = prqCityItem_(chat, source, text);
+    tgPqSet_(chat, st);
+  }
+  var item = st.cityWrite;
+  var retry = { inline_keyboard: [[{ text: 'بررسی دوبارهٔ همین درخواست', callback_data: 'pq:city_retry' }]] };
+  if (text && text !== item.newValue) return tgSend_(chat, 'ابتدا نتیجهٔ درخواست قبلی شهر را بررسی کنید.', retry);
+  var result = prqSendCity_(chat, item);
+  if (result.error === 'unknown') return tgSend_(chat, 'هنوز رسید بریج نرسیده است. همان درخواست را دوباره بررسی کنید.', retry);
+  if (result.ok) {
+    tgDel_('pq', chat);
+    return tgSend_(chat, 'درخواست تغییر شهر در بریج ثبت شد. بعد از انتشار، مقدار تأییدشده به‌روز می‌شود.');
+  }
+  delete st.cityWrite;
+  st.cityReview = null;
+  tgPqSet_(chat, st);
+  return tgSend_(chat, result.error === 'revision-conflict'
+    ? 'شهر از زمان باز کردن فرم تغییر کرده است. مقدار تازه را بازخوانی کنید.'
+    : 'درخواست شهر ثبت نشد. شهر را دوباره بازخوانی کنید.', refresh);
+}
 /* ← {state:'ok'|'skip'|'fail', by:{key:{result,reason}}}. ok = رسید ۲۰۰ و همهٔ key ها در رسید. تلاش دوباره فقط برای خطای انتقال (fail). */
 function prqPost_(items) {
   if (!items.length) return { state: 'ok', by: {} };
@@ -57,15 +187,61 @@ function prqPost_(items) {
     if (r.code === 401) { try { tgErr_('prqPost_', 'امضا یا ساعت رد شد (۴۰۱)'); } catch (e0) {} return { state: 'fail', by: by }; }
     if (r.code !== 200) return { state: 'fail', by: by };
     var rec; try { rec = JSON.parse(r.text); } catch (e) { return { state: 'fail', by: by }; }
-    (rec.items || []).forEach(function (x) { by[x.key] = { result: String(x.result || ''), reason: String(x.reason || '') }; });
-    for (var k = 0; k < chunks[i].length; k++) if (!by[chunks[i][k].key]) return { state: 'fail', by: by };
+    var expected = new Set(chunks[i].map(function (item) { return item.key; }));
+    var versioned = new Set(chunks[i].filter(function (item) {
+      return Object.prototype.hasOwnProperty.call(item, 'expectedCityRevision');
+    }).map(function (item) { return item.key; }));
+    var results = ['Created', 'Existing', 'Unmatched', 'Ambiguous', 'Rejected'];
+    if (!rec || !Array.isArray(rec.items)) return { state: 'fail', by: by };
+    for (var k = 0; k < rec.items.length; k++) {
+      var item = rec.items[k];
+      if (!item || results.indexOf(item.result) < 0 || !expected.delete(item.key) ||
+          (versioned.has(item.key) && item.versioned !== true)) return { state: 'fail', by: by };
+      by[item.key] = { result: item.result, reason: String(item.reason || '') };
+    }
+    if (expected.size) return { state: 'fail', by: by };
   }
   return { state: 'ok', by: by };
 }
-function prqPendGet_() { try { return JSON.parse((prqDry_() ? TG_MEM['prq:pend'] : PropertiesService.getScriptProperties().getProperty('PRQ_PEND')) || '{}') || {}; } catch (e) { return {}; } }
+function prqProps_() {
+  if (!prqDry_()) return PropertiesService.getScriptProperties();
+  var store = TG_MEM['prq:props'] = TG_MEM['prq:props'] || {};
+  return {
+    getProperty: function (key) { return store[key] || null; },
+    getProperties: function () { return Object.assign({}, store); },
+    setProperties: function (values) { Object.assign(store, values); },
+    deleteProperty: function (key) { delete store[key]; }
+  };
+}
+function prqPendGet_() {
+  var props = prqProps_(), stored = props.getProperties(), pend = Object.create(null);
+  var legacy = prqReadPendingJson_(stored.PRQ_PEND);
+  if (legacy) {
+    prqPendPut_(legacy);
+    props.deleteProperty('PRQ_PEND');
+    stored = props.getProperties();
+  }
+  Object.keys(stored).forEach(function (key) {
+    if (key.indexOf(PRQ_PENDING_PREFIX) !== 0) return;
+    var id = key.slice(PRQ_PENDING_PREFIX.length), record = prqReadPendingJson_(stored[key]);
+    if (/^[A-Za-z0-9_-]{1,128}$/.test(id) && record && record.c && record.f) pend[id] = record;
+  });
+  return pend;
+}
+function prqReadPendingJson_(value) {
+  if (!value) return null;
+  try {
+    var parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (e) { return null; }
+}
 function prqPendPut_(o) {
-  var ks = Object.keys(o); while (ks.length > 300) { delete o[ks.sort(function (a, b) { return (o[a].t || 0) - (o[b].t || 0); })[0]]; ks = Object.keys(o); }
-  var s = JSON.stringify(o); if (prqDry_()) TG_MEM['prq:pend'] = s; else PropertiesService.getScriptProperties().setProperty('PRQ_PEND', s);
+  var props = prqProps_(), values = {};
+  Object.keys(o).forEach(function (key) {
+    var property = PRQ_PENDING_PREFIX + key;
+    if (!props.getProperty(property)) values[property] = JSON.stringify(o[key]);
+  });
+  if (Object.keys(values).length) props.setProperties(values);
 }
 /* جای praAutoOne_ وقتی کلید روشن است؛ همان شکل خروجی. Rejected با دلیل شناخته‌شده ← همان پیام و مقدار قبلیِ همیشگی به درمانگر. */
 function prqOne_(r) {
@@ -76,16 +252,18 @@ function prqOne_(r) {
   var snap = praJ_(v.pub_snap), g = praGuard_(v, snap), items = prqItems_(v, snap, g.changed, chat, tgPrStamp_(v) || now);
   var res = prqPost_(items);
   if (res.state !== 'ok') return { state: res.state === 'skip' ? 'none' : 'fail', ok: false, bad: {}, changed: g.changed };
-  var put = {}, bad = {}, notes = [], pend = prqPendGet_(), keep = false;
+  var put = {}, bad = {}, notes = [], pend = {};
   items.forEach(function (it) {
     var x = res.by[it.key] || {}, f = it.fieldKey;
     if (x.result === 'Rejected' && PRA_WHY[x.reason]) { bad[f] = x.reason; put[f] = it.oldValue; }
     else if (x.result === 'Rejected') notes.push(praLabel_(f) + ': پل ردش کرد (' + (x.reason || '-') + ')');
     else if (x.result === 'Unmatched') notes.push('چت به درمانگری وصل نیست');
     else if (x.result === 'Ambiguous') notes.push('چت به بیش از یک درمانگر وصل است');
-    else if (x.result === 'Created') { pend[it.key] = { c: String(chat), f: f, t: now }; keep = true; }
+    else if (x.result === 'Created' || x.result === 'Existing') {
+      pend[it.key] = { c: String(chat), f: f, t: now };
+    }
   });
-  if (keep) prqPendPut_(pend);
+  if (Object.keys(pend).length) prqPendPut_(pend);
   put.pub_snap = JSON.stringify(praSnapOf_(Object.assign({}, v, put), now));
   put.rstamp = String(now); put.notified = String(tgPrStamp_(v));
   put.review = tgPqNow_() + ' · به صف پل رفت' + (notes.length ? ' · ' + notes.join(' · ') : '');
@@ -94,28 +272,47 @@ function prqOne_(r) {
   if (Object.keys(bad).length) { try { tgSend_(chat, praBadText_(bad, items.length > Object.keys(bad).length), praBadKb_(bad)); } catch (eM) { tgErr_('prqOne_ پیام', eM); } }
   return { state: items.length ? 'pub' : 'none', ok: true, bad: bad, changed: g.changed };
 }
-/* هر ≥۳۰ دقیقه: وضعیت کلیدهای «در انتظار» از پل؛ Rejected دیرهنگام ← یک پیام به درمانگر؛ Published، RolledBack، Unknown، قدیمی‌تر از ۳ روز ← حذف */
+/* هر ≥۳۰ دقیقه یک دسته با چرخش کلیدها. وضعیت نامعلوم یا شکست پردازش برای پیگیری نگه داشته می‌شود. */
 function prqPoll_() {
-  if (!prqOn_()) return 0;
-  var now = praNow_(), last = Number((prqDry_() ? TG_MEM['prq:pollat'] : PropertiesService.getScriptProperties().getProperty('PRQ_POLL_AT')) || 0);
-  if (now - last < 30 * 60000) return 0;
-  var pend = prqPendGet_(), keys = Object.keys(pend).slice(0, 100); if (!keys.length) return 0;
-  if (prqDry_()) TG_MEM['prq:pollat'] = String(now); else PropertiesService.getScriptProperties().setProperty('PRQ_POLL_AT', String(now));
+  if (!prqOn_() && !prqCityWriteChats_().length) return 0;
   var url = prqUrl_(); if (!url) return 0;
-  var q = 'keys=' + keys.join(','), h = prqSign_(q, true); if (!h) return 0;
+  var now = praNow_(), props = prqProps_();
+  var lock = prqDry_() ? null : LockService.getScriptLock();
+  if (lock && !lock.tryLock(1)) return 0;
+  var pend, keys = [], q = 'keys=', h;
+  try {
+    if (now - Number(props.getProperty('PRQ_POLL_AT') || 0) < 30 * 60000) return 0;
+    pend = prqPendGet_();
+    var ordered = Object.keys(pend).sort(), cursor = props.getProperty('PRQ_POLL_CURSOR') || '';
+    var start = ordered.findIndex(function (key) { return key > cursor; });
+    if (start < 0) start = 0;
+    for (var i = 0; i < Math.min(ordered.length, 100); i++) {
+      var key = ordered[(start + i) % ordered.length];
+      var appended = (keys.length ? ',' : '') + key;
+      if (url.length + 1 + q.length + appended.length > PRQ_STATUS_URL_LIMIT) break;
+      q += appended;
+      keys.push(key);
+    }
+    if (!keys.length || !(h = prqSign_(q, true))) return 0;
+    props.setProperties({ PRQ_POLL_AT: String(now), PRQ_POLL_CURSOR: keys[keys.length - 1] });
+  } finally { if (lock) lock.releaseLock(); }
   var r = prqHttp_('get', url + '?' + q, '', h);
   if (r.code !== 200) return 0;
   var rec; try { rec = JSON.parse(r.text); } catch (e) { return 0; }
-  var n = 0;
-  (rec.items || []).forEach(function (x) {
-    var p = pend[x.key]; if (!p) return;
+  var expected = new Set(keys);
+  var statuses = ['Pending', 'Published', 'Rejected', 'Failed', 'RolledBack', 'Unknown'];
+  if (!rec || !Array.isArray(rec.items) || rec.items.length !== keys.length ||
+    !rec.items.every(function (item) { return item && statuses.indexOf(item.status) >= 0 && expected.delete(item.key); })) return 0;
+  var n = 0, stale = false;
+  rec.items.forEach(function (x) {
+    var p = pend[x.key];
     if (x.status === 'Rejected') {
       try { var bad = {}; bad[p.f] = 'x'; tgSend_(p.c, '🙏 ممنون از به‌روزرسانی. بخش «' + praLabel_(p.f) + '» از پروفایل شما منتشر نشد و نسخهٔ قبلی همین بخش روی سایت ماند. با دکمهٔ زیر همان پرسش دوباره باز می‌شود.', praBadKb_(bad)); n++; } catch (eN) {}
-      delete pend[x.key];
-    } else if (x.status === 'Published' || x.status === 'RolledBack' || x.status === 'Unknown') delete pend[x.key];
-    else if (now - (p.t || 0) > 3 * 86400000) delete pend[x.key];
+    }
+    if (['Rejected', 'Published', 'RolledBack'].indexOf(x.status) >= 0) props.deleteProperty(PRQ_PENDING_PREFIX + x.key);
+    else if (now - (p.t || 0) > 3 * 86400000) stale = true;
   });
-  prqPendPut_(pend);
+  if (stale) tgErr_('prqPoll_', 'تغییر پروفایل بیش از سه روز بی‌نتیجه مانده است');
   return n;
 }
 function prqTests() {
@@ -130,8 +327,42 @@ function prqTests() {
     ok('صف پل: فقط فیلد عوض‌شده با قدیم و جدید و at ISO', it.length === 2 && it[0].fieldKey === 'title' && it[0].oldValue === 'قدیم' && it[0].newValue === 'جدید' && it[1].oldValue === '' && /^2026-11-15T06:00:00/.test(it[0].at) && it[0].telegramChatId === '901');
     ok('صف پل: key ایدمپوتنت و ثابت، هر فیلد جدا', it[0].key === prqItems_(v, snap, ['title'], 901, Date.UTC(2026, 10, 15, 6, 0))[0].key && it[0].key !== it[1].key && it[0].key.length === 32);
     ok('صف پل: کلید خاموش', prqOn_() === false);
-    TG_CFG_ = { BRIDGE_PROFILE_QUEUE: '1' };
+    ok('شهر تأییدشده: کلید خاموش، بدون تماس شبکه', prqConfirmedCity_('901') === null && !TG_MEM['prq:reqs']);
+    TG_CFG_ = { BRIDGE_CONFIRMED_PROFILE_CITY: '1' };
     TG_MEM['prq:now'] = Date.UTC(2026, 10, 15, 6, 0);
+    TG_MEM['prq:getresp'] = { code: 200, text: JSON.stringify({ city: 'شهر نمونه', revision: null }) };
+    var cityPrompt = prqCityPrompt_('901', 'پیش‌نویس <نمونه>'), cityCall = TG_MEM['prq:reqs'][0];
+    ok('شهر تأییدشده: فقط درخواست مستقیم، امضا با دامنه‌ جدا و شناسه در سرآیند', cityCall.url === PRQ_CITY_URL &&
+       cityCall.h['Tajrobeh-Chat-Id'] === '901' &&
+       cityCall.h['Tajrobeh-Signature'] === brSign_('legacy-confirmed-profile-city.v1:' + cityCall.h['Tajrobeh-Timestamp'] + ':chatId=901', brHandoffSecret_()));
+    ok('شهر تأییدشده: مقدار بریج از پیش‌نویس پاک‌شده برای نمایش جداست', /شهر نمونه/.test(cityPrompt) && /پیش‌نویس &lt;نمونه&gt;/.test(cityPrompt));
+    TG_MEM['prq:getresp'] = { code: 200, text: '{"city":null,"revision":null}' };
+    ok('شهر تأییدشده: مقدار تهی از قطع ارتباط متمایز است', /ثبت نشده/.test(prqCityPrompt_('901', '')));
+    TG_MEM['prq:getresp'] = { code: 503, text: '' };
+    ok('شهر تأییدشده: در قطعی سؤال محلی همچنان باز می‌شود', prqCityPrompt_('901', 'شهر قدیم') === '');
+    TG_CFG_ = { BRIDGE_CONFIRMED_PROFILE_CITY: '1', BRIDGE_CONFIRMED_PROFILE_CITY_WRITE_CHATS: '901' };
+    ok('ثبت نسخه‌دار فقط برای چت پایلوت', prqCityWriteEnabled_('901') && !prqCityWriteEnabled_('902'));
+    var cityState = { cityReview: { city: 'شهر بریج', revision: null } };
+    var attempted = [];
+    TG_MEM['prq:resp'] = function (body) {
+      attempted.push(body);
+      var item = JSON.parse(body).items[0];
+      return { code: 200, text: JSON.stringify({ items: [{ key: item.key, result: 'Existing', versioned: attempted.length > 1 }] }) };
+    };
+    prqSubmitCity_('901', cityState, 'شهر تازه');
+    var transmitted = JSON.parse(attempted[0]).items[0];
+    ok('ثبت نسخه‌دار: پاسخ قدیمی را رسید نمی‌داند و نسخهٔ نخست را تهی صریح می‌فرستد',
+       transmitted.oldValue === 'شهر بریج' && transmitted.expectedCityRevision === null &&
+       !!tgPqGet_('901').cityWrite && !prqPendGet_()[transmitted.key]);
+    prqSubmitCity_('901', tgPqGet_('901'), '');
+    ok('ثبت نسخه‌دار: بازپخش همان بدنه و ثبت کارِ پیگیری پس از رسید معتبر',
+       attempted[0] === attempted[1] && prqPendGet_()[transmitted.key].f === 'city' && !tgGetVal_('pq', '901'));
+    prqProps_().deleteProperty(PRQ_PENDING_PREFIX + transmitted.key);
+    TG_MEM['prq:reqs'] = [];
+    delete TG_MEM['prq:getresp'];
+
+    TG_CFG_ = { BRIDGE_PROFILE_QUEUE: '1' };
+    TG_MEM['pra:now'] = TG_MEM['prq:now'] = Date.UTC(2026, 10, 15, 6, 0);
     TG_MEM['prq:resp'] = rec({});
     var r1 = prqPost_(it), q0 = TG_MEM['prq:reqs'][0];
     ok('صف پل: مسیر Legacy نهایی، امضای تازه، بدنهٔ items، رسید Created', r1.state === 'ok' && q0.url === 'https://bridge.tajrobeh.life/api/v2/legacy/bot-profile-changes' && q0.m === 'post' && /^v1=/.test(q0.h['Tajrobeh-Signature']) && r1.by[it[0].key].result === 'Created');
@@ -139,6 +370,23 @@ function prqTests() {
     ok('صف پل: ۵xx، ۴۰۱ یا ۴۰۴ (مسیر بسته تا روشن شدن کلید پل) یعنی fail و تیک بعد دوباره', prqPost_(it).state === 'fail' && (TG_MEM['prq:resp'] = { code: 401, text: '' }) && prqPost_(it).state === 'fail');
     TG_MEM['prq:resp'] = function (body) { var its = JSON.parse(body).items.slice(1); return { code: 200, text: JSON.stringify({ items: its.map(function (x) { return { key: x.key, result: 'Created' }; }) }) }; };
     ok('صف پل: رسیدی که یک key را ندارد یعنی fail', prqPost_(it).state === 'fail');
+    function receipt(items) { return { code: 200, text: JSON.stringify({ items: items }) }; }
+    var accepted = it.map(function (item) { return { key: item.key, result: 'Created' }; });
+    ok('صف پل: پاسخ بدشکل، نتیجهٔ ناشناخته و کلید تکراری یا بی‌ربط معتبر نیست',
+      [receipt({}), receipt([accepted[0], { key: it[1].key, result: 'Other' }]),
+        receipt([accepted[0], accepted[0], accepted[1]]), receipt(accepted.concat([{ key: 'other', result: 'Created' }]))]
+        .every(function (response) { TG_MEM['prq:resp'] = response; return prqPost_(it).state === 'fail'; }));
+    var oldProfile = { id: 'ther:sample', chat: '901', title: 'عنوان قبلی', stamp: String(TG_MEM['prq:now']) };
+    var edited = Object.assign({}, oldProfile, { title: 'عنوان تازه', pub_snap: JSON.stringify(praSnapOf_(oldProfile, TG_MEM['prq:now'])) });
+    TG_MEM.pqrows = { 'ther:sample': edited };
+    var recoveredKey = prqItems_(edited, praJ_(edited.pub_snap), ['title'], '901', TG_MEM['prq:now'])[0].key;
+    var attempt = 0;
+    TG_MEM['prq:resp'] = function () {
+      return attempt++ === 0 ? { code: 0, text: '' } : receipt([{ key: recoveredKey, result: 'Existing' }]);
+    };
+    var lost = prqOne_({ v: edited }), recovered = prqOne_({ v: edited });
+    ok('صف پل: رسید ازدست‌رفته و پاسخ Existing همان ویرایش را وارد پیگیری وضعیت می‌کند',
+      lost.state === 'fail' && recovered.ok && prqPendGet_()[recoveredKey].c === '901');
     TG_MEM['prq:resp'] = rec({}); TG_MEM['prq:reqs'] = [];
     var many = []; for (var i = 0; i < 250; i++) many.push({ key: 'k' + i, telegramChatId: '1', fieldKey: 'f', oldValue: '', newValue: 'x', at: 'a' });
     ok('صف پل: ۲۵۰ آیتم در ۳ فراخوانی (سقف ۲۰۰)', prqPost_(many).state === 'ok' && TG_MEM['prq:reqs'].length === 3);
@@ -147,6 +395,7 @@ function prqTests() {
     ok('صف پل: آدرس غیر bridge.tajrobeh.life رد می‌شود', prqUrl_() === '' && prqPost_(it).state === 'skip');
     TG_CFG_ = { BRIDGE_PROFILE_QUEUE: '1' };
     TG_MEM['prq:reqs'] = []; TG_OUTBOX = [];
+    TG_MEM['prq:props'] = {};
     prqPendPut_({ A: { c: '901', f: 'title', t: TG_MEM['prq:now'] }, B: { c: '902', f: 'method', t: TG_MEM['prq:now'] }, C: { c: '903', f: 'title', t: TG_MEM['prq:now'] } });
     TG_MEM['prq:getresp'] = { code: 200, text: JSON.stringify({ items: [{ key: 'A', status: 'Rejected' }, { key: 'B', status: 'Published' }, { key: 'C', status: 'Failed' }] }) };
     var n = prqPoll_(), q1 = TG_MEM['prq:reqs'][0];
@@ -154,6 +403,32 @@ function prqTests() {
     ok('امضا: GET با پیشوند read جدا، POST با پیشوند خودش', (TG_MEM['prq:signed'] || []).some(function (m) { return /^legacy-profile-changes\.v1:\d+:\{/.test(m); }) && (TG_MEM['prq:signed'] || []).some(function (m) { return /^legacy-profile-changes-read\.v1:\d+:keys=A,B,C$/.test(m); }));
     ok('خوانش وضعیت: دو بار پشت سر هم نه (۳۰ دقیقه)', prqPoll_() === 0 && TG_MEM['prq:reqs'].length === 1);
     ok('خوانش وضعیت: متن پیام خط تیرهٔ وسط جمله ندارد', !/[—–]/.test(TG_OUTBOX.map(function (x) { return x.text || ''; }).join(' ')));
+    var backlog = {};
+    for (var j = 0; j < 340; j++) backlog[j.toString(16).padStart(32, '0')] = { c: '901', f: 'title', t: TG_MEM['pra:now'] };
+    var legacyEntry = { Legacy: { c: '902', f: 'method', t: TG_MEM['pra:now'] } };
+    TG_MEM['prq:props'] = { PRQ_PEND: JSON.stringify(legacyEntry) };
+    prqPendPut_(backlog);
+    var props = prqProps_();
+    props.setProperties({ PRQ_PENDING_broken: 'not-json' });
+    var migrated = prqPendGet_();
+    ok('۳۴۰ کلید تازه و دادهٔ قدیمی در خوانش صف می‌مانند و ورودی خراب بقیه را نمی‌بندد',
+      Object.keys(migrated).length === 341 && migrated.Legacy.f === 'method' && !props.getProperty('PRQ_PEND'));
+    var visited = new Set(), urlsFit = true, attempts = 0;
+    TG_MEM['prq:getresp'] = function () {
+      var url = TG_MEM['prq:reqs'][TG_MEM['prq:reqs'].length - 1].url;
+      urlsFit = urlsFit && url.length <= PRQ_STATUS_URL_LIMIT;
+      var keys = url.split('?keys=')[1].split(',');
+      keys.forEach(function (key) { visited.add(key); });
+      if (attempts++ === 0) return receipt([{ key: keys[0], status: 'Published' }]);
+      return receipt(keys.map(function (key) { return { key: key, status: 'Unknown' }; }));
+    };
+    TG_MEM['pra:now'] += 4 * 86400000;
+    for (var a = 0; a < 6; a++) {
+      prqPoll_();
+      TG_MEM['pra:now'] += 30 * 60000;
+    }
+    ok('خوانش صف با نشانی کوتاه در تمام دسته‌ها می‌چرخد و پاسخ ناقص یا Unknown را نهایی نمی‌گیرد',
+      urlsFit && visited.size === 341 && Object.keys(prqPendGet_()).length === 341);
   } finally { TG_DRY = kD; TG_MEM = kM; TG_CFG_ = kC; TG_OUTBOX = kO; }
   Logger.log(out.join('\n'));
   return { pass: pass, fail: fail, text: out.filter(function (l) { return l.indexOf('❌') === 0; }).join('\n') };

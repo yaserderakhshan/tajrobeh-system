@@ -8,6 +8,8 @@ export const KEEP_MS = DAY_MS + 2 * 3600 * 1000;  // ردیف تحویل‌شد�
 export const BACKOFF_BASE_MS = 2000;
 export const BACKOFF_CAP_MS = 10 * 60 * 1000;
 export const PAUSED_WAKE_MS = 10 * 60 * 1000;
+const MISSING_GAS_RECEIPT = 'missing GAS receipt';
+export const DESTINATION_MISMATCH = 'queued destination changed';
 
 /* فاصلهٔ تلاش بعدی بعد از n شکست پشت سر هم: ۲، ۴، ۸ ثانیه ... تا سقف ۱۰ دقیقه */
 export function backoff(n) {
@@ -33,8 +35,24 @@ export function tgChat(u) {
   return '_';
 }
 
-export function describeTelegram(raw, u) {
-  return { k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
+const TICKET_TOKEN = /(?:k_|h_[tc]_)[a-f0-9]{32}/.source;
+const TICKET_COMMAND = new RegExp(`^/(?:start ${TICKET_TOKEN}|ticket_reply ${TICKET_TOKEN}(?:\\s[^]*)?)$`);
+const TICKET_CARD_MARKER = new RegExp(`^/ticket_reply ${TICKET_TOKEN}$`);
+
+export function describeTelegram(raw, u, routePrivateLinks = false, routeChatActions = false, routeProfileRead = false) {
+  const m = u.message;
+  const privateText = m?.chat?.type === 'private' && Number.isSafeInteger(m.from?.id) && m.from.id > 0 &&
+    m.chat.id === m.from.id && !m.from.is_bot && typeof m.text === 'string';
+  const actions = /^\/(?:start (?:i_[cton]_|is_)[a-f0-9]{32}_\d{1,2}|intro_continue i_c_[a-f0-9]{32}_\d{1,2}(?:\s[^]*)?)$/;
+  const quoted = m?.reply_to_message;
+  const ticketResponse = privateText && m.text.trim() && !m.text.trimStart().startsWith('/') &&
+    quoted?.from?.is_bot === true && quoted.chat?.type === 'private' && quoted.chat.id === m.chat.id &&
+    typeof quoted.text === 'string' && TICKET_CARD_MARKER.test(quoted.text.slice(quoted.text.lastIndexOf('\n') + 1));
+  const tetherReceipt = /^\/start tu_[a-f0-9]{32}$/;
+  const profile = /^\/bridge_profile(?:@[A-Za-z0-9_]{5,32})?$/i;
+  const bridge = privateText && ((routeProfileRead && profile.test(m.text.trim())) || (routePrivateLinks && /^\/start [A-Za-z0-9_-]{43}$/.test(m.text)) ||
+    (routeChatActions && (actions.test(m.text) || TICKET_COMMAND.test(m.text) || ticketResponse || tetherReceipt.test(m.text))));
+  return { target: bridge ? 'bridge' : 'bot', k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
 }
 
 /* واتس‌اپ: کلید از هش بدنه (متا همان رویداد را دوباره می‌فرستد)، ترتیب با زمان رسیدن، چت با شمارهٔ فرستنده */
@@ -64,6 +82,13 @@ export class Store {
   constructor(sql) {
     this.sql = sql;
     for (const s of SCHEMA) sql.exec(s).toArray();
+    const columns = this.rows('PRAGMA table_info(q)');
+    if (!columns.some(c => c.name === 'target')) {
+      this.run("ALTER TABLE q ADD COLUMN target TEXT NOT NULL DEFAULT 'bot'");
+    }
+    if (!columns.some(c => c.name === 'destination_hash')) {
+      this.run('ALTER TABLE q ADD COLUMN destination_hash TEXT');
+    }
   }
   rows(q, ...b) { return this.sql.exec(q, ...b).toArray(); }
   run(q, ...b) { const c = this.sql.exec(q, ...b); c.toArray(); return c.rowsWritten || 0; }
@@ -72,17 +97,28 @@ export class Store {
   setMeta(k, v) { this.run('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', k, String(v)); }
   paused() { return this.meta('paused') === '1'; }
   setPaused(on) { this.setMeta('paused', on ? '1' : '0'); }
-  breaker() { return { fails: Number(this.meta('fails', '0')), until: Number(this.meta('until', '0')) }; }
-  setBreaker(fails, until) { this.setMeta('fails', fails); this.setMeta('until', until); }
+  breaker(target = 'bot') {
+    const prefix = target === 'bridge' ? 'bridge:' : '';
+    return { fails: Number(this.meta(prefix + 'fails', '0')), until: Number(this.meta(prefix + 'until', '0')) };
+  }
+  setBreaker(fails, until, target = 'bot') {
+    const prefix = target === 'bridge' ? 'bridge:' : '';
+    this.setMeta(prefix + 'fails', fails);
+    this.setMeta(prefix + 'until', until);
+  }
 
   /* true یعنی تازه ذخیره شد؛ false یعنی همین کلید قبلاً بوده (تکراری) */
-  add(item, now) {
-    return this.run('INSERT OR IGNORE INTO q (k, chat, ord, body, recv, next_at, held) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      item.k, item.chat, item.ord, item.body, now, now, this.breaker().fails > 0 ? 1 : 0) > 0;
+  add(item, now, destinationHash = null) {
+    const target = item.target || 'bot';
+    return this.run('INSERT OR IGNORE INTO q (k, chat, ord, body, recv, next_at, held, target, destination_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      item.k, item.chat, item.ord, item.body, now, now, this.breaker(target).fails > 0 ? 1 : 0, target, destinationHash) > 0;
+  }
+  pinDestination(k, hash) {
+    this.run('UPDATE q SET destination_hash = ? WHERE k = ? AND destination_hash IS NULL', hash, k);
   }
   chats() { return this.rows('SELECT DISTINCT chat FROM q WHERE done = 0 ORDER BY chat').map((r) => r.chat); }
   head(chat) {
-    const r = this.rows('SELECT k, chat, ord, body, recv, tries, next_at, unc, held FROM q WHERE done = 0 AND chat = ? ORDER BY ord, recv, k LIMIT 1', chat);
+    const r = this.rows('SELECT k, chat, ord, body, recv, tries, next_at, unc, held, target, destination_hash FROM q WHERE done = 0 AND chat = ? ORDER BY ord, recv, k LIMIT 1', chat);
     return r.length ? r[0] : null;
   }
   ev(kind, n, now) { if (n > 0) this.run('INSERT INTO ev (ts, kind, n) VALUES (?, ?, ?)', now, kind, n); }
@@ -90,15 +126,16 @@ export class Store {
     this.run('UPDATE q SET done = 1, fin = ?, body = \'\' WHERE k = ?', now, h.k);
     if (h.tries > 0 || h.held) this.ev('rec', 1, now);
   }
-  failed(h, now, r) {
+  failed(h, now, r, destinationBackoff) {
     const tries = h.tries + 1;
     this.run('UPDATE q SET tries = ?, next_at = ?, last_err = ?, unc = MAX(unc, ?) WHERE k = ?',
-      tries, now + backoff(tries), String(r.err || '').slice(0, 80), r.unc ? 1 : 0, h.k);
-    this.run('UPDATE q SET held = 1 WHERE done = 0 AND held = 0');
+      tries, now + Math.max(backoff(tries), r.retryAfterMs || 0), String(r.err || '').slice(0, 80), r.unc ? 1 : 0, h.k);
+    this.run('UPDATE q SET held = 1 WHERE done = 0 AND held = 0 AND (chat = ? OR target = ?)',
+      h.chat, destinationBackoff ? h.target : '');
     this.setMeta('last_err', String(r.err || ''));
+    if (r.err === MISSING_GAS_RECEIPT) this.ev('gas-receipt-missing', 1, now);
+    if (r.err === DESTINATION_MISMATCH) this.ev('destination-mismatch', 1, now);
   }
-  /* بعد از برگشتن بات، همه تلاش بعدی را همین حالا می‌گیرند (نه تا ۱۰ دقیقه بعد) */
-  wakeAll(now) { this.run('UPDATE q SET next_at = ? WHERE done = 0 AND next_at > ?', now, now); }
   expire(now) {
     const lim = now - MAX_AGE_MS;
     const n = this.rows('SELECT COUNT(*) AS n FROM q WHERE done = 0 AND recv <= ?', lim)[0].n;
@@ -117,10 +154,12 @@ export class Store {
     const pending = this.rows('SELECT COUNT(*) AS n FROM q WHERE done = 0')[0].n;
     if (!pending) return null;
     if (this.paused()) return now + PAUSED_WAKE_MS;
+    const until = { bot: this.breaker().until, bridge: this.breaker('bridge').until };
     let w = Infinity;
-    for (const c of this.chats()) { const h = this.head(c); if (h && h.next_at < w) w = h.next_at; }
-    const b = this.breaker();
-    if (b.until > w) w = b.until;
+    for (const c of this.chats()) {
+      const h = this.head(c);
+      if (h) w = Math.min(w, Math.max(h.next_at, until[h.target]));
+    }
     const oldest = this.rows('SELECT MIN(recv) AS r FROM q WHERE done = 0')[0].r;
     return Math.min(w, oldest + MAX_AGE_MS);
   }
@@ -133,63 +172,147 @@ export class Store {
       oldest_age_s: p.n ? Math.max(0, Math.floor((now - p.r) / 1000)) : 0,
       recovered_24h: sum('rec'),
       failed_24h: sum('fail'),
+      gas_receipt_missing_24h: sum('gas-receipt-missing'),
+      destination_mismatch_24h: sum('destination-mismatch'),
       paused: this.paused(),
     };
   }
 }
 
-/* یک دور تحویل. هر چت پشت سر هم (سر صف اول)، چند چت هم‌زمان. اولین شکست دور را می‌بندد و قطع‌کن سراسری را می‌زند
-   تا در قطعی طولانی اپس‌اسکریپت هر بار فقط یک تلاش برود؛ اولین تحویل موفق بعد از آن همه را بیدار می‌کند. */
+/* ترتیب هر چت مستقل از مقصد حفظ می‌شود. در زمان بازگشت هر مقصد، فقط یک درخواست آمادگی آن را می‌سنجد. */
 export async function drain(store, forward, now = Date.now, conc = 4) {
   const res = { sent: 0, failed: 0, expired: store.expire(now()) };
   if (store.paused()) return res;
-  if (store.breaker().until > now()) return res;
-  const chats = store.chats();
-  let broken = false, i = 0;
-  const lane = async () => {
-    while (!broken && i < chats.length) {
-      const chat = chats[i++];
-      while (!broken) {
-        const h = store.head(chat);
-        if (!h || h.next_at > now()) break;
-        const r = await forward(h);
-        const t = now();
-        if (r.ok) {
-          store.delivered(h, t); res.sent++;
-          if (store.breaker().fails) { store.setBreaker(0, 0); store.wakeAll(t); }
-        } else {
-          store.failed(h, t, r); res.failed++;
-          const f = store.breaker().fails + 1;
-          store.setBreaker(f, t + backoff(f));
-          broken = true;
+  const states = {
+    bot: { ...store.breaker(), active: 0, failed: false, ready: [], next: 0 },
+    bridge: { ...store.breaker('bridge'), active: 0, failed: false, ready: [], next: 0 },
+  };
+  const queueHead = (chat) => {
+    const head = store.head(chat);
+    if (head && head.next_at <= now()) states[head.target].ready.push(head);
+  };
+  for (const chat of store.chats()) queueHead(chat);
+
+  const send = async (head, state, probe) => {
+    let result;
+    try { result = await forward(head); }
+    catch { result = { ok: false, code: 0, err: 'destination unavailable', unc: true }; }
+    const time = now();
+    if (result.ok) {
+      store.delivered(head, time); res.sent++;
+      if (probe) {
+        state.fails = 0;
+        state.until = 0;
+        store.setBreaker(0, 0, head.target);
+      }
+      queueHead(head.chat);
+      return;
+    }
+    const destinationBackoff = ![400, 409, 422].includes(result.code);
+    store.failed(head, time, result, destinationBackoff); res.failed++;
+    if (!destinationBackoff) return;
+    state.failed = true;
+    state.fails++;
+    state.until = Math.max(state.until, time + Math.max(backoff(state.fails), result.retryAfterMs || 0));
+    store.setBreaker(state.fails, state.until, head.target);
+  };
+
+  const inFlight = new Set();
+  try {
+    for (;;) {
+      for (const state of Object.values(states)) {
+        const probe = state.fails > 0;
+        const limit = probe ? 1 : Math.max(1, conc);
+        while (!state.failed && state.until <= now() && state.active < limit && state.next < state.ready.length) {
+          const head = state.ready[state.next++];
+          state.active++;
+          const job = send(head, state, probe).finally(() => { state.active--; inFlight.delete(job); });
+          inFlight.add(job);
         }
       }
+      if (!inFlight.size) break;
+      await Promise.race(inFlight);
     }
-  };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(conc, chats.length)) }, lane));
+  } finally { await Promise.allSettled(inFlight); }
   return res;
 }
 
-/* فرستادن یک آپدیت به اپس‌اسکریپت با رمز ?t= (همان TG_HOOK_SECRET بات). ۲xx و ۳xx (ریدایرکت echo اپس‌اسکریپت) یعنی رسید.
+/* فرستادن یک آپدیت به اپس‌اسکریپت با رمز ?t= (همان TG_HOOK_SECRET بات). پاسخ موفق یا نشانی خروجی Content Service نشانهٔ رسیدن درخواست است.
    rt: شمار تلاش‌های قبلی · unc=1: تلاش قبلی با مهلت یا خطای شبکه تمام شد و شاید بات آن را پردازش کرده باشد. */
-export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25000) {
+export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25000, requireReceipt = false) {
   if (!url || !secret) return { ok: false, code: 0, err: 'no-config', unc: false };
   const u = new URL(url);
   u.searchParams.set('t', secret);
   if (item.tries) u.searchParams.set('rt', String(item.tries));
   if (item.unc) u.searchParams.set('unc', '1');
+  const telegramId = requireReceipt && /^tg:\d+$/.test(item.k || '') ? Number(item.k.slice(3)) : null;
+  const receipt = telegramId === null ? null : { updateId: telegramId, nonce: crypto.randomUUID() };
+  if (receipt) u.searchParams.set('relay_receipt', receipt.nonce);
+  return postInbound(u.toString(), { 'content-type': 'application/json' }, item.body, timeoutMs, fetchFn, true, receipt);
+}
+
+export async function forwardBridge(endpoint, secret, item, fetchFn = fetch, timeoutMs = 25000) {
+  if (!URL.canParse(endpoint) || !secret) return { ok: false, err: 'no-bridge-config' };
+  const url = new URL(endpoint);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    return { ok: false, err: 'bad-bridge-url' };
+  }
+  return postInbound(url.href, { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    item.body, timeoutMs, fetchFn, false);
+}
+
+async function postInbound(url, headers, body, timeoutMs, fetchFn, acceptAppsScriptRedirect, receipt = null) {
   const ac = new AbortController();
   const tm = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const r = await fetchFn(u.toString(), {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: item.body, redirect: 'manual', signal: ac.signal,
+    const r = await fetchFn(url, {
+      method: 'POST', headers, body, redirect: 'manual', signal: ac.signal,
     });
-    try { if (r.body && r.body.cancel) await r.body.cancel(); } catch (e) { /* بدنه لازم نیست */ }
-    const ok = r.status >= 200 && r.status < 400;
-    return { ok, code: r.status, err: ok ? '' : 'http ' + r.status, unc: false };
+    const redirect = r.status >= 300 && r.status < 400;
+    const contentLocation = acceptAppsScriptRedirect && (r.status === 302 || r.status === 303)
+      ? r.headers.get('location') : null;
+    const contentUrl = contentLocation && URL.canParse(contentLocation) ? new URL(contentLocation) : null;
+    const googleContent = contentUrl?.origin === 'https://script.googleusercontent.com'
+      && !contentUrl.username && !contentUrl.password;
+    const ok = r.ok || googleContent;
+    if (ok && receipt) {
+      if (googleContent) await r.body?.cancel();
+      const response = googleContent ? await fetchFn(contentUrl.href, {
+        method: 'GET', redirect: 'manual', signal: ac.signal,
+      }) : r;
+      const confirmed = await matchesAppsScriptReceipt(response, receipt);
+      return { ok: confirmed, code: response.status, err: confirmed ? '' : MISSING_GAS_RECEIPT,
+        unc: !confirmed, retryAfterMs: 0 };
+    }
+    try { await r.body?.cancel(); } catch (e) { /* بدنه لازم نیست */ }
+    const after = Number(r.headers.get('retry-after'));
+    const retryAfterMs = r.status === 429 && Number.isFinite(after) && after > 0 ? Math.min(DAY_MS, after * 1000) : 0;
+    return { ok, code: r.status, err: ok ? '' : redirect ? 'unexpected redirect' : 'http ' + r.status,
+      unc: acceptAppsScriptRedirect && redirect && !ok, retryAfterMs };
   } catch (e) {
     return { ok: false, code: 0, err: ac.signal.aborted ? 'timeout' : 'net', unc: true };
   } finally { clearTimeout(tm); }
+}
+
+async function matchesAppsScriptReceipt(response, expected) {
+  const reader = response.body?.getReader();
+  if (!reader) return false;
+  try {
+    if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) return false;
+    const decoder = new TextDecoder();
+    let text = '', size = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 1024) return false;
+      text += decoder.decode(value, { stream: true });
+    }
+    const data = JSON.parse(text + decoder.decode());
+    return data?.receipt === 'telegram-v1' && data.updateId === expected.updateId && data.nonce === expected.nonce;
+  } catch {
+    return false;
+  } finally { await reader.cancel().catch(() => {}); }
 }
 
 /* مقایسهٔ زمان‌ثابت روی هش SHA-256 هر دو (مثل tgSafeEq_ بات) */

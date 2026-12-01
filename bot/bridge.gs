@@ -35,7 +35,28 @@ function brBkKeepInfo_() {
     return 'درایو ' + g(u) + ' از ' + (l > 0 ? g(l) : '∞') + ' گیگ · نگه‌داشت پشتیبان ' + brBkKeep_(u, l) + ' پرونده'; } catch (e) { return 'جای درایو خوانده نشد'; }
 }
 var BR_BK_SKEW_MS = 10 * 60000;
-var BR_HANDOFF_URL = 'https://bridge.tajrobeh.life/auth/telegram/handoff#t=';
+var BR_ORIGIN_DEF = 'https://bridge.tajrobeh.life';
+var BR_HANDOFF_URL = BR_ORIGIN_DEF + '/auth/telegram/handoff#t=';
+cfg_('BRIDGE_PILOT_ORIGIN', '');
+
+function brPilotOrigin_() {
+  var setting = String(cfg_('BRIDGE_PILOT_ORIGIN', '') || '').trim();
+  if (!setting) return null;
+  var match = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([0-9]{1,5}))?\/?$/i.exec(setting);
+  if (!match || match[1].length > 253) return '';
+  var host = match[1].toLowerCase();
+  var port = match[2] ? Number(match[2]) : 443;
+  if (port < 1 || port > 65535 || 'https://' + host === BR_ORIGIN_DEF) return '';
+  return 'https://' + host + (port === 443 ? '' : ':' + port);
+}
+
+function brScopedUrl_(defaultUrl, override) {
+  var pilot = brPilotOrigin_();
+  if (pilot === null) return override || defaultUrl;
+  if (!pilot) return '';
+  if (override) return override.indexOf(pilot + '/') === 0 ? override : '';
+  return pilot + defaultUrl.slice(BR_ORIGIN_DEF.length);
+}
 var BR_TTL_S = 180;
 /* v170.110 (E46، تصمیم لین A): راز handoff از توکن بات ساخته می‌شود، نه تصادفی؛ هیچ آدمی راز جابه‌جا نمی‌کند.
    راز = base64url بی پرکننده از HMAC-SHA256(کلید = توکن بات به UTF-8، متن = BR_HANDOFF_LABEL). پل همین را می‌سازد (K222).
@@ -57,7 +78,7 @@ var BR_SEC_LABEL = 'tajrobeh-bridge-telegram-mirror-v1';
 function brTgUrl_() {
   var v = String(cfg_('BRIDGE_TG_URL', '') || '').trim();
   if (/^(off|0|خاموش)$/i.test(v)) return '';
-  return v || BR_TG_URL_DEF;
+  return brScopedUrl_(BR_TG_URL_DEF, v);
 }
 /* راز سربرگ بی دست انسان (E36 بند ۳): اگر صندوق رازی نداده، HMAC-SHA256 با کلید توکن همین بات روی BR_SEC_LABEL (۶۴ رقم هگز).
    پل توکن همین بات را دارد (پاسخ آزمایشی را با آن می‌فرستد)، پس همین مقدار را خودش می‌سازد؛ با عوض شدن توکن هر دو سو با هم عوض می‌شوند */
@@ -85,7 +106,7 @@ function brMirrorPost_(url, raw, sec) {
 }
 var BR_MIRROR_Q_MAX_LEN = 3000;
 /** از doPost بعد از tgHandle؛ خروجی: true اگر رونوشت رفت. v170.109: شکست موقت (۴۲۹، ۵xx، شبکه) در صف مشترک پل می‌ماند */
-function brMirror_(raw, u) {
+function brMirror_(raw, u, relayRetains) {
   var chat = '', url = '', sec = '';
   try {
     chat = brChatOf_(u);
@@ -95,9 +116,9 @@ function brMirror_(raw, u) {
     var c = brMirrorPost_(url, raw, sec);
     if (c < 300) return true;
     try { Logger.log('brMirror_: پل HTTP ' + c); } catch (eL) {}
-    if (c === 429 || c >= 500) brOutQueue_({ t: 'tg', b: raw });
+    if (!relayRetains && (c === 429 || c >= 500)) brOutQueue_({ t: 'tg', b: raw });
     return false;
-  } catch (e) { try { Logger.log('brMirror_: ' + String(e.message || e).slice(0, 120)); } catch (e2) {} if (url && sec) brOutQueue_({ t: 'tg', b: raw }); return false; }
+  } catch (e) { try { Logger.log('brMirror_: ' + String(e.message || e).slice(0, 120)); } catch (e2) {} if (!relayRetains && url && sec) brOutQueue_({ t: 'tg', b: raw }); return false; }
 }
 
 /* ───── پشتیبان (E31) ───── */
@@ -199,48 +220,252 @@ function brToken_(tid, ph) {
   var payload = brB64_(JSON.stringify(p));
   return payload + '.' + brB64_(Utilities.computeHmacSha256Signature(payload, sec));
 }
-function brUrl_(tid) { var t = brToken_(tid); return t ? BR_HANDOFF_URL + t : ''; }
+function brUrl_(tid) { var url = brScopedUrl_(BR_HANDOFF_URL); var t = url && brToken_(tid); return t ? url + t : ''; }
 
 /* ───── ۴) لید تازهٔ بات به پل ───── */
 function brLeadUrl_() {
   var v = String(cfg_('BRIDGE_LEAD_URL', '') || '').trim();
   if (/^(off|0|خاموش)$/i.test(v)) return '';
-  return v || BR_LEAD_URL_DEF;
+  return brScopedUrl_(BR_LEAD_URL_DEF, v);
 }
 /** E40: شکل دقیق public-leads پل (camelCase). fullName اجباری؛ دست‌کم یکی از mobile یا telegramUsername؛ message حداکثر ۵۰۰؛ homepage همیشه خالی (فیلد دام) */
 function brLeadBody_(o, code, chat) {
   var um = String(o.note || '').match(/@([A-Za-z0-9_]{4,32})/);
+  var mobile = tgLatinDigits_(String(o.phone || '').trim());
+  if (mobile.charAt(0) === '@' || (chat && mobile === String(chat))) mobile = '';
   var msg = (code ? '[' + code + '] ' : '') + String(o.firstText || '');
-  return { fullName: String(o.name || '').trim() || 'بدون نام', mobile: String(o.phone || '').trim(), telegramUsername: um ? um[1] : '',
+  var body = { fullName: String(o.name || '').trim().slice(0, 200) || 'بدون نام', mobile: mobile, telegramUsername: um ? um[1] : '',
     message: msg.slice(0, 500), source: 'Bot', homepage: '' };
+  if (/^L-\d{1,16}$/.test(String(code || ''))) body.sourceLeadCode = code;
+  return body;
 }
+cfg_('BRIDGE_NURTURE_SYNC', '');
+cfg_('BRIDGE_LEAD_RECEIPTS', '');
+cfg_('BRIDGE_VERIFIED_TELEGRAM_INTAKE', '');
+
+function brNurtureBooking_(code) {
+  if (String(cfg_('BRIDGE_NURTURE_SYNC', '') || '').trim() !== 'بله') return 'unbooked';
+  return brLeadBookingState_(code);
+}
+
+function brLeadBookingState_(code) {
+  var status = brLeadReceiptState_(code);
+  return status === 'missing' ? 'unknown' : status;
+}
+
+function brLeadReceiptState_(code) {
+  if (!/^L-\d{1,16}$/.test(String(code || ''))) return 'unknown';
+  var url = brScopedUrl_(BR_ORIGIN_DEF + '/api/v2/reception/bot/nurture-booking');
+  if (!url) return 'unknown';
+  if (TG_DRY) return TG_MEM['nu:bridge'] ? TG_MEM['nu:bridge'](code) : 'unknown';
+  var secret = brHandoffSecret_();
+  if (!secret) return 'unknown';
+  var query = 'sourceLeadCode=' + encodeURIComponent(code) + '&nonce=' + encodeURIComponent(Utilities.getUuid());
+  var ts = String(Math.floor(lgNow_() / 1000));
+  var headers = {
+    'Tajrobeh-Timestamp': ts,
+    'Tajrobeh-Signature': brSign_('reception-bot-nurture-booking.v1:' + ts + ':' + query, secret)
+  };
+  try {
+    var response = UrlFetchApp.fetch(url + '?' + query,
+      { method: 'get', headers: headers, muteHttpExceptions: true, followRedirects: false });
+    if (response.getResponseCode() !== 200) return 'unknown';
+    var outcome = JSON.parse(response.getContentText());
+    if (outcome.known === false && outcome.booked === false) return 'missing';
+    return outcome.known !== true || typeof outcome.booked !== 'boolean' ? 'unknown' : outcome.booked ? 'booked' : 'unbooked';
+  } catch (e) { return 'unknown'; }
+}
+
 /** یک POST امضاشده؛ خروجی کد HTTP (در آزمون از TG_MEM) */
 function brLeadPost_(url, body, sec) {
   var ts = String(Math.floor(lgNow_() / 1000));
   var h = { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_('reception-public-lead.v1:' + ts + ':' + body, sec) };   /* v170.114: قرارداد لین D (E55) */
   if (TG_DRY) { (TG_MEM['br:leads'] = TG_MEM['br:leads'] || []).push({ url: url, body: body, h: h }); var q = TG_MEM['br:leadCodes']; return Number(q && q.length ? q.shift() : (TG_MEM['br:leadCode'] || 200)); }
   var r = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', payload: body, headers: h, muteHttpExceptions: true, followRedirects: false });
-  BR_LAST_TXT = String(r.getContentText() || '').slice(0, 160);
   return r.getResponseCode();
 }
-var BR_LAST_TXT = '';
 /** وضعیت یک‌جا در یک کلید (BRL): شمار امروز و صف ۴۲۹. جای کلیدهای روزانهٔ BRL:<روز> v170.107 */
 function brLeadState_(v) {
   if (v !== undefined) { lgProp_('BRL', JSON.stringify(v)); return v; }
   var day = Utilities.formatDate(new Date(lgNow_()), TG_TZ, 'yyyy-MM-dd'), c = {};
   try { c = JSON.parse(lgProp_('BRL') || '{}') || {}; } catch (e) {}
-  if (c.day !== day) c = { day: day, ok: 0, fail: 0, ln: 0, q: c.q || [] };
+  if (c.day !== day) c = { day: day, ok: 0, confirmed: 0, fail: 0, ln: 0, q: c.q || [] };
   c.q = c.q || []; return c;
 }
 var BR_LEAD_Q_MAX = 8;
-/** صف مشترک پل (لید ۴۲۹ و رونوشت آپدیت ناموفق): رشته = بدنهٔ لید؛ {t:'tg', b} = آپدیت خام. پر شود، قدیمی‌ترین شکست شمرده می‌شود */
+/** صف مشترک پل. مدخل لید دارای کد تا تعیین تکلیف با مدخل قدیمی یا رونوشت جایگزین نمی‌شود. */
 function brOutQueue_(it) {
   try {
     if (it && it.t === 'tg' && String(it.b || '').length > BR_MIRROR_Q_MAX_LEN) return false;
-    var st = brLeadState_(); st.q.push(it);
-    if (st.q.length > BR_LEAD_Q_MAX) { st.q.shift(); st.fail++; }
+    var st = brLeadState_();
+    if (it && it.t === 'lead' && st.q.some(function (entry) { return entry && entry.t === 'lead' && entry.code === it.code; })) return true;
+    if (st.q.length >= BR_LEAD_Q_MAX) {
+      var replace = st.q.findIndex(function (entry) { return !entry || entry.t !== 'lead'; });
+      if (replace < 0) return false;
+      st.q.splice(replace, 1);
+      st.fail++;
+    }
+    st.q.push(it);
     brLeadState_(st); return true;
   } catch (e) { return false; }
+}
+function brLeadReceiptEnabled_() {
+  return String(cfg_('BRIDGE_LEAD_RECEIPTS', '') || '').trim() === 'بله';
+}
+
+var BR_LEAD_DELIVERY_HEAD = 'وضعیت ارسال به بریج';
+var BR_VERIFIED_LEAD_HEAD = 'درخواست تأییدشدهٔ تلگرام برای بریج';
+var BR_VERIFIED_LEAD_URL = 'https://bridge.tajrobeh.life/api/v2/reception/bot/verified-telegram-leads';
+var BR_VERIFIED_LEAD_PURPOSE = 'reception-verified-telegram-lead.v1:';
+var BR_LEAD_PENDING = 'منتظر بریج|0|0';
+var BR_LEAD_CONFIRMED = 'تأیید در بریج';
+var BR_LEAD_SHEET_BATCH = 4;
+
+function brLeadHandoffReady_(chat) {
+  try {
+    var row = tgFindLead_(chat);
+    if (row < 2) return false;
+    var sheet = tgSS_().getSheetByName(TG_LEADS);
+    var noteIndex = 12;
+    var deliveryIndex = tgLeadHeadMap_(sheet)[BR_LEAD_DELIVERY_HEAD];
+    if (deliveryIndex === undefined || deliveryIndex <= noteIndex) return false;
+    var width = deliveryIndex - noteIndex + 1;
+    var fields = sheet.getRange(row, noteIndex + 1, 1, width).getValues()[0];
+    return tgLeadChat_(fields[0]) === String(chat) && fields[width - 1] === BR_LEAD_CONFIRMED;
+  } catch (e) { return false; }
+}
+
+function brLeadTracked_(note) {
+  return brLeadReceiptEnabled_() && /chat_id: (\d+)/.test(String(note || ''));
+}
+
+function brVerifiedLeadEnabled_() {
+  return String(cfg_('BRIDGE_VERIFIED_TELEGRAM_INTAKE', '') || '').trim() === 'بله';
+}
+
+function brVerifiedLeadSnapshot_(lead) {
+  if (!brVerifiedLeadEnabled_()) return '';
+  var chat = lead.verifiedTelegramChatId;
+  var origin = lead.source === 'Telegram bot' ? 'Bot' : lead.source === 'Telegram mini app' ? 'MiniApp' : '';
+  if (!origin || !Number.isSafeInteger(chat) || chat <= 0) return '';
+  var publicIntake = brLeadBody_(lead, '', chat);
+  if (publicIntake.mobile || publicIntake.telegramUsername) return '';
+  return JSON.stringify({
+    telegramChatId: chat, fullName: publicIntake.fullName, origin: origin,
+    message: String(lead.firstText || '').trim().slice(0, 500)
+  });
+}
+
+function brVerifiedLeadSend_(job, secret, pending) {
+  if (!brVerifiedLeadEnabled_()) return pending;
+  var url = brScopedUrl_(BR_VERIFIED_LEAD_URL);
+  if (!url) return pending;
+  try {
+    var snapshot = JSON.parse(job.verified);
+    if (!snapshot || !Number.isSafeInteger(snapshot.telegramChatId) || snapshot.telegramChatId <= 0 ||
+        typeof snapshot.fullName !== 'string' || !['Bot', 'MiniApp'].includes(snapshot.origin) || typeof snapshot.message !== 'string') {
+      return 'نیاز به بررسی|دادهٔ ثبت تلگرام';
+    }
+    var body = JSON.stringify({ sourceLeadCode: job.code, telegramChatId: snapshot.telegramChatId,
+      fullName: snapshot.fullName, origin: snapshot.origin, message: snapshot.message });
+    var ts = String(Math.floor(lgNow_() / 1000));
+    var headers = { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(BR_VERIFIED_LEAD_PURPOSE + ts + ':' + body, secret) };
+    var status, content;
+    if (TG_DRY) {
+      (TG_MEM['br:verifiedRequests'] = TG_MEM['br:verifiedRequests'] || []).push({ url: url, body: body, headers: headers });
+      var test = TG_MEM['br:verifiedResponse'] || {};
+      status = test.status; content = test.content;
+    } else {
+      var response = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', payload: body,
+        headers: headers, muteHttpExceptions: true, followRedirects: false });
+      status = response.getResponseCode(); content = response.getContentText();
+    }
+    if (status === 400 || status === 409 || status === 422) return 'نیاز به بررسی|HTTP ' + status;
+    if (status !== 200) return pending;
+    var receipt = JSON.parse(content);
+    if (receipt && receipt.sourceLeadCode === job.code && typeof receipt.leadId === 'string' &&
+        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receipt.leadId) &&
+        receipt.leadId !== '00000000-0000-0000-0000-000000000000') return BR_LEAD_CONFIRMED;
+  } catch (e) {}
+  return pending;
+}
+
+function brLeadDeliveryState_(value) {
+  var parts = /^منتظر بریج\|(\d+)\|(\d+)(?:\|[a-zA-Z0-9-]+)?$/.exec(String(value || ''));
+  return parts ? { due: Number(parts[1]), attempts: Number(parts[2]) } : null;
+}
+
+function brLeadSheetRetry_(job, url, secret) {
+  var delay = Math.min(60, 5 * Math.pow(2, Math.min(4, job.attempts))) * 60000;
+  var pending = 'منتظر بریج|' + (lgNow_() + delay) + '|' + (job.attempts + 1);
+  if (job.verified) return brVerifiedLeadSend_(job, secret, pending);
+  var lookup = brLeadReceiptState_(job.code);
+  if (lookup === 'booked' || lookup === 'unbooked') return BR_LEAD_CONFIRMED;
+  if (lookup !== 'missing') return pending;
+
+  var body = brLeadBody_(job.lead, job.code, job.chat);
+  if (!body.mobile && !body.telegramUsername) return 'نیاز به بررسی|اطلاعات تماس';
+  var status;
+  try { status = brLeadPost_(url, JSON.stringify(body), secret); } catch (e) { return pending; }
+  if (status === 400 || status === 422) return 'نیاز به بررسی|HTTP ' + status;
+  return pending;
+}
+
+/* صف روی خود سطر لید است. قفل فقط برای برداشتن کار و ثبت وضعیت گرفته می‌شود. */
+function brLeadSheetTick_() {
+  if (TG_DRY || !brLeadReceiptEnabled_()) return 0;
+  var url = brLeadUrl_(), secret = brHandoffSecret_();
+  if (!url || !secret) return 0;
+  var lock = tgLock_();
+  if (!lock.tryLock(1000)) return 0;
+  var jobs = [];
+  try {
+    var sh = tgSS_().getSheetByName(TG_LEADS), last = sh.getLastRow();
+    if (last < 2) return 0;
+    var column = tgLeadCol_(BR_LEAD_DELIVERY_HEAD);
+    var verifiedColumn = tgLeadHeadMap_(sh)[BR_VERIFIED_LEAD_HEAD];
+    var now = lgNow_();
+    var pending = sh.getRange(2, column, last - 1, 1).getValues();
+    for (var i = 0; i < pending.length && jobs.length < BR_LEAD_SHEET_BATCH; i++) {
+      var state = brLeadDeliveryState_(pending[i][0]);
+      if (!state || state.due > now) continue;
+      var row = i + 2, cell = sh.getRange(row, column);
+      var values = sh.getRange(row, 1, 1, 13).getValues()[0];
+      var code = tgLeadCode_(row);
+      if (!/^L-\d{1,16}$/.test(code)) continue;
+      var lease = 'منتظر بریج|' + (now + 10 * 60000) + '|' + state.attempts + '|' + Utilities.getUuid();
+      cell.setValue(lease);
+      var verified = verifiedColumn === undefined ? '' : sh.getRange(row, verifiedColumn + 1).getValue();
+      jobs.push({ cell: cell, lease: lease, code: code, attempts: state.attempts, chat: tgLeadChat_(values[12]), verified: verified,
+        lead: { name: values[3], phone: values[5], firstText: values[7], note: values[12] } });
+    }
+    if (jobs.length) SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+
+  var confirmed = 0;
+  jobs.forEach(function (job) {
+    var next = brLeadSheetRetry_(job, url, secret);
+    if (!lock.tryLock(1000)) return;
+    try {
+      if (String(job.cell.getValue()) !== job.lease) return;
+      job.cell.setValue(next);
+      SpreadsheetApp.flush();
+      if (next === BR_LEAD_CONFIRMED) confirmed++;
+    } finally { lock.releaseLock(); }
+  });
+  return confirmed;
+}
+
+/** بستن تلاش فقط پس از دیدن مرجع پایدار؛ 2xx فرم عمومی به‌تنهایی این شاهد را ندارد. */
+function brLeadAttempt_(url, body, sec, code, verify) {
+  var track = code && brLeadReceiptEnabled_();
+  var status;
+  try { status = brLeadPost_(url, body, sec); } catch (e) { status = 0; }
+  if (!track) return status >= 200 && status < 300 ? 'ok' : status === 429 ? 'later' : 'fail';
+  if (verify && brLeadBookingState_(code) !== 'unknown') return 'confirmed';
+  return status === 429 || status === 0 || status >= 500 || (status >= 200 && status < 300) ? 'later' : 'fail';
 }
 /** خروجی: 'ok' | 'skip' | 'fail' | 'later' (۴۲۹: در صف، تیک بعدی دوباره). هرگز خطا بالا نمی‌دهد. */
 function brLeadPush_(o, row) {
@@ -248,26 +473,47 @@ function brLeadPush_(o, row) {
     var mm = String(o && o.note || '').match(/chat_id: (\d+)/);
     var web = !mm && String(o && o.channel || '') === 'فرم سایت';   /* v170.113 (E42، E53): لید فرم سایت هم به پل */
     if (!mm && !web) return 'skip';   /* واتس‌اپ و بقیه: هنوز نه */
+    if (row && brLeadTracked_(o.note)) return 'later';
     var url = brLeadUrl_(), sec = brHandoffSecret_();
     if (!url || !sec) return 'skip';
     var code = ''; try { code = row && typeof row === 'number' && typeof tgLeadCode_ === 'function' ? tgLeadCode_(row) : ''; } catch (eC) {}
     var b = brLeadBody_(o, code, mm ? mm[1] : '');
-    if (web) { b.source = 'Website'; b.telegramUsername = ''; if (!b.mobile) return 'skip'; }   /* فرم سایت: موبایل اجباری */
+    if (web) { b.source = 'Website'; b.telegramUsername = ''; delete b.sourceLeadCode; if (!b.mobile) return 'skip'; }   /* فرم سایت: موبایل اجباری */
     if (!b.mobile && !b.telegramUsername) return 'skip';   /* پل بی موبایل و یوزرنیم ۴۰۰ می‌دهد */
-    var body = JSON.stringify(b), okc = brLeadPost_(url, body, sec), st = brLeadState_();
-    var res = okc >= 200 && okc < 300 ? 'ok' : okc === 429 ? 'later' : 'fail';
-    if (res !== 'ok') { try { Logger.log('brLeadPush_: پل HTTP ' + okc); } catch (eL) {} }
-    if (res === 'later') brOutQueue_(body); else { st[res]++; brLeadState_(st); }
+    var body = JSON.stringify(b), res = brLeadAttempt_(url, body, sec, b.sourceLeadCode);
+    if (res === 'later') {
+      if (brOutQueue_(b.sourceLeadCode && brLeadReceiptEnabled_() ? { t: 'lead', b: body, code: b.sourceLeadCode } : body)) return res;
+      res = 'fail';
+    }
+    var st = brLeadState_();
+    st[res] = (st[res] || 0) + 1;
+    brLeadState_(st);
     return res;
   } catch (e) { try { Logger.log('brLeadPush_: ' + String(e.message || e).slice(0, 120)); } catch (e2) {} try { var s2 = brLeadState_(); s2.fail++; brLeadState_(s2); } catch (e3) {} return 'fail'; }
 }
-/** از tgTick5 (هر ۳۰ دقیقه): صف مشترک پل را به ترتیب دوباره می‌فرستد؛ با ۴۲۹ یا ۵xx تازه می‌ایستد. خروجی: شمار لیدهای رسیده */
+/** از tgTick5: در هر دور هر مدخل را حداکثر یک بار بررسی می‌کند. */
 function brLeadRetryTick_() {
   var st = brLeadState_(); if (!st.q.length) return 0;
   var n = 0;
-  while (st.q.length) {
+  for (var remaining = st.q.length; remaining > 0 && st.q.length; remaining--) {
     var it = st.q[0], tg = it && typeof it === 'object' && it.t === 'tg', sch = it && typeof it === 'object' && it.t === 'sch', c;
     var url = tg ? brTgUrl_() : sch ? brSchUrl_() : brLeadUrl_(), sec = tg ? brSecret_() : sch ? brSchSecret_() : brHandoffSecret_();
+    if (it && it.t === 'lead') {
+      if (!url || !sec || !brLeadReceiptEnabled_()) {
+        st.q.push(st.q.shift());
+        continue;
+      }
+      var res = brLeadBookingState_(it.code) !== 'unknown'
+        ? 'confirmed' : brLeadAttempt_(url, it.b, sec, it.code, true);
+      if (res === 'later') {
+        st.q.push(st.q.shift());
+        continue;
+      }
+      st.q.shift();
+      st[res] = (st[res] || 0) + 1;
+      if (res === 'confirmed') n++;
+      continue;
+    }
     if (!url || !sec) { st.q.shift(); continue; }   /* خاموش شد: دور ریخته می‌شود */
     try { c = tg ? brMirrorPost_(url, it.b, sec) : sch ? brSchPost_(url, it.b, sec) : brLeadPost_(url, it, sec); } catch (e) { c = 0; }
     if (sch && (c === 429 || c === 0 || c >= 500)) break;
@@ -392,7 +638,12 @@ function brFeedTick_() {
   return 'push ' + code;
 }
 var BR_SLOTS_URL_DEF = 'https://bridge.tajrobeh.life/api/v2/legacy/bot-slots/intake';   /* E65 */
-function brSlotsUrl_() { var u = String(cfg_('BRIDGE_SLOTS_URL', '') || '').trim(); if (/^(off|0|خاموش)$/i.test(u)) return ''; if (!u) return BR_SLOTS_URL_DEF; return /^https:\/\/bridge\.tajrobeh\.life\//.test(u) ? u : ''; }
+function brSlotsUrl_() {
+  var u = String(cfg_('BRIDGE_SLOTS_URL', '') || '').trim();
+  if (/^(off|0|خاموش)$/i.test(u)) return '';
+  if (brPilotOrigin_() === null && u && u.indexOf(BR_ORIGIN_DEF + '/') !== 0) return '';
+  return brScopedUrl_(BR_SLOTS_URL_DEF, u);
+}
 /** یک‌بارهٔ خودکار v170.119 (E64، فقط‌خواندنی): زمان ساخت خوراک، و درخواست‌های پل تا الان */
 function brV170119Stat() {
   var h0 = {}; try { h0 = JSON.parse(lgProp_('BRF') || '{}') || {}; } catch (e) {}
@@ -425,7 +676,7 @@ function brTherSlots_() {
    Tajrobeh-Intake-Secret = base64url(HMAC-SHA256(کلید = راز مشترک بات، «tajrobeh-school-intake-v1»)). راز از بات بیرون نمی‌رود.
    تنظیم: BRIDGE_SCH_URL (off خاموش)، BRIDGE_SCH_FORMS (پیش‌فرض 19). شکست یا ۴۲۹ در صف مشترک BRL (t:'sch') می‌ماند. */
 var BR_SCH_URL_DEF = 'https://bridge.tajrobeh.life/api/v2/school/course-registrations/intake';
-function brSchUrl_() { var u = String(cfg_('BRIDGE_SCH_URL', '') || '').trim(); if (u === 'off') return ''; return /^https:\/\/bridge\.tajrobeh\.life\//.test(u) ? u : BR_SCH_URL_DEF; }
+function brSchUrl_() { var u = String(cfg_('BRIDGE_SCH_URL', '') || '').trim(); if (u === 'off' || brPilotOrigin_() !== null) return ''; return /^https:\/\/bridge\.tajrobeh\.life\//.test(u) ? u : BR_SCH_URL_DEF; }
 function brSchSecret_() { var s = brHandoffSecret_(); return s ? brB64_(Utilities.computeHmacSha256Signature('tajrobeh-school-intake-v1', s)) : ''; }
 function brSchForms_() { return String(cfg_('BRIDGE_SCH_FORMS', '') || '19').split(/[\s,،]+/).filter(Boolean); }
 function brSchPost_(url, body, sec) {
@@ -469,7 +720,7 @@ function brLinkCount_() { var st = brLeadState_(); st.ln = (st.ln || 0) + 1; brL
 function brLeadNightLine_() {
   var c = brLeadState_();
   var inv = 0; try { inv = Object.keys(JSON.parse(lgProp_('LG_INV') || '{}')).length; } catch (e2) {}
-  return '🌉 پل امروز: ' + tgFa_(c.ok || 0) + ' لید بات رسید' + (c.fail ? '، ' + tgFa_(c.fail) + ' شکست' : '') + (c.q.length ? '، ' + tgFa_(c.q.length) + ' در صف ۴۲۹' : '') + ' · پیوند «ورود به تجربه» امروز: ' + tgFa_(c.ln || 0) + ' · دعوت تا امروز: ' + tgFa_(inv) + ' درمانگر' + (c.sch ? ' · ثبت مدرسه به پل: ' + tgFa_(c.sch.ok || 0) + (c.sch.fail ? '، ' + tgFa_(c.sch.fail) + ' شکست' : '') : '');
+  return '🌉 پل امروز: ' + tgFa_(c.ok || 0) + ' پاسخ موفق API لید' + (c.confirmed ? '، ' + tgFa_(c.confirmed) + ' لید تأییدشده با کد' : '') + (c.fail ? '، ' + tgFa_(c.fail) + ' شکست' : '') + (c.q.length ? '، ' + tgFa_(c.q.length) + ' در صف تلاش مجدد' : '') + ' · پیوند «ورود به تجربه» امروز: ' + tgFa_(c.ln || 0) + ' · دعوت تا امروز: ' + tgFa_(inv) + ' درمانگر' + (c.sch ? ' · پاسخ موفق API مدرسه: ' + tgFa_(c.sch.ok || 0) + (c.sch.fail ? '، ' + tgFa_(c.sch.fail) + ' شکست' : '') : '');
 }
 function brTests() {
   var log = [], fail = 0;
@@ -515,8 +766,9 @@ function brTests() {
     TG_MEM['br:mirrorCode'] = 200; var nM = TG_MEM['br:mirror'].length;
     ok('تیک: پل برگشت، همان بدنهٔ خام با سربرگ راز می‌رود و صف خالی', brLeadRetryTick_() === 0 && brLeadState_().q.length === 0 && TG_MEM['br:mirror'].length === nM + 1 &&
       TG_MEM['br:mirror'][nM].raw === raw1 && !!TG_MEM['br:mirror'][nM].h[BR_MIRROR_HDR]);
-    ok('doPost پاسخ بات را فقط با brMuted_ کنار می‌گذارد', /brMuted_\(body\)[\s\S]{0,80}tgHandle\(body\)/.test(String(doPost)));
-    ok('doPost بعد از پاسخ بات رونوشت می‌فرستد و مسیر پشتیبان دارد', /tgHandle\(body\);[\s\S]{0,200}brMirror_\(raw, body\)/.test(String(doPost)) && /bridge_backup/.test(String(doPost)));
+    ok('doPost پاسخ بات را فقط با brMuted_ کنار می‌گذارد', /brMuted_\(body\)[\s\S]{0,80}tgHandle\(body, receiptRequested\)/.test(String(doPost)));
+    ok('doPost بعد از پاسخ بات رونوشت می‌فرستد و مسیر پشتیبان دارد',
+      /tgHandle\(body, receiptRequested\);[\s\S]*brMirror_\(raw, body, muted && receiptRequested\)/.test(String(doPost)) && /bridge_backup/.test(String(doPost)));
 
     /* پشتیبان */
     var bytes = Utilities.newBlob('پروندهٔ رمزشدهٔ آزمون').getBytes(), b64 = Utilities.base64Encode(bytes);
@@ -624,7 +876,7 @@ var CO_SECTIONS = [
     fix: function (o) { delete o.id; } }
 ];
 function coSec_(s) { for (var i = 0; i < CO_SECTIONS.length; i++) if (CO_SECTIONS[i].s === s) return CO_SECTIONS[i]; return null; }
-function coBase_() { var u = String(cfg_('BRIDGE_CUTOVER_URL', '') || '').trim(); if (/^(off|0|خاموش)$/i.test(u)) return ''; if (!u) return CO_URL_DEF; if (!/^https:\/\/bridge\.tajrobeh\.life\//.test(u)) return ''; return /\/$/.test(u) ? u : u + '/'; }
+function coBase_() { var u = String(cfg_('BRIDGE_CUTOVER_URL', '') || '').trim(); if (/^(off|0|خاموش)$/i.test(u) || brPilotOrigin_() !== null) return ''; if (!u) return CO_URL_DEF; if (!/^https:\/\/bridge\.tajrobeh\.life\//.test(u)) return ''; return /\/$/.test(u) ? u : u + '/'; }
 /** همهٔ خانه‌های تب به‌صورت نمایش هاب (تاریخ همان‌طور که در هاب است)؛ در آزمون از TG_MEM['co:<b>:<t>'] */
 function coGrid_(b, t, raw) {
   if (TG_DRY) return TG_MEM['co:' + (raw ? 'raw:' : '') + b + ':' + t] || null;

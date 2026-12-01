@@ -79,10 +79,18 @@ function doPost(e) {
       if (!secret || !tgSafeEq_(given, secret)) { logError_('webhook secret mismatch', e); return okJson_(); }
       /* v166.29.1: پینگ سلامت از tgWatchdog که از همان مسیر رلهٔ کلادفلر آمده؛ آپدیت تلگرام نیست */
       if (body.tj_ping) { PropertiesService.getScriptProperties().setProperty('TG_RELAY_PONG', String(Date.now())); return okJson_(); }
+      var receiptNonce = String((e && e.parameter && e.parameter.relay_receipt) || '');
+      var receiptRequested = /^[a-f0-9-]{36}$/.test(receiptNonce) && Number.isSafeInteger(body.update_id) && body.update_id >= 0;
       /* v170.103 (E36): «BRIDGE_TEST_MUTE» برای چت‌های آزمایشی پاسخ را به پل می‌سپارد */
-      if (!(typeof brMuted_ === 'function' && brMuted_(body))) tgHandle(body);
+      var muted = typeof brMuted_ === 'function' && brMuted_(body);
+      if (!muted) tgHandle(body, receiptRequested);
       /* v170.99 (E29): رونوشت آپدیت چت‌های آزمایشی به پل؛ بعد از پاسخ بات و هرگز مانع آن نیست */
-      try { if (typeof brMirror_ === 'function') brMirror_(raw, body); } catch (eBr) {}
+      var mirrorAccepted = false;
+      try { if (typeof brMirror_ === 'function') mirrorAccepted = brMirror_(raw, body, muted && receiptRequested); } catch (eBr) {}
+      if (receiptRequested && (!muted || mirrorAccepted)) {
+        return ContentService.createTextOutput(JSON.stringify({ receipt: 'telegram-v1', updateId: body.update_id, nonce: receiptNonce }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
     } else if (body.action === 'assist.ask' && typeof asWeb_ === 'function') {
       /* v170.23.11: رابط وب واحد دستیار (assist.gs)؛ فقط با امضای درست سایت، پاسخ JSON */
       return asWeb_(e, raw, body);
@@ -107,7 +115,7 @@ function doPost(e) {
       handleWebForm_(body);
     }
   } catch (err) {
-    logError_(err, e);
+    logError_(err, receiptRequested ? undefined : e);
   }
   return okJson_();
 }

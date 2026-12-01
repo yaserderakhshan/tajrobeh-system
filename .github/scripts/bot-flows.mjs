@@ -147,6 +147,153 @@ export function runFlows(botDir) {
     b.run(`CacheService.getScriptCache().put('lr123', '2', 21600)`);
     chk('لید: سطر کش‌شدهٔ کهنه دوباره سنجیده می‌شود', b.run('tgFindLead_(123)') === r123);
   }
+  // رسید ورودی پس از کنترل رمز و پذیرش مسیر همان آپدیت
+  {
+    const b = loadBot(botDir);
+    b.run(`var __nonce = 'abcdef01-2345-4678-aaaa-000000000001', __handled = 0, __mirror = false;
+      tgHookSecret_ = function () { return 'synthetic-hook'; };
+      tgHandle = function () { __handled++; };
+      brMuted_ = function () { return false; };
+      brMirror_ = function (raw, body, relayRetains) { return __mirror && relayRetains; };
+      logError_ = function () {};
+      function __post(secret, nonce, body) {
+        return JSON.parse(doPost({ parameter: { t: secret, relay_receipt: nonce },
+          postData: { contents: JSON.stringify(body) } }).getContent());
+      }`);
+    chk('رسید ورودی تلگرام: رمز اشتباه و تماس قدیمی رسید نسخه‌دار نمی‌گیرند', b.run(`
+      __post('wrong', __nonce, { update_id: 9101 }).status === 'ok' && __handled === 0 &&
+      __post('synthetic-hook', '', { update_id: 9101 }).status === 'ok' && __handled === 1
+    `));
+    chk('رسید ورودی تلگرام: همان سری درخواست و آپدیت برمی‌گردد', b.run(`
+      var r = __post('synthetic-hook', __nonce, { update_id: 9102 });
+      r.receipt === 'telegram-v1' && r.updateId === 9102 && r.nonce === __nonce && __handled === 2
+    `));
+    chk('رسید ورودی تلگرام: در حالت واگذاری آزمایشی فقط پس از قبول بریج صادر می‌شود', b.run(`
+      brMuted_ = function () { return true; };
+      var missing = __post('synthetic-hook', __nonce, { update_id: 9103 });
+      __mirror = true;
+      missing.status === 'ok' && __post('synthetic-hook', __nonce, { update_id: 9103 }).receipt === 'telegram-v1' && __handled === 2
+    `));
+  }
+  // رزرو در چت تا زمانی که مینی‌اپ مستقل در پایلوت آماده است
+  {
+    const b = loadBot(botDir); seedFixtures(b);
+    chk('مینی‌اپ: مقصد تولید تا وقتی پایلوت انتخاب نشده در منو می‌ماند', b.run('tgMiniAppUrl_() === TG_APP_URL'));
+    chk('مینی‌اپ پایلوت: مقصد تولید یا تنظیم خالی به رزرو در چت می‌رسد', b.run(
+      "TG_CFG_ = { BRIDGE_PILOT_ORIGIN: 'https://bridge-preview.example.test', TG_PILOT_MINI_APP_URL: TG_APP_URL };" +
+      "var __zones = 0; tgAskZone_ = function () { __zones++; };" +
+      "tgPrivate_({ chat: { id: 7401, type: 'private' }, from: { id: 7401 }, text: '🗓 رزرو سریع وقت' });" +
+      "var __button = tgMiniAppButton_('رزرو'); __zones === 1 && __button.callback_data === 'intro:zone' && !__button.web_app"
+    ));
+    chk('مینی‌اپ پایلوت: نشانی Worker اختصاصی روی دکمهٔ منو قرار می‌گیرد', b.run(
+      "TG_CFG_.TG_PILOT_MINI_APP_URL = 'https://tajrobeh-relay-pilot.sample.workers.dev/mini-app';" +  // pii:ok synthetic account
+      "tgMenu_().keyboard[0][1].web_app.url === TG_CFG_.TG_PILOT_MINI_APP_URL"
+    ));
+  }
+  // درخواست بدون شماره از پیام خصوصی تلگرام و ثبت روی شیت
+  {
+    const b = loadBot(botDir); seedFixtures(b);
+    b.run(`TG_CFG_ = { BRIDGE_LEAD_RECEIPTS: 'بله', BRIDGE_VERIFIED_TELEGRAM_INTAKE: 'بله', BRIDGE_CONTINUE: 'بله' };
+      var __out = []; tgSend_ = function (chat, text, markup) { __out.push([chat, text, markup]); };
+      var __m = { chat: { id: 7401, type: 'private' }, from: { id: 7401, first_name: 'مراجع نمونه' }, text: TG_INTAKE_NO_PHONE };
+      tgPrivate_(__m);`);
+    chk('پذیرش بدون شماره: بدون مرحلهٔ دریافت شماره درخواستی ثبت نمی‌شود',
+      b.run('tgFindLead_(7401)') < 2);
+    b.run(`tgAskPhone_(7401);
+      tgPrivate_({ ...__m, from: { id: 7402 } });
+      tgPrivate_({ ...__m, chat: { id: 7401, type: 'group' } });`);
+    chk('پذیرش بدون شماره: پیام غیرخصوصی یا فرستندهٔ دیگر پرونده ایجاد نمی‌کند',
+      b.run('tgFindLead_(7401)') < 2);
+    chk('پذیرش بدون شماره: قطع موقت ثبت، رسید رله و علامت تکراری نمی‌سازد', b.run(`
+      var __appendLead = tgAppendLead_, __appendCalls = 0;
+      tgHookSecret_ = function () { return 'synthetic-hook'; };
+      logError_ = function () {};
+      tgAppendLead_ = function (lead) {
+        if (++__appendCalls === 1) throw new Error('synthetic sheet interruption');
+        return __appendLead(lead);
+      };
+      function __postIntake() {
+        return JSON.parse(doPost({
+          parameter: { t: 'synthetic-hook', relay_receipt: 'abcdef01-2345-4678-aaaa-000000000002' },
+          postData: { contents: JSON.stringify({ update_id: 9104, message: __m }) }
+        }).getContent());
+      }
+      __postIntake().status === 'ok' && !CacheService.getScriptCache().get('u9104') && tgFindLead_(7401) < 2
+    `));
+    chk('پذیرش بدون شماره: بازپخش پس از رفع خطا ثبت می‌شود و تکرار بعدی فقط رسید می‌گیرد', b.run(`
+      var accepted = __postIntake(), replay = __postIntake();
+      accepted.receipt === 'telegram-v1' && accepted.updateId === 9104 &&
+      replay.receipt === 'telegram-v1' && replay.nonce === accepted.nonce && __appendCalls === 2
+    `));
+    const row = b.run('tgFindLead_(7401)');
+    const sh = b.book(b.run('TG_SHEET_ID')).getSheetByName(b.run('TG_LEADS'));
+    const verifiedCol = b.run('tgLeadCol_(BR_VERIFIED_LEAD_HEAD)');
+    const statusCol = b.run('tgLeadCol_(BR_LEAD_DELIVERY_HEAD)');
+    const before = sh.getLastRow();
+    chk('پذیرش بدون شماره: سطر و بدنهٔ پایدار از هویت چت ساخته می‌شوند',
+      row >= 2 && !sh.getRange(row, 6).getValue() &&
+      sh.getRange(row, statusCol).getValue() === 'منتظر بریج|0|0' &&
+      JSON.parse(sh.getRange(row, verifiedCol).getValue()).telegramChatId === 7401 &&
+      JSON.parse(sh.getRange(row, verifiedCol).getValue()).origin === 'Bot');
+    chk('پذیرش بدون شماره: زمان معارفه و بررسی ادامهٔ اختیاری در چت در دسترس‌اند', b.run(`
+      __out.some(x => JSON.stringify(x[2] || {}).includes('"lgn:match"')) &&
+      !__out.some(x => JSON.stringify(x[2] || {}).includes('lgn:continue:match')) &&
+      __out.some(x => JSON.stringify(x[2] || {}).includes('z:ir'))
+    `));
+    b.run(`var __receiptMatches = false, __pilotHttpCalls = 0;
+      var __pilot = 'https://bridge-preview.example.test';
+      brHandoffSecret_ = function () { return 'synthetic-only-receipt-secret'; };
+      UrlFetchApp.fetch = function (url, opts) {
+        __pilotHttpCalls++;
+        if (opts.method === 'get' && url.startsWith(__pilot + '/api/v2/reception/bot/nurture-booking?'))
+          return { getResponseCode: () => 200, getContentText: () => '{"known":true,"booked":false}' };
+        if (url !== __pilot + '/api/v2/reception/bot/verified-telegram-leads') throw new Error('unexpected intake endpoint');
+        var lead = JSON.parse(opts.payload);
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify({
+          sourceLeadCode: __receiptMatches ? lead.sourceLeadCode : 'L-999999',
+          leadId: '00000000-0000-7000-8000-000000000001'
+        }) };
+      };`);
+    chk('پایلوت بریج: نشانی ناامن و بازنویسی مقصد به تولید صف را دست‌نخورده می‌گذارند', b.run(`
+      TG_CFG_.BRIDGE_PILOT_ORIGIN = 'https://bridge.tajrobeh.life:443/';
+      var invalid = brLeadSheetTick_() === 0 && !lgMatchRows_().length;
+      TG_CFG_.BRIDGE_PILOT_ORIGIN = 'https://bridge-preview.example.test/path';
+      invalid = invalid && brLeadSheetTick_() === 0 && !lgMatchRows_().length;
+      TG_CFG_.BRIDGE_PILOT_ORIGIN = __pilot;
+      TG_CFG_.BRIDGE_LEAD_URL = BR_LEAD_URL_DEF;
+      var mismatched = brLeadSheetTick_() === 0 && !brLeadUrl_();
+      delete TG_CFG_.BRIDGE_LEAD_URL;
+      invalid && mismatched && __pilotHttpCalls === 0
+    `) && sh.getRange(row, statusCol).getValue() === 'منتظر بریج|0|0');
+    chk('پایلوت بریج: دریافت و بازبینی پروفایل به همان محیط می‌روند و موج قدیمی نمی‌رود', b.run(`
+      brTgUrl_() === __pilot + '/api/v2/communication/webhooks/telegram-webhook' &&
+      prqUrl_() === __pilot + '/api/v2/legacy/bot-profile-changes' &&
+      brLeadReceiptState_('L-1001') === 'unbooked' &&
+      !wvUrl_() && !coBase_() && !brSchUrl_()
+    `));
+    chk('پذیرش بدون شماره: پاسخ موفق با رسید پروندهٔ دیگر پیوند ورود باز نمی‌کند', b.run(`
+      var wrong = brLeadSheetTick_();
+      __out = []; lgOnCb_(7401, 'lgn:match');
+      wrong === 0 && __out.length === 1 && !JSON.stringify(__out[0][2]).includes('"url"')
+    `));
+    sh.getRange(row, statusCol).setValue(b.run('BR_LEAD_PENDING'));
+    chk('پذیرش بدون شماره: رسید قطعی همان پرونده روش‌های ورود اختیاری را باز می‌کند', b.run(`
+      __receiptMatches = true;
+      var accepted = brLeadSheetTick_();
+      __out = []; lgOnCb_(7401, 'lgn:match');
+      lgOnCb_(7401, 'lgn:continue:match');
+      accepted === 1 && __out.length === 2 &&
+      __out[0][2].inline_keyboard[1][0].url === __pilot + '/auth/identify?returnTo=%2Fmatch' &&
+      __out[1][2].inline_keyboard[0][0].url.startsWith(__pilot + '/auth/telegram/handoff?returnTo=%2Fmatch#t=')
+    `));
+    b.run('tgPrivate_(__m)');
+    chk('پذیرش بدون شماره: تکرار پیام همان پرونده را برمی‌گرداند', sh.getLastRow() === before);
+    chk('پذیرش بدون شماره: یادداشت تماس تأییدنشده به‌عنوان پیوند خوانده نمی‌شود', b.run(`
+      var __denied = 'همین شماره از یک حساب تلگرام دیگر هم فرستاده شد (chat_id: 7401). شماره تأییدشده نبود، پس خودکار وصل نشد؛ اگر همین مراجع است، پذیرش وصل کند.';
+      tgLeadChat_(__denied) === '' && !tgChatIdIn_(__denied, 7401) &&
+      tgLeadChat_(__denied + ' · chat_id: 7402') === '7402'
+    `));
+  }
   // ۶) مرخصی درمانگر وقت‌ها را می‌بندد (۲.۱)، وقتی شیت تاریخ را Date کرده باشد
   {
     const b = loadBot(botDir); seedFixtures(b);
@@ -180,12 +327,25 @@ export function runFlows(botDir) {
     const t1 = b.run('__sent.map(function (x) { return x[1]; }).join(" | ")');
     chk('معارفه: بعد از پاک شدن کش هم «وقت معارفهٔ شما» از شیت می‌آید', /وقت معارفهٔ شما/.test(t1) && t1.indexOf(slot.therapist) > -1, t1.slice(0, 80));
     b.run(`CacheService.getScriptCache().remove('meet7001')`);
-    b.run('__sent = []; tgCancelMeeting_(7001)');
+    const tokenA = b.run(`tgClientCancelToken_(7001, ${rowA})`);
+    b.run(`__sent = []; tgCancelMeeting_(7001, ${JSON.stringify(tokenA)})`);
     chk('معارفه: لغو بعد از ۶ ساعت وقت را آزاد می‌کند', sh.getRange(rowA, 6).getValue() === 'آزاد');
+    b.run(`tgWriteSlot_(${JSON.stringify({ ...slot, weekly: false, row: rowA })}, 7001, 'مراجع نمونه الف', 'رزرو دوباره', 0)`);
+    chk('معارفه: دکمهٔ رزرو قبلی زمان دوباره‌رزروشدهٔ همان حساب را آزاد نمی‌کند',
+      b.run(`tgCancelMeeting_(7001, ${JSON.stringify(tokenA)}).error === 'taken'`) &&
+      sh.getRange(rowA, 6).getValue() === 'رزرو شده');
+    const freshTokenA = b.run(`tgClientCancelToken_(7001, ${rowA})`);
+    b.run(`tgVerifyInitData_ = function () { return { id: 7001, first_name: 'مراجع نمونه' }; };`);
+    chk('معارفه: درخواست مینی‌اپ بدون نسخه یا با نسخهٔ قدیمی تأیید لغو نمی‌گیرد',
+      b.run(`tgApiCancelMeeting_({}).error === 'bad' && tgApiCancelMeeting_({ cb: ${JSON.stringify(tokenA)} }).error === 'taken'`));
+    chk('معارفه: نسخهٔ فعلی از مینی‌اپ لغو می‌شود و تکرار آن اثری ندارد',
+      b.run(`tgApiCancelMeeting_({ cb: ${JSON.stringify(freshTokenA)} }).ok &&
+        tgApiCancelMeeting_({ cb: ${JSON.stringify(freshTokenA)} }).error === 'taken'`) &&
+      sh.getRange(rowA, 6).getValue() === 'آزاد');
     // دکمهٔ لغو کهنه: کش مراجع ب به سطری اشاره می‌کند که حالا مال مراجع پ است
     const rowC = b.run(`tgWriteSlot_(${JSON.stringify(slot)}, 7003, 'مراجع نمونه پ', 'آزمون', 0)`);
     b.run(`tgSetVal_('meet', 7002, JSON.stringify({ t: 'x', d: '2026-01-01', h: '10:00', row: ${rowC} }))`);
-    b.run('__sent = []; tgCancelMeeting_(7002)');
+    b.run(`__sent = []; tgCancelMeeting_(7002, tgClientCancelToken_(7003, ${rowC}))`);
     chk('معارفه: دکمهٔ لغو کهنه وقت مراجع دیگری را آزاد نمی‌کند', sh.getRange(rowC, 6).getValue() === 'رزرو شده');
   }
   // ۸) رزرو دوباره با شیت سنجیده می‌شود (۲.۱۰): وقت گذشته، وقت ساختگی، وقت درست
@@ -194,15 +354,98 @@ export function runFlows(botDir) {
     b.run(`var __sent = []; tgSend_ = function (c, t) { __sent.push([String(c), String(t)]); return { ok: true }; }; tgOfferSlots_ = function () {}; tgNotifyTherapist_ = function () { return true; };`);
     const ok = b.run(`tgFreeSlots_('').filter(function (x) { return tgSlotUtc_(x).getTime() - Date.now() > TG_MIN_LEAD_MS; })[0]`);
     const yest = b.run(`Utilities.formatDate(new Date(Date.now() - 86400000), TG_TZ, 'yyyy-MM-dd')`);
-    chk('رزرو: وقت درست قابل رزرو است', b.run(`tgSlotBookable_(${JSON.stringify(ok)})`) === true);
-    chk('رزرو: وقت دیروز رد می‌شود', b.run(`tgSlotBookable_(${JSON.stringify({ ...ok, dateIso: yest })})`) === false);
-    chk('رزرو: ساعتی که در قاعدهٔ هفتگی نیست رد می‌شود', b.run(`tgSlotBookable_(${JSON.stringify({ ...ok, hhmm: '03:17' })})`) === false);
+    chk('رزرو: وقت درست قابل رزرو است', b.run(`tgBookableSlot_(${JSON.stringify(ok)})`)?.weekly === true);
+    chk('رزرو: وقت دیروز رد می‌شود', b.run(`tgBookableSlot_(${JSON.stringify({ ...ok, dateIso: yest })})`) === false);
+    chk('رزرو: ساعتی که در قاعدهٔ هفتگی نیست رد می‌شود', b.run(`tgBookableSlot_(${JSON.stringify({ ...ok, hhmm: '03:17' })})`) === false);
     const sh = b.book(b.run('TG_SHEET_ID')).getSheetByName(b.run('TG_SLOTS'));
     const before = sh.getLastRow();
     b.run(`tgSetVal_('off', 7101, JSON.stringify([${JSON.stringify({ ...ok, hhmm: '03:17' })}])); __sent = []; tgOnBook_(7101, 'مراجع نمونه', 0)`);
     chk('رزرو: بات وقت ساختگی را رزرو نمی‌کند و همان پیام «گرفته شد» می‌رود', sh.getLastRow() === before && /به کس دیگری رسید/.test(b.run('__sent.map(function (x) { return x[1]; }).join(" ")')));
     b.run(`tgSetVal_('off', 7102, JSON.stringify([${JSON.stringify(ok)}])); __sent = []; tgOnBook_(7102, 'مراجع نمونه', 0)`);
     chk('رزرو: وقت درست رزرو می‌شود', sh.getLastRow() === before + 1 && sh.getRange(sh.getLastRow(), 6).getValue() === 'رزرو شده');
+    const oneOff = { therapist: ok.therapist, dateIso: ok.dateIso, hhmm: '23:17' };
+    const availableRow = sh.getLastRow() + 1;
+    b.run(`tgSS_().getSheetByName(TG_SLOTS).getRange(${availableRow}, 1, 1, 10).setValues([[
+      ${JSON.stringify(oneOff.therapist)}, tgSlotUtc_(${JSON.stringify(oneOff)}), 'شب', '23:17', 'آنلاین', 'آزاد',
+      'هر دو', '', 'ثبت پذیرش', 'یادداشت قبلی'
+    ]]); tgVerifyInitData_ = function () { return { id: 7103, first_name: 'مراجع نمونه' }; };`);
+    b.run(`var __slotWriter = tgWriteSlot_, __bookingNotices = 0;
+      tgNotifyTherapist_ = function () { __bookingNotices++; return true; };
+      tgWriteSlot_ = function () { throw new Error('Synthetic slot write failure'); };`);
+    let failedBeforeBooking = false;
+    try { b.run(`tgApiBook_(${JSON.stringify(oneOff)})`); } catch { failedBeforeBooking = true; }
+    const pendingLead = b.run('tgFindLead_(7103)');
+    chk('رزرو مینی‌اپ: قطع پیش از ثبت نوبت، پرونده را باز و بدون اعلان نگه می‌دارد',
+      failedBeforeBooking && pendingLead >= 2 && b.run(`!tgLeadRead_(${pendingLead}).booked && __bookingNotices === 0`) &&
+      sh.getRange(availableRow, 6).getValue() === 'آزاد');
+    b.run('tgWriteSlot_ = __slotWriter');
+    const booked = b.run(`tgApiBook_(${JSON.stringify(oneOff)})`);
+    const [status, scope, tag, stamp, note] = sh.getRange(availableRow, 6, 1, 5).getValues()[0];
+    chk('رزرو مینی‌اپ: وقت یک‌باره روی همان ردیف همراه با مراجع و یادداشت ثبت می‌شود',
+      booked.ok && b.run(`tgFindLead_(7103) === ${pendingLead} && tgLeadRead_(${pendingLead}).booked && __bookingNotices === 1`) &&
+      sh.getLastRow() === availableRow && status === 'رزرو شده' && scope === 'هر دو' &&
+      String(tag).endsWith('tg:7103') && stamp === 'ثبت پذیرش' && String(note).startsWith('یادداشت قبلی'));
+    const replay = b.run(`tgApiBook_(${JSON.stringify(oneOff)})`);
+    chk('رزرو مینی‌اپ: تکرار برای همان حساب، همان تأیید را بدون نوشتن و اعلان تازه برمی‌گرداند',
+      replay.ok && replay.recovered && replay.dateIso === booked.dateIso && replay.hhmm === booked.hhmm &&
+      replay.therapist === booked.therapist && sh.getLastRow() === availableRow && b.run('__bookingNotices === 1'));
+    b.run(`tgVerifyInitData_ = function () { return { id: 7109, first_name: 'مراجع دیگر' }; };`);
+    chk('رزرو مینی‌اپ: حساب دیگر نتیجهٔ رزرو را نمی‌گیرد',
+      b.run(`tgApiBook_(${JSON.stringify(oneOff)})`).error === 'taken');
+    const another = { ...oneOff, hhmm: '23:27' };
+    const nextRow = availableRow + 1;
+    b.run(`tgSS_().getSheetByName(TG_SLOTS).getRange(${nextRow}, 1, 1, 10).setValues([[
+      ${JSON.stringify(another.therapist)}, tgSlotUtc_(${JSON.stringify(another)}), 'شب', '23:27', 'آنلاین', 'آزاد', 'هر دو', '', '', ''
+    ]]); tgVerifyInitData_ = function () { return { id: 7104, first_name: 'مراجع نمونه' }; };
+    tgApplySelfBooking_ = function () { throw new Error('Synthetic lead update failure'); };`);
+    chk('رزرو مینی‌اپ: پس از ثبت نوبت، خطای تغییر وضعیت پرونده به پذیرش علامت داده می‌شود و تأیید صادر می‌شود',
+      b.run(`tgApiBook_(${JSON.stringify(another)}).ok && __bookingNotices === 2`) &&
+      sh.getRange(nextRow, 6).getValue() === 'رزرو شده' &&
+      String(sh.getRange(nextRow, 10).getValue()).includes('وضعیت پرونده را با این نوبت تطبیق دهید'));
+    const interrupted = { ...oneOff, hhmm: '23:37' };
+    const interruptedRow = nextRow + 1;
+    b.run(`tgSS_().getSheetByName(TG_SLOTS).getRange(${interruptedRow}, 1, 1, 10).setValues([[
+      ${JSON.stringify(interrupted.therapist)}, tgSlotUtc_(${JSON.stringify(interrupted)}), 'شب', '23:37', 'آنلاین', 'آزاد', 'هر دو', '', '', ''
+    ]]); tgVerifyInitData_ = function () { return { id: 7105, first_name: 'مراجع نمونه' }; };
+    tgProjectSelfBooking_ = function () { throw new Error('Synthetic stop after slot write'); };`);
+    let lostResponse = false;
+    try { b.run(`tgApiBook_(${JSON.stringify(interrupted)})`); } catch { lostResponse = true; }
+    chk('رزرو مینی‌اپ: قطع بعد از ثبت نوبت و پیش از کش و اعلان، مانع بازیابی همان تأیید نمی‌شود',
+      lostResponse && b.run(`tgApiBook_(${JSON.stringify(interrupted)}).recovered === true && __bookingNotices === 2`) &&
+      sh.getLastRow() === interruptedRow && sh.getRange(interruptedRow, 6).getValue() === 'رزرو شده');
+    b.run(`tgFreeSlotRow_(${interruptedRow}); tgBookableSlot_ = function () { return false; };`);
+    chk('رزرو مینی‌اپ: نوبت لغوشده تأیید بازیابی نمی‌گیرد',
+      b.run(`tgApiBook_(${JSON.stringify(interrupted)}).error === 'taken'`));
+  }
+  // بازیابی اعلان رزرو روی شیت و شبکهٔ ساختگی
+  {
+    const b = loadBot(botDir); seedFixtures(b);
+    b.run(`var __noticeCalls = [], __attempts = 0, __realIntroSend = tgIntroNoticeSend_;
+      var __future = Utilities.formatDate(new Date(Date.now() + 3 * 86400000), TG_TZ, 'yyyy-MM-dd');
+      var __slot = { therapist: 'درمانگر نمونه الف', dateIso: __future, hhmm: '19:17', weekly: true };
+      tgTherapistRows_ = function (fresh) { return [{ name: __slot.therapist, chat: fresh ? '8101' : '8102', status: 'فعال' }]; };
+      tgIntroNoticeSend_ = function (c, t) { __noticeCalls.push([c, t]); return true; };
+      var __ready = tgWriteSlot_(__slot, 8201, 'مراجع نمونه', 'آزمون', 0);
+      var __stopped = tgWriteSlot_({ ...__slot, hhmm: '19:27' }, 8202, 'مراجع نمونه', 'آزمون', 0);
+      try { tgDispatchBookedNotice_(__stopped, function () { __attempts++; throw new Error('Estimated process stop'); }); } catch {}
+      var __cancelled = tgWriteSlot_({ ...__slot, hhmm: '19:37' }, 8203, 'مراجع نمونه', 'آزمون', 0);
+      tgFreeSlotRow_(__cancelled);
+      tgMeetRemindTick_(); tgMeetRemindTick_();`);
+    const sh = b.book(b.run('TG_SHEET_ID')).getSheetByName(b.run('TG_SLOTS'));
+    const note = (row) => String(sh.getRange(b.run(row), 10).getValue());
+    chk('بازیابی اعلان: فقط نوبت آماده و به پیوند تازهٔ درمانگر فرستاده می‌شود',
+      b.run("__noticeCalls.length === 1 && __noticeCalls[0][0] === '8101' && !__noticeCalls[0][1].includes('مراجع نمونه')") &&
+      note('__ready').includes(': رسید]'));
+    chk('بازیابی اعلان: پس از شروع نامعلوم یا لغو، ارسال تازه‌ای انجام نمی‌شود',
+      b.run('__attempts === 1') && note('__stopped').includes(': نتیجه نامعلوم]') && note('__cancelled').includes(': آماده]'));
+    chk('اعلان رزرو: پاسخ نامعلوم HTTP باعث تکرار خودکار درخواست تلگرام نمی‌شود', b.run(`
+      var __httpCalls = 0;
+      UrlFetchApp.fetch = function () { __httpCalls++; return { getResponseCode: () => 502, getContentText: () => '' }; };
+      tgIntroNoticeSend_ = __realIntroSend;
+      var __httpRow = tgWriteSlot_({ ...__slot, hhmm: '19:47' }, 8204, 'مراجع نمونه', 'آزمون', 0);
+      tgMeetRemindTick_(); tgMeetRemindTick_();
+      __httpCalls === 1
+    `) && note('__httpRow').includes(': نتیجه نامعلوم]'));
   }
   // ۹) کارت و شبای ساختمان از نقش «روان‌پزشکی» در تب «افراد» (v166.19)؛ همه ساختگی
   {
@@ -252,6 +495,35 @@ export function runFlows(botDir) {
     b.run(`tgOnTq_({}, 'ok:9001', String(TG_OWNER_CHAT), 'یاسر', '')`);
     chk('اتصال: با تأیید یاسر chat_id نوشته شد و درخواست بسته شد', chatCell() === '9001' && !pend(), chatCell());
     chk('اتصال: قفل آزاد است', b.lockState.held === false);
+  }
+  // ورودی آزمایشی با وبهوک فعال، تریگر به‌جامانده و خطای گذرای تلگرام
+  {
+    const b = loadBot(botDir);
+    b.run(`
+      var methods = [], hookInfo = {ok: true, result: {url: 'https://example.invalid/relay'}};
+      var allowSwitch = false;
+      tgApi_ = function (method, body) {
+        methods.push(method);
+        const result = method === 'getWebhookInfo' ? hookInfo :
+          method === 'getUpdates' ? {ok: true, result: []} :
+          {ok: allowSwitch && body.drop_pending_updates === false, result: allowSwitch};
+        return {getContentText: function () { return JSON.stringify(result); }};
+      };
+      ScriptApp.newTrigger('tgPoll').timeBased().everyMinutes(1).create();
+      tgPoll();
+    `);
+    chk('وبهوک موجود تریگر کهنه را جمع کرد', !b.triggers.length && b.props.getProperty('TG_INBOUND_MODE') === 'webhook');
+    b.run('tgPoll(); tgUsePolling(); tgPoll();');
+    chk('تغییر حالت ناموفق پولینگ را روشن نکرد', b.run("methods.join(',')") === 'getWebhookInfo,deleteWebhook');
+    b.run("hookInfo = {ok:false}; try { tgInspectInbound_(); } catch (e) {}");
+    chk('خطای بررسی، وبهوک را حذف نکرد', b.run("methods.filter(x => x === 'deleteWebhook').length") === 1);
+    b.run("allowSwitch = true; tgUsePolling(); tgUsePolling(); hookInfo = {ok:true,result:{url:''}};");
+    const poll = b.triggers.filter(t => t.fn === 'tgPoll');
+    chk('یک تریگر پولینگ بعد از اجرای دوباره', poll.length === 1);
+    b.run("methods = []; tgPoll({triggerUid:'stale'});");
+    chk('تریگر قدیمی مالک ورودی نیست', b.run('methods.length') === 0);
+    b.run(`tgPoll({triggerUid:${JSON.stringify(poll[0]?.uid)}})`);
+    chk('مالک پولینگ با وبهوک خالی پیام را بررسی کرد', b.run("methods.join(',')") === 'getWebhookInfo,getUpdates');
   }
   return problems;
 }

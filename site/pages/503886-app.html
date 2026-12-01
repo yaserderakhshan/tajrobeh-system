@@ -421,9 +421,9 @@ body:has(#tjapp) .wp-site-blocks, body:has(#tjapp) main, body:has(#tjapp) .entry
      فهرست پیشوند مجاز خودش را دارد، پس کورکورانه <بخش>.act نمی‌زنیم. */
   var CB_CLIENT = ['t:', 'g:', 'nd:', 'pf:', 'ag:', 'md:', 'z:', 'b:', 's:', 'ss:', 'sw:',
     'fu:', 'ct:', 'fd:', 'f:', 'ann:', 'tc:', 'ip:', 'iy:', 'it:', 'py:', 'sj:', 'mz:', 'pq:',
-    'hm', 'go', 'edu', 'em:ask', 'cancelmeet'];
+    'hm', 'go', 'edu', 'em:ask', 'cancelmeet', 'cancelmeet:'];
   var CB_THER = ['p:', 'd:', 'h:', 'n:', 'c:', 'iq:', 'ic:', 'ip:', 'iy:', 'it:', 'md:',
-    'pq:', 'py:', 'rf:', 'mt:', 'z:', 'b:', 's:', 'cancelmeet'];
+    'pq:', 'py:', 'rf:', 'mt:', 'z:', 'b:', 's:', 'cancelmeet', 'cancelmeet:'];
   var ACT = [
     { s: 'task',   a: 'task.act',      p: ['tk:', 'db:'] },
     { s: 'box',    a: 'msg.act',       p: ['ms:', 'fb:'] },
@@ -1667,7 +1667,7 @@ return;
 return showErr(w, d, confirmPick);
 }
 buzz('success');
-ME.meeting = { therapist: d.therapist, dateIso: d.dateIso, hhmm: d.hhmm, meet: d.meet || '' };
+ME.meeting = { therapist: d.therapist, dateIso: d.dateIso, hhmm: d.hhmm, meet: d.meet || '', cancelToken: d.cancelToken || '' };
 try { localStorage.removeItem(LS_KEY); } catch (e) {}
 bookedView(d);
 main('', null);
@@ -1867,6 +1867,7 @@ $('tjDone').onclick = function () { tap(); reset(home); };
       '<div class="grid one">' + r.qs.map(function (q, i) {
         var mark = q.has ? '✅' : (q.skip ? '⏭' : '▫️');
         var sub = q.has ? (q.val.length > 70 ? q.val.slice(0, 70) + '…' : q.val) : (q.skip ? 'رد شده' : 'خالی');
+        if (q.versioned) { mark = ''; sub = 'مقدار تأییدشده و وضعیت درخواست'; }
         return '<button class="chip" type="button" data-q="' + i + '">' + mark + ' ' + esc(q.l) + '<small>' + esc(sub) + '</small></button>';
       }).join('') + '</div>' +
       '<button class="btn ghost" id="tjGuide" type="button">نمونهٔ صفحهٔ درمانگر</button>';
@@ -1884,6 +1885,7 @@ $('tjDone').onclick = function () { tap(); reset(home); };
     main('تمام شد، برای بازبینی بفرستید', pqDone);
   }
   function pqEdit(q) {
+    if (q.versioned) return pqCityEdit();
     var sel = q.t === 'multi' ? (q.val ? q.val.split('، ') : []) : (q.val ? [q.val] : []);
     var w = shell('🪪 ' + q.l);
     var body = '';
@@ -1962,6 +1964,73 @@ $('tjDone').onclick = function () { tap(); reset(home); };
     if (skb) skb.onclick = function () { tap(); send({ api: 'pqsave', k: q.k, skip: 1 }); };
     main('', null);
   }
+  function pqCityEdit() {
+    var w = shell('ویرایش شهر');
+    $('tjBk').onclick = function () { tap(); pqList(); };
+    loading(w);
+    main('', null);
+    var labels = {
+      Pending: 'در صف انتشار است.',
+      Published: 'منتشر شد.',
+      Rejected: 'منتشر نشد.',
+      Failed: 'انتشار فعلاً انجام نشده است.',
+      RolledBack: 'انتشار برگشت داده شد.',
+      Unknown: 'وضعیت درخواست فعلاً در دسترس نیست.'
+    };
+    call('pqcity', {}).then(function (r) {
+      if (!w.isConnected) return;
+      if (!r || !r.ok) return showErr(w, r, pqCityEdit);
+      var status = labels[r.status] || '';
+      var confirmed = r.ticket ? (r.city === null ? 'ثبت نشده' : r.city) : 'فعلاً در دسترس نیست';
+      w.innerHTML = '<h1>شهر</h1><p class="note">شهر تأییدشده در بریج · ' + esc(confirmed) + '</p>' +
+        (status ? '<p class="note" role="status">' + esc(status) + '</p>' : '') +
+        '<div class="note" id="tjCityStatus" role="status" hidden></div>' +
+        (r.ticket ? '<label for="tjCityValue">شهر جدید</label>' +
+          '<input id="tjCityValue" class="tjin" maxlength="100" value="' + qa(r.city || '') + '">' +
+          '<button class="btn" id="tjCitySubmit" type="button">ثبت درخواست تغییر</button>' : '') +
+        '<button class="btn ghost" id="tjCityRefresh" type="button">بازخوانی شهر و وضعیت</button>';
+      var refresh = $('tjCityRefresh'), button = $('tjCitySubmit'), input = $('tjCityValue'), note = $('tjCityStatus');
+      refresh.onclick = function () { tap(); pqCityEdit(); };
+      if (!button) return;
+      var sent = null;
+      function feedback(message) { note.textContent = message; note.hidden = false; }
+      function uncertain() {
+        button.disabled = false;
+        refresh.disabled = false;
+        button.textContent = 'بررسی دوبارهٔ همین درخواست';
+        feedback('هنوز رسید بریج نرسیده است.');
+      }
+      button.onclick = function () {
+        tap();
+        if (!sent) {
+          var text = input.value.trim();
+          if (text.length < 2) return feedback('نام شهر را بنویسید.');
+          sent = { k: 'city', v: text, cityTicket: r.ticket };
+        }
+        button.disabled = true;
+        refresh.disabled = true;
+        input.readOnly = true;
+        call('pqsave', sent).then(function (receipt) {
+          if (!w.isConnected) return;
+          if (!receipt || receipt.error === 'unknown') return uncertain();
+          refresh.disabled = false;
+          if (receipt.ok) {
+            feedback(receipt.status === 'Queued' ? 'درخواست در صف انتشار ثبت شد.' : 'شهر همان مقدار تأییدشده است.');
+            return;
+          }
+          if (receipt.error === 'revision-conflict' || receipt.error === 'refresh') {
+            feedback('نسخهٔ شهر را دوباره بازخوانی کنید.');
+            return;
+          }
+          sent = null;
+          input.readOnly = false;
+          button.disabled = false;
+          button.textContent = 'ثبت درخواست تغییر';
+          feedback(receipt.msg || 'درخواست ثبت نشد.');
+        }).catch(function () { if (w.isConnected) uncertain(); });
+      };
+    }).catch(function () { if (w.isConnected) showErr(w, null, pqCityEdit); });
+  }
   function pqImg(file, ok, bad) {
     var rd = new FileReader();
     rd.onload = function () {
@@ -2024,6 +2093,7 @@ function dec(s) { var t = document.createElement('textarea'); t.innerHTML = Stri
 function first(n) { return String(n || '').replace(/\s+/g, ' ').trim(); }
 var PPL = null;
 function people() {
+if (typeof PILOT_MINI_APP !== 'undefined') return Promise.resolve({ bySlug: {}, byName: {}, list: [] });
 if (PPL) return Promise.resolve(PPL);
 try {
 var o = JSON.parse(localStorage.getItem('tjapp.ppl') || 'null');
@@ -2118,6 +2188,7 @@ b.onclick = function () { tap(); var sl = b.getAttribute('data-sl'); go(function
 /* ─────────── درمانگرها: فهرست، کارت، وقت ─────────── */
 var EDGE = 'https://tajrobeh-edge.yaserderakhshan.workers.dev';
 function edgeThers() {
+if (!EDGE) return call('thers', {});
 return fetch(EDGE + '/thers', { credentials: 'omit' }).then(function (r) { return r.json(); })
 .then(function (d) { return (d ? d.ok : false) ? d : call('thers', {}); })['catch'](function () { return call('thers', {}); });
 }
@@ -2451,10 +2522,12 @@ w.innerHTML = h;
 var c = $('tjCancel');
 if (c) c.onclick = function () {
 tap();
+if (!mt.cancelToken) { refreshMeeting(); return; }
 if (c.getAttribute('data-sure') !== '1') { c.setAttribute('data-sure', '1'); c.textContent = 'مطمئنید؟ برای لغو دوباره بزنید'; return; }
 loading(w);
-call('client.meetcancel', {}).then(function (r) {
+call('client.meetcancel', { cb: mt.cancelToken }).then(function (r) {
 if (!r) return showErr(w, null, meetView);
+if (r.error === 'taken' || r.error === 'bad') return refreshMeeting();
 if (!r.ok) return showErr(w, r, meetView);
 track('meet_cancel', '');
 ME.meeting = null;
@@ -2468,6 +2541,14 @@ var f = $('tjFirst');
 if (f) f.onclick = function () { tap(); track('first_session', ''); go(function () { section('client'); run('client.session', {}, true); }); };
 var o = $('tjOther');
 if (o) o.onclick = function () { tap(); track('first_other', ''); go(stepScope); };
+}
+function refreshMeeting() {
+loading(w);
+call('me', {}).then(function (r) {
+if (!r || !r.ok) return showErr(w, r, meetView);
+ME.meeting = r.meeting;
+meetView();
+})['catch'](function () { showErr(w, null, meetView); });
 }
 }
 

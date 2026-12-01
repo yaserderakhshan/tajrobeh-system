@@ -296,6 +296,42 @@
   "ctas": [],
   "codes": [
     {
+      "code": "org-site-enterprise",
+      "line": "org",
+      "label": "سازمانی › پرسیدن در تلگرام",
+      "aliases": [
+        "site-enterprise"
+      ],
+      "pages": [
+        "site/pages/295-enterprise.html"
+      ],
+      "links": 1
+    },
+    {
+      "code": "pz-site-get-therapy",
+      "line": "pz",
+      "label": "شروع درمان › ادامه در بات تلگرام",
+      "aliases": [
+        "site-get-therapy"
+      ],
+      "pages": [
+        "site/pages/297-get-therapy.html"
+      ],
+      "links": 1
+    },
+    {
+      "code": "sch-site-supervision",
+      "line": "sch",
+      "label": "سوپرویژن › درخواست در تلگرام",
+      "aliases": [
+        "site-supervision"
+      ],
+      "pages": [
+        "site/pages/308-supervision.html"
+      ],
+      "links": 5
+    },
+    {
       "code": "cmp-ebi-voice",
       "line": "cmp",
       "label": "کمپین ابی › voice",

@@ -1439,6 +1439,7 @@ var TG_SUITES = [
   ['استخر و سئو', 'tgSeoTests'],
   ['آمار روزانه', 'tgStatTests'],
   ['مدرسه', 'tgSchoolTests'],
+  ['ورود از سایت', 'tgSiteEntryTests'],
   ['نظرسنجی کارکنان', 'pollTests'],
   ['کارت زنده', 'cardTests'],
   ['حساب‌های رسمی', 'bizTests'],
@@ -1826,14 +1827,7 @@ function tgAllowAll() {
     drop_pending_updates: false
   };
   if (sec) body.secret_token = sec;
-  const r = tgApi_('setWebhook', body);
-  let ok = false, desc = '';
-  try { const j = JSON.parse(r.getContentText()); ok = !!j.ok; desc = j.description || ''; } catch (e) { desc = String(e); }
-  if (!ok) return 'نشد: ' + desc;
-  const r2 = tgApi_('getWebhookInfo', {});
-  let a = '';
-  try { a = JSON.stringify((JSON.parse(r2.getContentText()).result || {}).allowed_updates); } catch (e2) {}
-  return 'وبهوک دوباره ست شد. allowed: ' + a;
+  return tgSetInboundWebhook_(body) ? 'وبهوک با فهرست به‌روز ثبت شد.' : 'ثبت وبهوک تأیید نشد.';
 }
 
 const TG_SHEET_ID = cfg_('TG_SHEET_ID', '');
@@ -1846,6 +1840,19 @@ const TG_LINK_OUTSIDE = 'https://tajrobeh.life/persian-therapy/';
 const TG_LINK_SCHOOL  = 'https://tajrobeh.life/course/';
 const TG_LINK_CHANNEL = 'https://t.me/tajrobeh_life';
 const TG_APP_URL      = 'https://tajrobeh.life/app/';   // مینی‌اپ داخل تلگرام
+cfg_('TG_PILOT_MINI_APP_URL', '');
+
+function tgMiniAppUrl_() {
+  const origin = brPilotOrigin_();
+  if (origin === null) return TG_APP_URL;
+  const url = String(cfg_('TG_PILOT_MINI_APP_URL', '') || '').trim();
+  return origin && /^https:\/\/tajrobeh-relay-pilot\.[a-z0-9-]+\.workers\.dev\/mini-app$/.test(url) ? url : '';
+}
+
+function tgMiniAppButton_(text) {
+  const url = tgMiniAppUrl_();
+  return url ? { text: text, web_app: { url: url } } : { text: text, callback_data: 'intro:zone' };
+}
 
 const TG_SLOTS  = 'اسلات معارفه';
 const TG_THER   = 'درمانگران';
@@ -2301,11 +2308,14 @@ var TG_MEM = {};
 
 /* ---------- ورودی اصلی ---------- */
 
-function tgHandle(update) {
+function tgHandle(update, requireReceipt) {
   const t0 = Date.now();
+  const id = update.update_id;
+  const receiptCache = requireReceipt && !TG_DRY ? CacheService.getScriptCache() : null;
+  if (receiptCache && receiptCache.get('u' + id)) return;
+  let failed = false;
   try {
-    const id = update.update_id;
-    if (id && !TG_DRY) {
+    if (id && !TG_DRY && !requireReceipt) {
       const c = CacheService.getScriptCache();
       if (c.get('u' + id)) return;
       c.put('u' + id, '1', 21600);   /* v170.99 (E19): رلهٔ پایدار تا ۲۴ ساعت دوباره می‌فرستد؛ بیشترین عمر کش، ۶ ساعت */
@@ -2350,9 +2360,15 @@ function tgHandle(update) {
     if (type !== 'private') return;
     return tgPrivate_(m);
   } catch (err) {
+    failed = true;
+    if (requireReceipt) throw err;
     tgErr_('tgHandle: ' + err);
   } finally {
     try { tgOutFlush_(); } catch (eOf) {}
+    // The relay retries when the handler fails. Cache only completed updates in receipt mode.
+    if (receiptCache && !failed) {
+      try { receiptCache.put('u' + id, '1', 21600); } catch (eRc) {}
+    }
     if (!TG_DRY) console.log('tgHandle ' + (Date.now() - t0) + 'ms');
     if (!TG_DRY && !vkOnly_) { try { tgEvBot_(update); } catch (eEv) {} }
     if (!TG_DRY && !vkOnly_) { try { tgAppNudge_(update); } catch (eNd) {} }
@@ -2365,6 +2381,11 @@ function tgPrivate_(m) {
   const chat  = m.chat.id;
   const name  = [m.from.first_name, m.from.last_name].filter(String).join(' ').trim() || 'بدون نام';
   const uname = m.from.username ? '@' + m.from.username : '';
+  if (String(m.text || '').trim() === '🗓 رزرو سریع وقت' && !tgMiniAppUrl_()) return tgAskZone_(chat);
+  if (String(m.text || '').trim() === TG_INTAKE_NO_PHONE) {
+    if (m.chat.type === 'private' && String(m.from.id) === String(chat)) return tgIntakeWithoutPhone_(chat, name);
+    return;
+  }
   // هاب ساختمان ونک (building.gs): جدا از بقیهٔ بات، پیش از هر مسیریابی
   if (typeof vkRoute_ === 'function' && vkRoute_(m, chat, name, uname)) return;
   if (typeof tnkRoute_ === 'function' && tnkRoute_(m, chat, name, uname)) return;
@@ -2505,6 +2526,10 @@ function tgPrivate_(m) {
   /* v168.9: کشور محل زندگی (متن آزاد) */
   if (tgGetVal_('lctry', chat) === '?' && typeof v1689CtryText_ === 'function' && v1689CtryText_(chat, text)) return;
   // مدرسه: کد شروع و ثبت‌نام خودسرویس، پیش از هر مسیریابی نقشی
+  if (tgCmd_(text) === '/start') {
+    if (tgFlag_('siteOrg', chat)) tgDel_('siteOrg', chat);
+    if (tgFlag_('esup', chat) && tgGetVal_('esrc', chat) === 'site-supervision') tgDel_('esup', chat);
+  }
   if (text.indexOf('/start') === 0 && typeof tgSchoolStart_ === 'function') {
     const sArg = text.replace(/^\/start(@\w+)?/, '').trim();
     if (sArg && sArg !== 'ther' && sArg !== 'therapist' && sArg !== 'group' &&
@@ -4200,7 +4225,7 @@ function tgStyleResult_(chat) {
             '\n\n' + T_STYLE_TAIL;
   tgSend_(chat, t, { inline_keyboard: [
     [{ text: '🍓 با همین نتیجه شروع کنیم', callback_data: 'go' }],
-    [{ text: '🗓 دیدن وقت‌های آزاد معارفه', web_app: { url: TG_APP_URL } }],
+    [tgMiniAppButton_('🗓 دیدن وقت‌های آزاد معارفه')],
     [{ text: '✏️ دوباره جواب می‌دهم', callback_data: 'pf:redo' }]
   ] });
 }
@@ -4346,11 +4371,60 @@ function tgGenderWant_(chat) {
   return '';
 }
 
+const TG_INTAKE_NO_PHONE = 'ادامه بدون شماره';
+
 function tgAskPhone_(chat) {
+  const rows = [[{ text: '📞 فرستادن شمارهٔ من', request_contact: true }], [{ text: '↩️ بازگشت' }]];
+  if (brLeadReceiptEnabled_() && brVerifiedLeadEnabled_() && brLeadUrl_()) {
+    tgSetFlag_('intakeNoPhone', chat, 3600);
+    rows.splice(1, 0, [{ text: TG_INTAKE_NO_PHONE }]);
+  }
   tgSend_(chat, T_ASK_PHONE, {
-    keyboard: [[{ text: '📞 فرستادن شمارهٔ من', request_contact: true }], [{ text: '↩️ بازگشت' }]],
+    keyboard: rows,
     resize_keyboard: true, one_time_keyboard: true
   });
+}
+
+function tgIntakeWithoutPhone_(chat, name) {
+  if (!Number.isSafeInteger(chat) || chat <= 0 || !tgFlag_('intakeNoPhone', chat) ||
+      !brLeadReceiptEnabled_() || !brVerifiedLeadEnabled_() || !brLeadUrl_()) return;
+  const lock = TG_DRY || TG_LOCK_HELD ? null : tgLock_();
+  const ownsLock = lock && !lock.hasLock();
+  if (ownsLock && !lock.tryLock(2500)) return tgSend_(chat, T_SLOT_BUSY);
+  let saved;
+  try {
+    if (ownsLock) TG_LOCK_HELD = true;
+    saved = tgFindLead_(chat);
+    if (saved < 2) {
+      const tk = tgGetVal_('qt', chat);
+      const q = tgTopicOf_(tk);
+      const zone = tgGetVal_('tz', chat);
+      const region = zone ? (zone === 'ir' ? 'داخل ایران' : 'خارج از ایران') : '';
+      saved = tgAppendLead_({
+        source: 'Telegram bot', name: name, channel: 'تلگرام', phone: '',
+        region: region,
+        firstText: 'درخواست شروع درمان از بات' + (q.topic ? ' · موضوع: ' + q.topic : ''),
+        kind: (typeof spKindOfChat_ === 'function' && spKindOfChat_(chat)) || q.kind, topic: q.topic,
+        extra: tgIntakeExtras_(chat, tgScales_(chat), tk, region, zone ? tgZoneOf_(zone).tz : ''),
+        note: 'chat_id: ' + chat, reuseByChat: chat, verifiedTelegramChatId: chat
+      });
+    }
+  } finally { if (ownsLock) { TG_LOCK_HELD = false; lock.releaseLock(); } }
+  if (!saved || (!TG_DRY && !(saved >= 2))) return tgSend_(chat, 'ثبت درخواست هنوز تأیید نشده است. دوباره امتحان کنید.');
+  const bridgeRows = lgMatchRows_();
+  tgSend_(chat, 'درخواستتان ثبت شد. می‌توانید همین‌جا وقت معارفه بگیرید.',
+    bridgeRows.length ? { inline_keyboard: bridgeRows } : tgMenu_());
+  return tgAskZone_(chat);
+}
+
+function tgIntakeExtras_(chat, scales, topic, region, timezone) {
+  const extra = tgLeadExtras_(scales, topic, region);
+  if (timezone) extra['منطقهٔ زمانی'] = timezone;
+  if (typeof v168ModeExtras_ === 'function') v168ModeExtras_(chat, extra);
+  if (typeof v1689Extras_ === 'function') v1689Extras_(chat, extra);
+  if (typeof spKidExtras_ === 'function') spKidExtras_(chat, extra);
+  if (typeof v17013Extras_ === 'function') v17013Extras_(chat, extra);
+  return extra;
 }
 
 function tgOnPhone_(chat, name, uname, phone, verified) {
@@ -4372,12 +4446,7 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   const q = tgTopicOf_(tk);
   const want = tgGenderWant_(chat);
   const sc = tgScales_(chat);
-  const extra = tgLeadExtras_(sc, tk, region);
-  if (ztz) extra['منطقهٔ زمانی'] = ztz;   /* v170.23.21 */
-  if (typeof v168ModeExtras_ === 'function') v168ModeExtras_(chat, extra);   /* v168 فاز ۶ */
-  if (typeof v1689Extras_ === 'function') v1689Extras_(chat, extra);   /* v168.9: کشور و آشنایی */
-  if (typeof spKidExtras_ === 'function') spKidExtras_(chat, extra);   /* v170.64: پرسش‌های والد */
-  if (typeof v17013Extras_ === 'function') v17013Extras_(chat, extra);   /* v170.13: آفر کمپین */
+  const extra = tgIntakeExtras_(chat, sc, tk, region, ztz);
   var known = tgLeadByPhone_(p), byPhone = known >= 2;
   if (known < 2) { try { const byChat = tgFindLead_(chat); if (byChat >= 2) { known = byChat; byPhone = false; } } catch (eK) {} }
   /* v170.99 (E26 بند ۲): پروندهٔ پیداشده با شماره فقط با شمارهٔ تأییدشدهٔ دکمهٔ اشتراک تماس (همان فرستنده) به این حساب وصل می‌شود.
@@ -4388,16 +4457,9 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   // منوی اصلی همین‌جا جای کیبورد شماره را می‌گیرد؛ پیام جدا برای remove_keyboard لازم نیست
   tgSend_(chat, known > 0 ? T_PHONE_KNOWN : (sc.answered ? T_AFTER_PHONE_Q : T_AFTER_PHONE), tgMenu_());
   tgSetFlag_('ft', chat, 3600);
-  const nudgeKb = {
-    inline_keyboard: [
-      [{ text: '🗓 دیدن وقت‌های آزاد معارفه', web_app: { url: TG_APP_URL } }],
-      [{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]
-    ]
-  };
-
   var leadOk = true;
   if (known > 0 && !bindOk) {
-    try { tgLeadNote_(known, 'همین شماره از یک حساب تلگرام دیگر هم فرستاده شد (chat_id: ' + chat + '). شماره تأییدشده نبود، پس خودکار وصل نشد؛ اگر همین مراجع است، پذیرش وصل کند.', 'بات'); } catch (eNb) { tgErr_('tgOnPhone_ bind', eNb); }
+    try { tgLeadNote_(known, 'همین شماره از یک حساب تلگرام دیگر هم فرستاده شد (شناسهٔ پیام‌دهنده: ' + chat + '). شماره تأییدشده نبود، پس خودکار وصل نشد؛ اگر همین مراجع است، پذیرش وصل کند.', 'بات'); } catch (eNb) { tgErr_('tgOnPhone_ bind', eNb); }
   } else if (known > 0) {
     tgUpdateLead_(known, extra, q, chat, uname, p);
   } else {
@@ -4413,6 +4475,14 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   }
   /* v166.12: «seen» فقط بعد از ثبت موفق؛ اگر نوشتن شکست خورد، لید در صف تکرار (TG_LEAD_RETRY) می‌ماند و مراجع هم می‌تواند دوباره بفرستد */
   if (leadOk) tgSetFlag_('seen', chat, 21600);
+  const bridgeRows = leadOk && bindOk ? lgMatchRows_() : [];
+  const pilot = brPilotOrigin_() !== null;
+  const legacyRows = pilot ? [] : [[{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]];
+  const nudgeKb = { inline_keyboard: [[tgMiniAppButton_('🗓 دیدن وقت‌های آزاد معارفه')],
+    ...(bridgeRows.length ? bridgeRows : legacyRows)] };
+  const signupNudge = bridgeRows.length
+    ? 'در صورت تمایل، می‌توانید مسیر انتخاب درمانگر را در بریج ادامه دهید. پیگیری پذیرش ادامه دارد.'
+    : pilot ? 'می‌توانید وقت معارفه را همین‌جا در تلگرام انتخاب کنید.' : T_SIGNUP_NUDGE;
   try { if (typeof vxcAfterPhone_ === 'function') vxcAfterPhone_(chat); } catch (eVx) {}   /* v166: برداشت مچ‌میکینگ صوتی در یادداشت لید */
 
   if (region === 'خارج از ایران') {
@@ -4421,10 +4491,10 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
       tgSetFlag_('abo1', chat, 3600);
       if (zk && zk !== 'ir') {
         var lr0 = null; try { var rw0 = tgFindLead_(chat); lr0 = rw0 >= 2 ? tgLeadRead_(rw0) : null; } catch (eF) {}
-        if (lr0 && abOfferTwo_(chat, lr0.row, { region: region, tz: ztz, best: lr0.best, topic: q.topic, code: lr0.code })) { tgDelFlag_('abo1', chat); return tgSend_(chat, T_SIGNUP_NUDGE, nudgeKb); }
+        if (lr0 && abOfferTwo_(chat, lr0.row, { region: region, tz: ztz, best: lr0.best, topic: q.topic, code: lr0.code })) { tgDelFlag_('abo1', chat); return tgSend_(chat, signupNudge, nudgeKb); }
       }
     }
-    tgSend_(chat, T_SIGNUP_NUDGE, nudgeKb);
+    tgSend_(chat, signupNudge, nudgeKb);
     tgSend_(chat, T_OUTSIDE);
     return tgAskZone_(chat);
   }
@@ -4433,9 +4503,9 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   const mode = tgDayMode_();
   if (mode === 'full') {
     // یک پیام به‌جای سه پیام: ساعت کاری + پیشنهاد رزرو + ثبت‌نام
-    return tgSend_(chat, T_HOURS_OPEN + '\n\nاگر نمی‌خواهید منتظر تماس بمانید، همین حالا خودتان وقت معارفه بردارید 👇\n\n' + T_SIGNUP_NUDGE, nudgeKb);
+    return tgSend_(chat, T_HOURS_OPEN + '\n\nاگر نمی‌خواهید منتظر تماس بمانید، همین حالا خودتان وقت معارفه بردارید 👇\n\n' + signupNudge, nudgeKb);
   }
-  tgSend_(chat, T_SIGNUP_NUDGE, nudgeKb);
+  tgSend_(chat, signupNudge, nudgeKb);
   if (mode === 'half') tgSend_(chat, T_HOURS_HALF);
   tgOfferSlots_(chat, TG_ZONE_IR, tgBandOf_('x'), 'داخل ایران',
                 mode === 'half' ? T_SLOTS_HEAD : T_SLOTS_HEAD_IR);
@@ -4611,7 +4681,10 @@ function tgOnCallback_(cq) {
   if (data.indexOf('lm:') === 0 && typeof lmCb_ === 'function') return lmCb_(chat, data);     /* v170.2: مدل لید (پیامد، اجرا) */
   if (data.indexOf('cv:') === 0 && typeof cvOnCb_ === 'function') return cvOnCb_(chat, data, cq);   /* v170.82: تأیید کاورهای Gemini (فقط مالک) */
   if (data.indexOf('msq:') === 0 && typeof msOnCb_ === 'function') return msOnCb_(chat, data);   /* v170.83: بستهٔ سئو، «ادامه» (فقط مالک) */
-  if (data.indexOf('lgn:') === 0 && typeof lgOnCb_ === 'function') return lgOnCb_(chat, data);   /* v170.107 (E38، E39): ورود به تجربه برای همه؛ lgn:all فقط مالک */
+  if (data.indexOf('lgn:') === 0 && typeof lgOnCb_ === 'function') {
+    if (cq.message.chat.type !== 'private' || String(chat) !== String(cq.from.id)) return;
+    return lgOnCb_(chat, data);
+  }
   if (data.indexOf('pnl:') === 0 && typeof pnlOnCb_ === 'function') return pnlOnCb_(chat, data);   /* v170.98 (E24): لینک تازهٔ ورود به پنل؛ گیرنده در pnlSendLink_ سنجیده می‌شود */
   if (data.indexOf('edu:') === 0 && typeof tgEduAskCb_ === 'function') return tgEduAskCb_(chat, data);   /* v170.99 (E26): تأیید اتصال مدرسه با نام */
   if (data.indexOf('cm:') === 0 && typeof cmCb_ === 'function') return cmCb_(chat, data);     /* v170.2: کامنت‌های هاب (پرسش ترجیح) */
@@ -4672,6 +4745,7 @@ function tgOnCallback_(cq) {
   if (data === 'sw:n') return tgOnSessWeekly_(chat, false);
   if (data === 'em:ask') { tgSetFlag_('emask', chat, 3600); return tgSend_(chat, 'ایمیلتان را بنویسید.\nدعوت این جلسه به همان آدرس می‌رسد و ساعتش را به وقت خودتان نشان می‌دهد.'); }
   if (data === 'go') return tgQuizTopic_(chat);
+  if (data === 'intro:zone') return tgAskZone_(chat);
   if (data.indexOf('t:') === 0) return tgQuizNeeds_(chat, data.slice(2));
   if (data.indexOf('g:') === 0) return tgQuizDone_(chat, data.slice(2));
   if (data.indexOf('ann:') === 0) return tgAnnOpen_(chat, Number(data.slice(4)));
@@ -4704,8 +4778,20 @@ function tgOnCallback_(cq) {
 
   if (data.indexOf('z:') === 0) return tgOnZone_(chat, data.slice(2));
   if (data.indexOf('b:') === 0) return tgOnBand_(chat, data.slice(2));
-  if (data.indexOf('s:') === 0) return tgOnBook_(chat, name, Number(data.slice(2)));
-  if (data === 'cancelmeet')    return tgCancelMeeting_(chat);
+  if (data.indexOf('s:') === 0) {
+    if (!TG_DRY && (cq.message.chat.type !== 'private' || String(cq.from.id) !== String(chat))) return;
+    return tgOnBook_(chat, name, Number(data.slice(2)));
+  }
+  if (data === 'cancelmeet' || data.indexOf('cancelmeet:') === 0) {
+    if (!TG_DRY && (cq.message.chat.type !== 'private' || String(cq.from.id) !== String(chat))) return;
+    if (data === 'cancelmeet' && !TG_DRY) return tgMyMeeting_(chat);
+    const result = tgCancelMeeting_(chat, data);
+    if (!result.ok) {
+      if (result.error === 'busy') return tgSend_(chat, T_SLOT_BUSY, tgMenu_());
+      return tgMyMeeting_(chat);
+    }
+    return;
+  }
   if (data === 'ig:style' && typeof tgStyleStart_ === 'function') return tgStyleStart_(chat);   /* v168: «تست» اینستاگرام */
 }
 
@@ -4866,47 +4952,51 @@ function tgSaneHour_(utc, z) {
 /* v166.16: وقتی که از فهرست کش‌شده (تا ۶ ساعت، یا ۱۰ دقیقه در مینی‌اپ) انتخاب شده، زیر قفل دوباره با شیت سنجیده می‌شود:
    هنوز در قاعدهٔ هفتگی یا سطر آزاد هست، درمانگر در مرخصی یا «پایان» نیست، و از حداقل فاصلهٔ رزرو (پذیرش: از اکنون) نگذشته.
    پیش از این فقط «گرفته نشده» سنجیده می‌شد و وقت گذشته، وقت مرخصی یا درخواست ساختگی مینی‌اپ هم رزرو می‌شد. */
-function tgSlotBookable_(s, desk) {
-  if (TG_DRY) return true;
+function tgBookableSlot_(s, desk) {
+  if (TG_DRY) return s;
   try {
     var now = Date.now(), utc = tgSlotUtc_(s);
     if (utc.getTime() - now < (desk ? 0 : TG_MIN_LEAD_MS)) return false;
     var th = tgTherapistInfo_()[s.therapist];
     if (th && th.status && th.status.indexOf('پایان') > -1) return false;
-    var hit = tgFreeSlots_('').some(function (x) { return x.therapist === s.therapist && x.dateIso === s.dateIso && x.hhmm === s.hhmm; });
-    return hit;
-  } catch (e) { tgErr_('tgSlotBookable_', e); return true; }   /* خطای خواندن نباید رزرو درست را ببندد */
+    return tgFreeSlots_('', true).find(function (x) { return x.therapist === s.therapist && x.dateIso === s.dateIso && x.hhmm === s.hhmm; }) || false;
+  } catch (e) { tgErr_('tgBookableSlot_', e); return null; }
 }
 
 function tgOnBook_(chat, name, idx) {
   const raw = tgGetVal_('off', chat);
   if (!raw) return tgSend_(chat, T_SLOT_OLD);
   let list; try { list = JSON.parse(raw); } catch (e) { return; }
-  const s = list[idx];
-  if (!s) return tgSend_(chat, T_SLOT_OLD);
+  const requested = list[idx];
+  if (!requested) return tgSend_(chat, T_SLOT_OLD);
   const z = tgZoneOf_(tgGetVal_('tz', chat) || 'de');
 
   const lock = tgLock_();
   if (lock && !lock.tryLock(10000)) return tgSend_(chat, T_SLOT_BUSY);
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
-    if ((TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm]) || !tgSlotBookable_(s)) {
+    const s = tgBookableSlot_(requested);
+    if (s === null) return tgSend_(chat, T_SLOT_BUSY);
+    if (!s || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) {
       tgSend_(chat, T_SLOT_TAKEN);
       return tgOfferSlots_(chat, z, tgBandOf_(tgGetVal_('bd', chat) || 'x'), tgScopeOf_(chat));
     }
 
-    const leadRow0 = tgWriteBooking_(chat, s, name);
-    const lead  = tgLeadInfo_(chat);
+    const leadRow = tgEnsureBookingLead_(chat, name);
+    if (!TG_DRY && leadRow < 2) return tgSend_(chat, T_SLOT_BUSY);
+    const lead  = tgLeadInfo_(chat, leadRow);
     const stamp = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd HH:mm');
     const note  = (s.weekly ? 'از وقت هفتگی · ' : '') + 'خودرزرو از بات ' + stamp;
     const info  = (tgTherapistInfo_()[s.therapist] || {});
-    const bookedRow = tgWriteSlot_(s, chat, lead.name, note, leadRow0);
+    const bookedRow = tgWriteSlot_(s, chat, lead.name, note, leadRow);
+    tgProjectSelfBooking_(leadRow, s, bookedRow);
+    tgCloseBookedNurture_(bookedRow, leadRow);
     tgSetVal_('meet', chat, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: bookedRow, ev: '' }));
 
-    const notified = tgNotifyTherapist_(s, lead.name, lead.phone, z.label || '');
+    const notified = tgDispatchBookedNotice_(bookedRow, () => tgNotifyTherapist_(s, lead.name, lead.phone, z.label || '', bookedRow));
     if (!notified) {
-      tgFlagSlotRow_(bookedRow, 'درمانگر به بات وصل نیست، پذیرش لینک و هماهنگی را انجام بدهد');
+      tgFlagSlotRow_(bookedRow, 'رسید اعلان درمانگر ثبت نشد؛ پذیرش هماهنگ کند');
       /* v166.27 (گزارش ۲.۷): پذیرش هم خبر می‌گیرد، نه فقط یادداشت روی سطر */
-      try { tgDeskSay_('🗓 ' + tgEsc_(s.therapist) + ' به بات وصل نیست. معارفهٔ ' + tgEsc_(s.dateIso) + ' ساعت ' + tgEsc_(s.hhmm) + ' را پذیرش با درمانگر هماهنگ کند.'); } catch (eD) {}
+      try { tgDeskSay_('🗓 رسید اعلان برای ' + tgEsc_(s.therapist) + ' ثبت نشد. معارفهٔ ' + tgEsc_(s.dateIso) + ' ساعت ' + tgEsc_(s.hhmm) + ' را با درمانگر هماهنگ کنید.'); } catch (eD) {}
     }
 
     const utc = tgSlotUtc_(s);
@@ -4930,8 +5020,10 @@ function tgOnBook_(chat, name, idx) {
     var haveEmail = tgGetVal_('em', chat);
     var kb0 = [];
     if (!haveEmail) kb0.push([{ text: '📧 ایمیلم را می‌دهم', callback_data: 'em:ask' }]);
-    kb0.push([{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]);
-    kb0.push([{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]);
+    kb0.push(...tgClientCancelRows_(chat, bookedRow));
+    var sessionRows = lgContinueRows_('sessions');
+    if (sessionRows.length) kb0.push(...sessionRows);
+    else if (brPilotOrigin_() === null) kb0.push([{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]);
     tgSend_(chat, msg, { inline_keyboard: kb0 });
     tgDel_('off', chat);
 
@@ -4954,7 +5046,7 @@ function tgOnBook_(chat, name, idx) {
     } catch (eCal) { tgErr_('meetCal: ' + eCal); }
   } catch (err) {
     tgErr_('tgOnBook_: ' + err);
-    try { if (typeof stkOnBookErr_ === 'function') stkOnBookErr_(chat, err, s); } catch (eS) {}   /* v170.2: هشدار درخواست متوقف */
+    try { if (typeof stkOnBookErr_ === 'function') stkOnBookErr_(chat, err, requested); } catch (eS) {}   /* v170.2: هشدار درخواست متوقف */
     tgSend_(chat, 'در ثبت این وقت مشکلی پیش آمد. پذیرش پیگیری می‌کند.', tgMenu_());
   } finally { TG_LOCK_HELD = false;
     if (lock) lock.releaseLock();
@@ -4974,17 +5066,17 @@ function tgMeetGet_(chat) {
     if (!sh || sh.getLastRow() < 4) return null;
     if (mt && mt.row >= 4 && mt.row <= sh.getLastRow()) {
       var one = sh.getRange(mt.row, 1, 1, 8).getValues()[0];
-      if (String(one[5] || '').trim() === 'رزرو شده' && tgMtTgId_(one[7]) === c) return mt;
+      if (String(one[5] || '').trim() === 'رزرو شده' && tgIntroSlotBelongs_(one[7], c)) return mt;
     }
     var map = tgMtHeadMap_(), cEv = map['رویداد تقویم'];
     var v = sh.getRange(4, 1, sh.getLastRow() - 3, sh.getLastColumn()).getValues();
     var nowIso = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd HH:mm'), best = null;
     for (var i = 0; i < v.length; i++) {
       if (String(v[i][5] || '').trim() !== 'رزرو شده') continue;
-      if (tgMtTgId_(v[i][7]) !== c) continue;
-      if (!(v[i][1] instanceof Date)) continue;
-      var d = Utilities.formatDate(v[i][1], TG_TZ, 'yyyy-MM-dd'), h = tgHHMM_(v[i][3]);
-      if (!h || d + ' ' + h < nowIso) continue;
+      if (!tgIntroSlotBelongs_(v[i][7], c)) continue;
+      var d = v[i][1] instanceof Date ? Utilities.formatDate(v[i][1], TG_TZ, 'yyyy-MM-dd') : String(v[i][1]).trim();
+      var h = tgHHMM_(v[i][3]);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !h || d + ' ' + h < nowIso) continue;
       if (!best || d + ' ' + h < best.d + ' ' + best.h) best = { t: String(v[i][0] || '').trim(), d: d, h: h, row: i + 4, ev: cEv === undefined ? '' : String(v[i][cEv] || '').trim() };
     }
     if (best) tgSetVal_('meet', chat, JSON.stringify(best)); else if (raw) tgDel_('meet', chat);
@@ -4993,26 +5085,81 @@ function tgMeetGet_(chat) {
 }
 
 function tgMyMeeting_(chat) {
-  const mt = tgMeetGet_(chat);
+  let mt = tgMeetGet_(chat);
   if (!mt) return tgSend_(chat, T_NO_MEET, tgMenu_());
+  let cancelRows;
+  if (!TG_DRY) {
+    const r = tgMtRead_(mt.row);
+    if (!tgClientMeetingOwner_(r, chat)) return tgSend_(chat, T_NO_MEET, tgMenu_());
+    mt = { t: r.ther, d: r.iso, h: r.hhmm };
+    cancelRows = tgClientCancelRows_(chat, r.row, r);
+  } else cancelRows = tgClientCancelRows_(chat, mt.row);
   const info = tgTherapistInfo_()[mt.t] || {};
   const msg = 'وقت معارفهٔ شما:\n\n👤 ' + tgEsc_(mt.t) + '\n🗓 ' + mt.d + '\n🕐 ' + mt.h + ' به وقت تهران\n' +
               (info.meet ? '🔗 ' + tgEsc_(info.meet) : 'لینک جلسه را پذیرش می‌فرستد.');
-  tgSend_(chat, msg, { inline_keyboard: [
-    [{ text: '🩺 رزرو جلسهٔ درمان', callback_data: 'ss:go' }],
-    [{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]
-  ] });
+  tgSend_(chat, msg, { inline_keyboard: [[{ text: '🩺 رزرو جلسهٔ درمان', callback_data: 'ss:go' }]]
+    .concat(cancelRows) });
 }
 
-function tgCancelMeeting_(chat) {
-  const mt = tgMeetGet_(chat);   /* v166.15: از شیت، و فقط سطری که هنوز مال همین مراجع است آزاد می‌شود */
-  if (!mt) return tgSend_(chat, T_NO_MEET, tgMenu_());
-  tgFreeSlotRow_(mt.row);
+function tgIntroSlotBelongs_(lead, chat) {
+  return String(lead || '').trim().endsWith(' · tg:' + String(chat));
+}
+
+function tgClientMeetingOwner_(r, chat) {
+  return r && r.state === 'رزرو شده' && tgIntroSlotBelongs_(r.lead, chat);
+}
+
+function tgClientCancelable_(r, chat) {
+  return tgClientMeetingOwner_(r, chat) && !r.held &&
+    tgSlotUtc_({ dateIso: r.iso, hhmm: r.hhmm }).getTime() > Date.now();
+}
+
+function tgClientCancelVersion_(r) {
+  const marker = r.notes.match(TG_BOOKED_NOTICE);
+  return tgMeetCardVersion_(marker ? Object.assign({}, r, { bookingId: marker[1] }) : r);
+}
+
+function tgClientCancelToken_(chat, row, snapshot) {
+  if (TG_DRY) return 'cancelmeet';
+  const r = snapshot || tgMtRead_(row);
+  return tgClientCancelable_(r, chat) ? 'cancelmeet:' + row + ':' + tgClientCancelVersion_(r) : '';
+}
+
+function tgClientCancelRows_(chat, row, snapshot) {
+  const token = tgClientCancelToken_(chat, row, snapshot);
+  return token ? [[{ text: '❌ لغو این وقت', callback_data: token }]] : [];
+}
+
+function tgCancelMeeting_(chat, token, silent) {
+  const match = /^cancelmeet:([1-9]\d{0,8}):([a-f0-9]{16})$/.exec(String(token || ''));
+  if (!TG_DRY && !match) return { ok: false, error: 'bad' };
+  const lock = TG_DRY || TG_LOCK_HELD ? null : tgLock_();
+  const ownsLock = lock && !lock.hasLock();
+  if (ownsLock && !lock.tryLock(2500)) return { ok: false, error: 'busy' };
+  let mt;
+  try {
+    if (ownsLock) TG_LOCK_HELD = true;
+    if (TG_DRY) mt = tgMeetGet_(chat);
+    else {
+      const r = tgMtRead_(Number(match[1]));
+      if (tgClientCancelable_(r, chat) && tgClientCancelVersion_(r) === match[2]) {
+        mt = { row: r.row, t: r.ther, d: r.iso, h: r.hhmm, ev: r.event };
+      }
+    }
+    if (!mt) return { ok: false, error: 'taken' };
+    tgFreeSlotRow_(mt.row);
+    if (!TG_DRY) SpreadsheetApp.flush();
+    tgDel_('meet', chat);
+    try { if (TG_DRY || !tgMeetGet_(chat)) tgClearBooking_(chat); }
+    catch (e) { tgErr_('tgCancelMeeting_ lead', e); }
+  } finally {
+    if (ownsLock) { TG_LOCK_HELD = false; lock.releaseLock(); }
+  }
   try { if (mt.ev) tgCalDrop_(mt.ev); } catch (e) {}
-  tgClearBooking_(chat);
-  tgDel_('meet', chat);
-  tgNotifyTherapistCancel_(mt);
-  tgSend_(chat, T_CANCELLED, tgMenu_());
+  if (!TG_DRY) tgApiCacheDrop_(chat);
+  try { tgNotifyTherapistCancel_(mt); } catch (e) { tgErr_('tgCancelMeeting_ notice', e); }
+  if (!silent) tgSend_(chat, T_CANCELLED, tgMenu_());
+  return { ok: true };
 }
 
 function tgSaveAvail_(chat, text) {
@@ -5100,9 +5247,10 @@ function tgHHMM_(cell) {
 }
 
 /* v166.26: تب «اسلات معارفه» در هر پیشنهاد وقت یک بار خوانده می‌شود، نه دو بار */
-function tgSlotsRead_() {
+function tgSlotsRead_(requireSheet) {
   if (TG_DRY && TG_MEM['slotrows']) return TG_MEM['slotrows'];
   const sh = tgSS_().getSheetByName(TG_SLOTS);
+  if (!sh && requireSheet) throw new Error('Booking slots sheet is unavailable.');
   if (!sh || sh.getLastRow() < 4) return [];
   return sh.getRange(4, 1, sh.getLastRow() - 3, 7).getValues();
 }
@@ -5113,15 +5261,16 @@ function tgTakenSet_(vals) {
   for (var i = 0; i < v.length; i++) {
     if (!String(v[i][0]).trim()) continue;
     if (String(v[i][5]).trim() === 'آزاد') continue;
-    if (!(v[i][1] instanceof Date)) continue;
-    set[String(v[i][0]).trim() + '|' + Utilities.formatDate(v[i][1], TG_TZ, 'yyyy-MM-dd') + '|' + tgHHMM_(v[i][3])] = true;
+    const iso = v[i][1] instanceof Date ? Utilities.formatDate(v[i][1], TG_TZ, 'yyyy-MM-dd') : String(v[i][1]).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
+    set[String(v[i][0]).trim() + '|' + iso + '|' + tgHHMM_(v[i][3])] = true;
   }
   return set;
 }
 
-function tgFreeSlots_(scope) {
+function tgFreeSlots_(scope, requireSheet) {
   const rules = tgWeeklyRules_(scope);
-  const sv = tgSlotsRead_();
+  const sv = tgSlotsRead_(requireSheet);
   const taken = tgTakenSet_(sv);
   const offHas = tgOffChecker_();
   const out = [], seen = {};
@@ -5185,11 +5334,48 @@ function bookFixTests() {
     ok('ردیف لغوشدهٔ «آزاد» و قاعدهٔ هفتگی همان ساعت: فقط یک پیشنهاد (روی کد قبلی مردود)', key(tgFreeSlots_('')).length === 1, key(tgFreeSlots_('')).length);
     TG_MEM['slotrows'] = [['درمانگر آزمون', dt, 'عصر', '18:00', 'آنلاین', 'آزاد', 'ایران'], ['درمانگر آزمون', dt, 'عصر', '18:00', 'آنلاین', 'رزرو شده', 'ایران']];
     ok('ساعتی که ردیف دیگری رزرو کرده، با ردیف آزاد قدیمی دوباره پیشنهاد نمی‌شود (روی کد قبلی مردود)', key(tgFreeSlots_('')).length === 0);
+    TG_MEM['slotrows'][1][1] = '2026-10-25';
+    ok('تاریخ متنی رزرو هم پیشنهاد هفتگی همان وقت را می‌بندد', key(tgFreeSlots_('')).length === 0);
     TG_MEM['weekrules'] = [];
     TG_MEM['slotrows'] = [['درمانگر آزمون', dt, 'عصر', '18:00', 'آنلاین', 'آزاد', 'ایران']];
     ok('ردیف آزاد یک‌باره بی مرخصی پیشنهاد می‌شود', key(tgFreeSlots_('')).length === 1 && key(tgFreeSlots_(''))[0].row === 4);
     TG_MEM['offrows'] = [{ name: 'درمانگر آزمون', from: '2026-10-24', to: '2026-10-26' }];
     ok('ردیف آزاد یک‌باره در روز مرخصی پیشنهاد نمی‌شود (روی کد قبلی مردود)', key(tgFreeSlots_('')).length === 0);
+
+    var verify = tgVerifyInitData_, availability = tgBookableSlot_, append = tgAppendLead_;
+    var notify = tgNotifyTherapist_, therapists = tgTherapistInfo_, free = tgFreeSlots_, logError = tgErr_;
+    try {
+      var booking = { therapist: 'درمانگر آزمون', dateIso: '2026-10-25', hhmm: '18:00' };
+      tgVerifyInitData_ = function () { return { id: 7001, first_name: 'مراجع نمونه' }; };
+      TG_MEM = { slotrows: [] }; TG_OUTBOX = [];
+      tgBookableSlot_ = function () { return null; };
+      ok('رزرو مینی‌اپ با خطای خواندن نوبت متوقف می‌شود', tgApiBook_(booking).error === 'busy' && !TG_OUTBOX.length);
+      tgBookableSlot_ = function (requested) { return Object.assign({}, requested, { weekly: false, row: 21 }); };
+      tgAppendLead_ = function () { return false; };
+      ok('رزرو مینی‌اپ پیش از ثبت پرونده، نوبت یا پیام تأیید نمی‌سازد', tgApiBook_(booking).error === 'busy' && !TG_OUTBOX.length);
+      tgAppendLead_ = append;
+      tgNotifyTherapist_ = function () { TG_OUTBOX.push({ kind: 'therapist-notice' }); return true; };
+      tgTherapistInfo_ = function () { return {}; };
+      ok('رزرو مینی‌اپ پرونده، نوبت و اعلان را به ترتیب ثبت می‌کند', tgApiBook_(booking).ok &&
+        TG_OUTBOX.filter(function (item) { return ['lead', 'booking', 'slot', 'therapist-notice', 'msg'].indexOf(item.kind) >= 0; })
+          .map(function (item) { return item.kind; }).join() === 'lead,slot,booking,therapist-notice,msg');
+      ok('مینی‌اپ همان ردیف آزاد فعلی را می‌نویسد',
+        TG_OUTBOX.some(function (item) { return item.kind === 'slot' && !item.s.weekly && item.s.row === 21; }));
+      TG_DRY = false;
+      var future = Utilities.formatDate(new Date(Date.now() + 2 * 86400000), TG_TZ, 'yyyy-MM-dd');
+      var current = { therapist: 'درمانگر آزمون', dateIso: future, hhmm: '18:00', weekly: false, row: 21 };
+      tgFreeSlots_ = function () { return [current]; };
+      ok('شناسهٔ قدیمی ردیف در پیشنهاد، جای ردیف فعلی را نمی‌گیرد',
+        availability(Object.assign({}, current, { row: 5 })) === current);
+      tgFreeSlots_ = function () { throw new Error('Synthetic spreadsheet read failure.'); };
+      tgErr_ = function () {};
+      ok('شکست خواندن اسلات از مسیر واقعیِ اعتبارسنجی، وضعیت نامعلوم می‌دهد',
+        availability({ therapist: 'درمانگر آزمون', dateIso: future, hhmm: '18:00' }) === null);
+    } finally {
+      TG_DRY = true;
+      tgVerifyInitData_ = verify; tgBookableSlot_ = availability; tgAppendLead_ = append;
+      tgNotifyTherapist_ = notify; tgTherapistInfo_ = therapists; tgFreeSlots_ = free; tgErr_ = logError;
+    }
 
     /* سوپرویژن */
     TG_MEM = { svbook: [] };
@@ -5235,6 +5421,7 @@ function tgDay_(e) {
 
 function tgWriteSlot_(s, chat, clientName, note, leadRow) {
   if (TG_DRY) { TG_OUTBOX.push({ kind: 'slot', s: s, note: note }); return 0; }
+  note += ' · [اعلان رزرو ' + Utilities.getUuid() + ': آماده]';
   const sh = tgSS_().getSheetByName(TG_SLOTS);
   const stamp = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd');
   var code = '';
@@ -5250,17 +5437,26 @@ function tgWriteSlot_(s, chat, clientName, note, leadRow) {
       s.therapist, s.dateIso, tgBandLabel_(s.hhmm), s.hhmm, 'آنلاین', 'رزرو شده',
       tgScopeOf_(chat), tag, stamp, note
     ]]);
-    tgSlotsBust_();   /* v166.7 */
+    tgSlotsBust_(true);   /* v166.7 */
     if (typeof v168SlotFresh_ === 'function') v168SlotFresh_(row);   /* v168: حالت معارفه از نو */
     return row;
   }
-  sh.getRange(s.row, 6).setValue('رزرو شده');
-  sh.getRange(s.row, 8).setValue(tag);
-  const prev = String(sh.getRange(s.row, 10).getValue() || '');
-  sh.getRange(s.row, 10).setValue((prev ? prev + ' · ' : '') + note);
-  tgSlotsBust_();   /* v166.7 */
+  const [values] = sh.getRange(s.row, 1, 1, 10).getValues();
+  const date = values[1] instanceof Date ? Utilities.formatDate(values[1], TG_TZ, 'yyyy-MM-dd') : String(values[1]).trim();
+  if (String(values[0]).trim() !== s.therapist || date !== s.dateIso || tgHHMM_(values[3]) !== s.hhmm ||
+      String(values[5]).trim() !== 'آزاد') throw new Error('The intro slot changed before booking.');
+  const cells = sh.getRange(s.row, 6, 1, 5);
+  const [formulas] = cells.getFormulas();
+  const prev = String(values[9] || '').replace(TG_BOOKED_NOTICE, '');
+  cells.setValues([['رزرو شده', formulas[1] || values[6], tag, formulas[3] || values[8], (prev ? prev + ' · ' : '') + note]]);
+  tgSlotsBust_(true);   /* v166.7 */
   if (typeof v168SlotFresh_ === 'function') v168SlotFresh_(s.row);   /* v168: حالت معارفه از نو */
   return s.row;
+}
+
+function tgCloseBookedNurture_(slotRow, leadRow) {
+  try { if (typeof nuAfterBooking_ === 'function') nuAfterBooking_(slotRow, leadRow); }
+  catch (e) { tgErr_('nuAfterBooking_', e); }
 }
 
 function tgFlagSlotRow_(row, text) {
@@ -5298,8 +5494,8 @@ function tgNextRow_(sh) {
 
 /* ---------- لید ---------- */
 
-function tgLeadInfo_(chat) {
-  const r = tgFindLead_(chat);
+function tgLeadInfo_(chat, leadRow) {
+  const r = leadRow === undefined ? tgFindLead_(chat) : leadRow;
   if (r < 0) return { name: 'نامشخص', phone: '' };
   const v = tgSS_().getSheetByName(TG_LEADS).getRange(r, 1, 1, 13).getValues()[0];
   return { name: String(v[3] || 'نامشخص'), phone: String(v[5] || '') };
@@ -5307,7 +5503,7 @@ function tgLeadInfo_(chat) {
 
 /* v166.13: «chat_id: 123» نباید با «chat_id: 1234» یکی شود، و سطر کش‌شده بعد از حذف یا مرتب‌سازی تب دوباره سنجیده می‌شود */
 function tgChatIdIn_(note, chat) {
-  var s = String(note || ''), k = 'chat_id: ' + String(chat), i = s.indexOf(k);
+  var s = tgBoundLeadMemo_(note), k = 'chat_id: ' + String(chat), i = s.indexOf(k);
   while (i > -1) { var nx = s.charAt(i + k.length); if (!/[0-9]/.test(nx)) return true; i = s.indexOf(k, i + 1); }
   return false;
 }
@@ -5333,25 +5529,36 @@ function tgFindLead_(chat) {
   return -1;
 }
 
-function tgWriteBooking_(chat, s, who) {
-  if (TG_DRY) { TG_OUTBOX.push({ kind: 'booking', chat: chat, s: s }); return -1; }
-  var target = tgFindLead_(chat);
-  if (target < 0) {
-    tgAppendLead_({
-      source: 'Telegram bot',
-      name: String(who || '').trim() || 'نامشخص',
-      channel: 'تلگرام',
-      phone: String(chat),
-      status: 'معارفه هماهنگ شد',
-      firstText: 'وقت معارفه را خودش از بات گرفت',
-      note: 'chat_id: ' + chat
-    });
-    CacheService.getScriptCache().remove('lr' + chat);
-    target = tgFindLead_(chat);
-    if (target < 0) return -1;
-    try { tgLeadCode_(target); } catch (e) {}
-  }
-  const lb = tgLeadRead_(target) || {};
+function tgEnsureBookingLead_(chat, who) {
+  const existing = tgFindLead_(chat);
+  if (existing >= 2 || TG_DRY) return existing;
+  const row = tgAppendLead_({
+    source: 'Telegram bot',
+    name: String(who || '').trim() || 'نامشخص',
+    channel: 'تلگرام',
+    phone: String(chat),
+    status: 'جدید',
+    firstText: 'درخواست وقت معارفه از بات',
+    note: 'chat_id: ' + chat,
+    reuseByChat: chat,
+    verifiedTelegramChatId: chat
+  });
+  return Number.isInteger(row) && row >= 2 ? row : -1;
+}
+
+function tgProjectSelfBooking_(leadRow, s, slotRow) {
+  if (TG_DRY) { TG_OUTBOX.push({ kind: 'booking', s: s }); return; }
+  try {
+    if (tgApplySelfBooking_(leadRow, s)) return;
+    tgErr_('tgProjectSelfBooking_', 'Booking lead update was not accepted.');
+  } catch (e) { tgErr_('tgProjectSelfBooking_', e); }
+  try {
+    tgFlagSlotRow_(slotRow, 'نوبت ثبت شد؛ وضعیت پرونده را با این نوبت تطبیق دهید');
+  } catch (e) { tgErr_('tgProjectSelfBooking_ slot flag', e); }
+}
+
+function tgApplySelfBooking_(leadRow, s) {
+  const lb = tgLeadRead_(leadRow) || {};
   const chB = {
     'تاریخ ارجاع': Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd'),
     'معارفه هماهنگ شد؟': 'بله', 'تاریخ معارفه': s.dateIso, 'درمانگر معارفه': s.therapist,
@@ -5360,9 +5567,9 @@ function tgWriteBooking_(chat, s, who) {
   if (!lb.ref1) chB['درمانگر پیشنهادی ۱'] = s.therapist;
   /* مسئول انسانی قبلی پاک نمی‌شود؛ فقط لید بی‌مسئول برچسب خودرزرو می‌گیرد */
   if (!lb.owner) chB['مسئول'] = 'بات — خودرزرو';
-  tgLeadSet_(target, chB, 'مراجع', 'بات', 'خودرزرو معارفه · ' + s.therapist + ' ' + s.dateIso + ' ' + s.hhmm);
+  if (!tgLeadSet_(leadRow, chB, 'مراجع', 'بات', 'خودرزرو معارفه · ' + s.therapist + ' ' + s.dateIso + ' ' + s.hhmm)) return false;
   if (lb.owner && lb.owner !== 'بات — خودرزرو') tgLeadOwnerSay_(lb, '📅 مراجع ' + tgEsc_(lb.name || '') + ' (' + tgEsc_(lb.code || '') + ') خودش وقت معارفه گرفت: ' + tgEsc_(s.therapist) + ' · ' + tgEsc_(tgLeadJ_(s.dateIso)) + ' ' + tgFa_(s.hhmm));
-  return target;
+  return true;
 }
 
 function tgClearBooking_(chat) {
@@ -5401,23 +5608,44 @@ function tgAppendLead_(o, isRetry) {
       miss.forEach(function (k) { if (!have[k]) { tgLeadCol_(k); made = true; } });
       if (made) { TG_SCALE_COLS_ = null; try { CacheService.getScriptCache().remove('scols'); } catch (eC) {} }
     }
-    var row = 0;
+    var row = 0, reused = false;
     /* v166.13: نوشتن سطر و ستون‌های اسکیل زیر یک قفل؛ پیش از این getLastRow() جدا گرفته می‌شد و اگر فرم سایت یا
        واتس‌اپ همان لحظه سطری می‌افزود، پاسخ‌های بالینی این مراجع روی سطر آدم دیگری می‌نشست. */
     tgLeadRowLock_(function () {
-      sh.appendRow(tgCellRow_([
+      if (o.reuseByChat) {
+        row = tgFindLead_(o.reuseByChat);
+        if (row >= 2) {
+          reused = true;
+          if (!isRetry) tgLeadNote_(row, o.firstText, 'مینی‌اپ');
+          return;
+        }
+      }
+      var cells = [
         Utilities.formatDate(now, TG_TZ, 'yyyy-MM-dd'),
         Utilities.formatDate(now, TG_TZ, 'H:mm'),
         o.source || 'Telegram bot',
         o.name || '', o.channel || 'تلگرام', ph, o.region || '',
         o.firstText || '', o.status || 'جدید', o.owner || '', '', '', o.note || '',
         o.kind || '', o.topic || ''
-      ]));
+      ];
+      if (typeof brLeadTracked_ === 'function' && brLeadTracked_(o.note)) {
+        var bridgeCol = tgLeadCol_(BR_LEAD_DELIVERY_HEAD);
+        while (cells.length < bridgeCol) cells.push('');
+        cells[bridgeCol - 1] = BR_LEAD_PENDING;
+        var verified = brVerifiedLeadSnapshot_(o);
+        if (verified) {
+          var verifiedCol = tgLeadCol_(BR_VERIFIED_LEAD_HEAD);
+          while (cells.length < verifiedCol) cells.push('');
+          cells[verifiedCol - 1] = verified;
+        }
+      }
+      sh.appendRow(tgCellRow_(cells));
       row = sh.getLastRow();
       if (o.extra) tgWriteExtras_(sh, row, o.extra);
       try { if (typeof lmOnAppend_ === 'function') lmOnAppend_(sh, row, o); } catch (eLm) {}   /* v170.2: نوع لید و مهلت ۲۴ ساعت */
       try { tgLeadCode_(row); } catch (eCode) { tgErr_('tgAppendLead_ کد لید', eCode); }
     });
+    if (reused) return row;
     const mm = String(o.note || '').match(/chat_id: (\d+)/);
     if (mm) CacheService.getScriptCache().remove('lr' + mm[1]);
     try { bgLeadMark_(); } catch (eBg) {}   /* v170.23.12.5: نشانگر سبک برای tgDutyTick */
@@ -5455,7 +5683,7 @@ function tgLeadRetry_() {
   var left = [], done = 0;
   for (var i = 0; i < q.length; i++) {
     var ph = q[i].o && q[i].o.phone;
-    if (ph && tgLeadByPhone_(ph) >= 2) { done++; continue; }   /* در این فاصله از راه دیگری ثبت شد */
+    if (ph && !q[i].o.reuseByChat && tgLeadByPhone_(ph) >= 2) { done++; continue; }   /* در این فاصله از راه دیگری ثبت شد */
     if (tgAppendLead_(q[i].o, true)) { done++; continue; }
     q[i].n = (q[i].n || 0) + 1;
     left.push(q[i]);
@@ -6041,9 +6269,9 @@ function tgFaqAnswer_(chat, row) {
 
 /* ---------- درمانگر ---------- */
 
-function tgTherapistRows_() {
+function tgTherapistRows_(fresh) {
   const c = TG_DRY ? null : CacheService.getScriptCache();
-  if (c) { const hit = tgCacheGet_('trows'); if (hit) { try { return JSON.parse(hit); } catch (e) {} } }
+  if (c && !fresh) { const hit = tgCacheGet_('trows'); if (hit) { try { return JSON.parse(hit); } catch (e) {} } }
   /* v170.70: آزمون زیر tgRun روی Apps Script شیت زندهٔ هاب را در هر سناریو دوباره نخواند (کندی و زمان‌گذر شبانه) */
   if (TG_DRY && TG_EXEC_T0 && TG_ROWS_MEMO_['trows']) return JSON.parse(TG_ROWS_MEMO_['trows']);
   const sh = tgSS_().getSheetByName(TG_THER);
@@ -6443,7 +6671,7 @@ function tgLinkTherapist_(chat, token) {
   tgWelcome_(chat);
 }
 
-function tgNotifyTherapist_(s, clientName, clientPhone, zoneLabel) {
+function tgNotifyTherapist_(s, clientName, clientPhone, zoneLabel, slotRow) {
   const info = tgTherapistInfo_()[s.therapist];
   if (!info || !info.chat) return false;
   const msg =
@@ -6458,8 +6686,72 @@ function tgNotifyTherapist_(s, clientName, clientPhone, zoneLabel) {
       ? '\nلینک جلسه‌ای که ثبت کرده‌اید به مراجع داده شد:\n' + tgEsc_(info.meet)
       : '\n⚠️ شما لینک جلسه ثبت نکرده‌اید، پس مراجع لینکی نگرفت. با «🔗 لینک جلسهٔ من» ثبتش کنید.') +
     '\n\nاگر نمی‌توانید، همین حالا به پذیرش خبر بدهید.';
-  tgSend_(info.chat, msg, tgTherMenu_());
+  return tgIntroNoticeSend_(info.chat, msg, tgTherMenu_(), 'رزرو معارفه', slotRow);
+}
+
+const TG_BOOKED_NOTICE = /(?: · )?\[اعلان رزرو ([a-f0-9-]{36}): (آماده|نتیجه نامعلوم|رسید|پیگیری پذیرش)\]/;
+
+// آغاز تلاش پیش از تماس با تلگرام ثبت می‌شود. از نتیجهٔ نامعلوم دوباره ارسال نمی‌کنیم.
+function tgDispatchBookedNotice_(row, send, expected) {
+  if (TG_DRY) return send();
+  const sh = tgSS_().getSheetByName(TG_SLOTS);
+  const [values] = sh.getRange(row, 1, 1, 10).getValues();
+  const note = String(values[9] || '');
+  const marker = note.match(TG_BOOKED_NOTICE);
+  if (!marker || String(values[5]).trim() !== 'رزرو شده') return false;
+  if (expected) {
+    const iso = values[1] instanceof Date ? Utilities.formatDate(values[1], TG_TZ, 'yyyy-MM-dd') : String(values[1]).trim();
+    if (marker[1] !== expected.id || String(values[0]).trim() !== expected.therapist ||
+        iso !== expected.dateIso || tgHHMM_(values[3]) !== expected.hhmm || tgSlotUtc_(expected).getTime() <= Date.now()) return false;
+  }
+  if (marker[2] !== 'آماده') return marker[2] === 'رسید';
+  const cell = sh.getRange(row, 10);
+  const withStatus = status => note.replace(marker[0], ' · [اعلان رزرو ' + marker[1] + ': ' + status + ']');
+  cell.setValue(withStatus('نتیجه نامعلوم'));
+  SpreadsheetApp.flush();
+  const accepted = send();
+  if (accepted !== null) {
+    cell.setValue(withStatus(accepted ? 'رسید' : 'پیگیری پذیرش'));
+    SpreadsheetApp.flush();
+  }
+  return !!accepted;
+}
+
+function tgRecoverBookedNotice_(row, id, therapist, dateIso, hhmm) {
+  const lock = tgLock_();
+  if (!lock.tryLock(0)) return false;
+  try {
+    tgDispatchBookedNotice_(row, function () {
+      const matches = tgTherapistRows_(true).filter(item => item.name === therapist);
+      if (matches.length !== 1 || !matches[0].chat || /پایان/.test(matches[0].status)) return false;
+      const current = matches[0];
+      return tgIntroNoticeSend_(current.chat,
+        '🗓 یک جلسهٔ معارفه برای شما رزرو شد.\n' + tgJDateFull_(tgSlotUtc_({ dateIso: dateIso, hhmm: hhmm }), TG_TZ) +
+        ' ساعت ' + tgFa_(hhmm) + ' به وقت تهران. برای هماهنگی با پذیرش در تماس باشید.',
+        tgTherMenu_(), 'رزرو معارفه', row);
+    }, { id: id, therapist: therapist, dateIso: dateIso, hhmm: hhmm });
+  } finally { lock.releaseLock(); }
   return true;
+}
+
+function tgIntroNoticeSend_(chat, text, markup, kind, slotRow) {
+  var oldKind = TG_OUT_KIND, oldRef = TG_OUT_REF;
+  const isBooking = kind === 'رزرو معارفه';
+  TG_OUT_KIND = kind;
+  TG_OUT_REF = slotRow ? 'اسلات:' + slotRow : '';
+  try {
+    var res = tgSend_(chat, text, markup, undefined, isBooking);
+    if (TG_DRY || tgTelegramMessageId_(res)) return true;
+    if (!isBooking) return false;
+    const status = res && res.getResponseCode();
+    return status >= 400 && status < 500 && status !== 408 ? false : null;
+  } catch (e) {
+    try { tgOutLog_(chat, text, false, '', 'نامعلوم'); } catch (eLog) {}
+    return isBooking ? null : false;
+  } finally {
+    TG_OUT_KIND = oldKind;
+    TG_OUT_REF = oldRef;
+  }
 }
 
 function tgNotifyTherapistCancel_(mt) {
@@ -6511,7 +6803,7 @@ function tgCmd_(text) {
 // یادداشت درون‌اجرایی کش: هر رفت‌وبرگشت CacheService حدود ۵۰ تا ۱۰۰ میلی‌ثانیه است؛
 // tgCachePrime_ همهٔ کلیدهای رایج این چت را با یک getAll می‌گیرد و بقیهٔ خواندن‌ها از حافظه می‌آید
 var TG_CMEMO = null;
-const TG_MEMO_KEYS = ['sign', 'await', 'ft', 'seen', 'qt', 'qg', 'nd', 'pf', 'qa', 'qm', 'tz', 'bd', 'helped', 'ts', 'pfd', 'ct', 'mzw', 'mzt', 'mzu', 'mzl', 'mzn', 'esign', 'pq', 'pr', 'em', 'emask', 'ldn', 'ldr', 'war', 'sfh', 'scg', 'sln', 'sli', 'sfl', 'alw', 'apw', 'pzw', 'rmw', 'rmv', 'cpv', 'cpp', 'cpn', 'cpl', 'apmsg', 'apreply', 'ldx', 'ldf', 'ldb', 'ldbs', 'vxc', 'vxe', 'vxu', 'mig', 'qcity', 'qpid', 'lnc', 'lnt', 'asq', 'asr', 'aslast', 'asa'];
+const TG_MEMO_KEYS = ['sign', 'await', 'ft', 'seen', 'qt', 'qg', 'nd', 'pf', 'qa', 'qm', 'tz', 'bd', 'helped', 'ts', 'pfd', 'ct', 'mzw', 'mzt', 'mzu', 'mzl', 'mzn', 'esign', 'pq', 'pr', 'em', 'emask', 'ldn', 'ldr', 'war', 'sfh', 'scg', 'sln', 'sli', 'sfl', 'alw', 'apw', 'pzw', 'rmw', 'rmv', 'cpv', 'cpp', 'cpn', 'cpl', 'apmsg', 'apreply', 'ldx', 'ldf', 'ldb', 'ldbs', 'vxc', 'vxe', 'vxu', 'mig', 'qcity', 'qpid', 'lnc', 'lnt', 'asq', 'asr', 'aslast', 'asa', 'esrc', 'esup', 'siteOrg'];
 const TG_MEMO_LISTS = ['wlist', 'drows', 'trows', 'faq', 'scols'];
 function tgCachePrime_(chat) {
   if (TG_DRY || TG_CMEMO) return;
@@ -6560,9 +6852,12 @@ function tgCooldown_(key, sec) {
 }
 
 function tgMenu_() {
+  const app = tgMiniAppUrl_();
+  const book = { text: '🗓 رزرو سریع وقت' };
+  if (app) book.web_app = { url: app };
   return {
     keyboard: [
-      [{ text: '🍓 شروع درمان' }, { text: '🗓 رزرو سریع وقت', web_app: { url: TG_APP_URL } }],
+      [{ text: '🍓 شروع درمان' }, book],
       [{ text: '🩺 رزرو جلسهٔ درمان' }],
       [{ text: '🧭 تست سبک درمانی من' }, { text: '📚 محتوای تجربه' }],
       [{ text: (typeof asOn_ === 'function' && asOn_()) ? AS_BTN : '❓ سؤال‌های متداول' }, { text: '🧑‍⚕️ خدمات ما' }],
@@ -6808,7 +7103,16 @@ function tgBtnStyle_(markup) {
   });
   return markup;
 }
-function tgSend_(chat, text, markup, replyTo) {
+function tgTelegramMessageId_(res) {
+  try {
+    if (!res || res.getResponseCode() !== 200) return '';
+    var data = JSON.parse(res.getContentText());
+    var id = data && data.ok === true && data.result && data.result.message_id;
+    return Number.isSafeInteger(id) && id > 0 ? String(id) : '';
+  } catch (e) { return ''; }
+}
+
+function tgSend_(chat, text, markup, replyTo, noAmbiguousRetry) {
   markup = tgCbFix_(tgBtnStyle_(markup));
   if (TG_DRY) tgBtnCheck_('send', markup);   /* زنده از راه tgApi_ سنجیده می‌شود */
   if (TG_API_CHAT && String(chat) === String(TG_API_CHAT)) {
@@ -6824,21 +7128,22 @@ function tgSend_(chat, text, markup, replyTo) {
   if (typeof chat === 'number' || /[,،;\s]/.test(String(chat).trim())) {
     var ids = tgChatIds_(chat);
     if (!ids.length) { tgErr_('tgSend_', 'chat_id نامعتبر یا ادغام‌شده در شیت؛ با tgChatCellAudit پیدا و درست شود', 'chat ' + String(chat).slice(0, 24)); return null; }
-    if (ids.length > 1 || ids[0] !== String(chat)) { var r0 = null; ids.forEach(function (c) { r0 = tgSend_(c, text, markup, replyTo) || r0; }); return r0; }
+    if (ids.length > 1 || ids[0] !== String(chat)) { var r0 = null; ids.forEach(function (c) { r0 = tgSend_(c, text, markup, replyTo, noAmbiguousRetry) || r0; }); return r0; }
   }
   const body = { chat_id: chat, text: text, parse_mode: 'HTML', disable_web_page_preview: true };
   if (markup)  body.reply_markup = markup;
   if (replyTo) { body.reply_to_message_id = replyTo; body.allow_sending_without_reply = true; }
-  const res = tgApi_('sendMessage', body);
+  const res = tgApi_('sendMessage', body, noAmbiguousRetry);
   var sentOk = !!(res && res.getResponseCode() === 200);
-  if (res && res.getResponseCode() !== 200) {
+  if (!noAmbiguousRetry && res && res.getResponseCode() !== 200) {
     delete body.parse_mode;
     body.text = String(text).replace(/<[^>]+>/g, '');
     var res2 = tgApi_('sendMessage', body);
     sentOk = !!(res2 && res2.getResponseCode() === 200);
     if (sentOk) res = res2;   /* v166.27 (گزارش ۳.۶): پاسخ موفقِ دوم برمی‌گردد؛ پیش از این ارسال موفق «خطا» ثبت می‌شد */
   }
-  try { tgOutLog_(chat, text, sentOk); } catch (eOut) {}
+  var messageId = sentOk ? tgTelegramMessageId_(res) : '';
+  try { tgOutLog_(chat, text, !!messageId, messageId, sentOk && !messageId ? 'نامعلوم' : ''); } catch (eOut) {}
   return res;
 }
 
@@ -6887,7 +7192,7 @@ function tgPhoto_(chat, url, caption, markup) {
   return tgApi_('sendPhoto', body);
 }
 
-function tgApi_(method, body) {
+function tgApi_(method, body, noAmbiguousRetry) {
   if (body && body.reply_markup) {
     if (typeof body.reply_markup === 'string') {
       var rmk = null; try { rmk = JSON.parse(body.reply_markup); } catch (e) {}
@@ -6908,14 +7213,15 @@ function tgApi_(method, body) {
   if (tgTestLeak_('تلگرام ' + method)) return null;
   const token = PropertiesService.getScriptProperties().getProperty('TELEGRAM_TOKEN');
   const url = 'https://api.telegram.org/bot' + token + '/' + method;
-  var res = tgFetchRetry_(url, { method: 'post', contentType: 'application/json', payload: JSON.stringify(body), muteHttpExceptions: true });
+  const fetchTelegram = noAmbiguousRetry ? (url, options) => UrlFetchApp.fetch(url, options) : tgFetchRetry_;
+  var res = fetchTelegram(url, { method: 'post', contentType: 'application/json', payload: JSON.stringify(body), muteHttpExceptions: true });
   var code = res.getResponseCode(), txt = code === 200 ? '' : String(res.getContentText() || '');
   /* v166.23: HTML نادرست (E-1007) ← همان پیام بی قالب؛ فقط اگر آن هم نرفت خطا ثبت می‌شود */
   if (code === 400 && body && body.parse_mode && /can't parse entities/i.test(txt)) {
     var b2 = JSON.parse(JSON.stringify(body));
     delete b2.parse_mode;
     ['text', 'caption'].forEach(function (k) { if (typeof b2[k] === 'string') b2[k] = tgPlain_(b2[k]); });
-    res = tgFetchRetry_(url, { method: 'post', contentType: 'application/json', payload: JSON.stringify(b2), muteHttpExceptions: true });
+    res = fetchTelegram(url, { method: 'post', contentType: 'application/json', payload: JSON.stringify(b2), muteHttpExceptions: true });
     code = res.getResponseCode(); txt = code === 200 ? '' : String(res.getContentText() || '');
   }
   /* v170.39: فایلی که به شکل سند ذخیره شده (عکس پروفایل، رزومه) با sendPhoto نمی‌رود؛ همان شناسه با sendDocument */
@@ -7032,7 +7338,8 @@ function tgBotName_() {
 
 function tgBootstrap() {
   tgSetup();
-  tgUsePolling();
+  tgInspectInbound_();
+  tgEnsureInboundWatchdog_(ScriptApp.getProjectTriggers());
   tgSelfTest();
 }
 
@@ -7055,8 +7362,9 @@ function tgSetup() {
   tgApi_('setMyDescription', {
     description: 'مرکز تجربه زندگی 🍓 اینجا شماره‌تان را می‌گیریم تا تیم پذیرش تماس بگیرد و مناسب‌ترین درمانگر را پیشنهاد بدهد. برای شروع دکمهٔ Start را بزنید.'
   });
+  const app = tgMiniAppUrl_();
   tgApi_('setChatMenuButton', {
-    menu_button: { type: 'web_app', text: '🍓 اپ تجربه', web_app: { url: TG_APP_URL } }
+    menu_button: app ? { type: 'web_app', text: '🍓 اپ تجربه', web_app: { url: app } } : { type: 'default' }
   });
   tgEnsureMeetColumn_();
   tgWriteBotName_();
@@ -7070,15 +7378,80 @@ function tgEnsureMeetColumn_() {
   if (!String(cell.getValue()).trim()) cell.setValue('لینک جلسه (گوگل میت)');
 }
 
-function tgUsePolling() {
-  tgApi_('deleteWebhook', { drop_pending_updates: false });
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    const f = t.getHandlerFunction();
-    if (f === 'tgPoll' || f === 'tgWatchdog') ScriptApp.deleteTrigger(t);
+function tgInboundLocked_(run) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { return run(PropertiesService.getScriptProperties()); }
+  finally { lock.releaseLock(); }
+}
+
+function tgWebhookInfo_() {
+  const reply = JSON.parse(tgApi_('getWebhookInfo', {}).getContentText());
+  if (reply.ok !== true || !reply.result || typeof reply.result.url !== 'string') {
+    throw new Error('وضعیت وبهوک تأیید نشد.');
+  }
+  return reply.result;
+}
+
+function tgRecordWebhook_(props) {
+  if (props.getProperty('TG_INBOUND_MODE') !== 'webhook') props.setProperty('TG_INBOUND_MODE', 'webhook');
+  if (props.getProperty('TG_POLL_TRIGGER_UID')) props.deleteProperty('TG_POLL_TRIGGER_UID');
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'tgPoll')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+}
+
+function tgSetInboundWebhook_(body) {
+  return tgInboundLocked_(function (props) {
+    const reply = JSON.parse(tgApi_('setWebhook', body).getContentText());
+    if (reply.ok !== true || reply.result !== true) return false;
+    tgRecordWebhook_(props);
+    props.setProperty('TG_HOOK_SET_AT', String(Math.floor(Date.now() / 1000)));
+    return true;
   });
-  ScriptApp.newTrigger('tgPoll').timeBased().everyMinutes(1).create();
-  ScriptApp.newTrigger('tgWatchdog').timeBased().everyHours(1).create();
-  Logger.log('پولینگ تطبیقی روشن شد.');
+}
+
+function tgEnsurePoll_(props) {
+  const triggers = ScriptApp.getProjectTriggers();
+  const polls = triggers.filter(t => t.getHandlerFunction() === 'tgPoll');
+  const owner = polls[0] || ScriptApp.newTrigger('tgPoll').timeBased().everyMinutes(1).create();
+  PropertiesService.getUserProperties().setProperty('TG_MY_POLL_UID', owner.getUniqueId());
+  props.setProperty('TG_POLL_TRIGGER_UID', owner.getUniqueId());
+  props.setProperty('TG_INBOUND_MODE', 'polling');
+  polls.slice(1).forEach(t => ScriptApp.deleteTrigger(t));
+  tgEnsureInboundWatchdog_(triggers);
+}
+
+function tgEnsureInboundWatchdog_(triggers) {
+  if (!triggers.some(t => t.getHandlerFunction() === 'tgWatchdog')) {
+    ScriptApp.newTrigger('tgWatchdog').timeBased().everyHours(1).create();
+  }
+}
+
+function tgInspectInbound_() {
+  return tgInboundLocked_(function (props) {
+    const info = tgWebhookInfo_();
+    if (info.url) {
+      tgRecordWebhook_(props);
+    } else if (props.getProperty('TG_INBOUND_MODE') === 'webhook') {
+      tgErr_('tgWatchdog', 'وبهوک انتخاب شده و نشانی ثبت‌شده خالی است.');
+    } else {
+      const uid = props.getProperty('TG_POLL_TRIGGER_UID');
+      const mine = PropertiesService.getUserProperties().getProperty('TG_MY_POLL_UID');
+      if (!uid || (uid === mine && !ScriptApp.getProjectTriggers().some(t => t.getUniqueId() === uid))) {
+        tgEnsurePoll_(props);
+      }
+    }
+    return info;
+  });
+}
+
+function tgUsePolling() {
+  return tgInboundLocked_(function (props) {
+    const reply = JSON.parse(tgApi_('deleteWebhook', { drop_pending_updates: false }).getContentText());
+    if (reply.ok !== true || reply.result !== true) return false;
+    tgEnsurePoll_(props);
+    return true;
+  });
 }
 
 function tgUseWebhook() {
@@ -7090,24 +7463,25 @@ function tgUseWebhook() {
   }
   let secret = props.getProperty('TG_HOOK_SECRET');
   if (!secret) { secret = Utilities.getUuid().replace(/-/g, ''); props.setProperty('TG_HOOK_SECRET', secret); }
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'tgPoll') ScriptApp.deleteTrigger(t);
-  });
   const url = relay + (relay.indexOf('?') > -1 ? '&' : '?') + 't=' + secret;
-  props.setProperty('TG_HOOK_SET_AT', String(Math.floor(Date.now() / 1000)));
-  Logger.log('setWebhook → ' + tgApi_('setWebhook', {
+  return tgSetInboundWebhook_({
     url: url, max_connections: 40, drop_pending_updates: false,
     allowed_updates: tgAllowedUpdates_(false)
-  }).getContentText());
-  Utilities.sleep(1500);
-  Logger.log('getWebhookInfo → ' + tgApi_('getWebhookInfo', {}).getContentText().replace(/([?&]t=)[^"&]+/g, '$1***'));   /* v170.9: رمز در لاگ نیاید */
+  });
 }
 
-function tgPoll() {
+function tgPoll(e) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(2000)) return;
   try {
     const props = PropertiesService.getScriptProperties();
+    if (props.getProperty('TG_INBOUND_MODE') === 'webhook') return;
+    const owner = props.getProperty('TG_POLL_TRIGGER_UID');
+    if (owner && e && e.triggerUid && String(e.triggerUid) !== owner) return;
+    if (tgWebhookInfo_().url) {
+      tgRecordWebhook_(props);
+      return;
+    }
     let offset = Number(props.getProperty('TG_OFFSET') || 0);
     const started = Date.now();
     let round = 0, idle = 0;
@@ -7148,9 +7522,7 @@ function tgWatchdog(e) {
      نمی‌رسید). وبهوک گیرکرده دیگر خودکار به پولینگ نمی‌رود (پولینگ هر دقیقه سهمیهٔ ۹۰ دقیقه‌ای را در یکی دو ساعت تمام می‌کرد
      و هیچ‌وقت خودش برنمی‌گشت)؛ به یاسر خبر می‌رود. فقط وقتی هیچ وبهوکی ثبت نیست پولینگ روشن می‌شود تا پیامی گم نشود. */
   try {
-    const info = JSON.parse(tgApi_('getWebhookInfo', {}).getContentText());
-    const r = (info && info.result) || {};
-    const hasPoll = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'tgPoll'; });
+    const r = tgInspectInbound_();
     if (r.url) {
       const setAt = Number(PropertiesService.getScriptProperties().getProperty('TG_HOOK_SET_AT') || 0);
       const fresh = r.last_error_date && r.last_error_date > setAt && (Date.now() / 1000 - r.last_error_date) < 1800;
@@ -7165,7 +7537,7 @@ function tgWatchdog(e) {
       }
       tgRelayPing_(r.url);
       try { if (typeof tgRelayHealth_ === 'function') tgRelayHealth_(r.url); } catch (eRh) {}   /* v170.99 (E19): صف رلهٔ پایدار */
-    } else if (!hasPoll) tgUsePolling();
+    }
   } catch (e) { tgErr_('tgWatchdog: ' + e); }
   /* v170.23.12.5 (سهمیهٔ اجرا، bg* ته v168.gs): هر قدم رده و زمان جدا دارد (RSW:<روز>). واجب‌ها هر ساعت؛ سبک‌ها هر ساعت مگر
      مصرف امروز از ۷۵ دقیقه گذشته باشد؛ سنگین‌ها فقط در BG_HEAVY_HOURS و تا ۵۵ دقیقه. پیش از این همه هر ساعت می‌رفتند
@@ -7648,7 +8020,7 @@ function tgApiRoute_(p) {
     else if (api === 'feedsave') out = tgApiFeedSave_(p);
     else if (api === 'mag') out = tgApiMag_(p);
     else if (api === 'magreq') out = tgApiMagReq_(p);
-    else if (api === 'pq' || api === 'pqsave' || api === 'pqdone') out = tgApiPq_(p);
+    else if (api === 'pq' || api === 'pqsave' || api === 'pqdone' || api === 'pqcity') out = tgApiPq_(p);
     else if (api === 'thers') out = tgApiThers_(p);
     else if (api === 'thpub') out = tgApiThPub_();
     else if (api === 'plan') out = tgApiPlan_(p);
@@ -7676,7 +8048,7 @@ function tgApiRoute_(p) {
     else if (api === 'bc.act')   out = tgApiGuard_(p, 'راهبر') || tgApiC_(p, '', ['bc:']);
     /* ---------- مراجع ---------- */
     else if (api === 'client.meet') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/mymeet');
-    else if (api === 'client.meetcancel') out = tgApiGuard_(p, 'مراجع') || tgApiCb1_(p, 'مراجع', 'cancelmeet');
+    else if (api === 'client.meetcancel') out = tgApiGuard_(p, 'مراجع') || tgApiCancelMeeting_(p);
     else if (api === 'client.intake') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/therapy');
     else if (api === 'client.session') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/first');
     else if (api === 'client.faq') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/faq');
@@ -7949,47 +8321,92 @@ function tgApiFeedSave_(p) {
 }
 /* tgApiMe_ به انتهای فایل منتقل شد (v97) و حالا نقش‌ها و اتصال‌ها را هم برمی‌گرداند */
 
+function tgOwnFutureIntro_(chat, requested) {
+  const start = tgSlotUtc_(requested).getTime();
+  if (!Number.isFinite(start) || start <= Date.now()) return false;
+  const sh = tgSS_().getSheetByName(TG_SLOTS);
+  if (!sh) throw new Error('Booking slots sheet is unavailable.');
+  const last = sh.getLastRow();
+  if (last < 4) return false;
+  const index = sh.getRange(4, 1, last - 3, 8).getValues().findIndex(function (row) {
+    if (String(row[5]).trim() !== 'رزرو شده' || !tgIntroSlotBelongs_(row[7], chat) ||
+        String(row[0]).trim() !== requested.therapist || tgHHMM_(row[3]) !== requested.hhmm) return false;
+    const iso = row[1] instanceof Date ? Utilities.formatDate(row[1], TG_TZ, 'yyyy-MM-dd') : String(row[1]).trim();
+    return iso === requested.dateIso;
+  });
+  return index < 0 ? 0 : index + 4;
+}
+
+function tgApiBookReceipt_(s, zone, info, recovered, cancelToken) {
+  const utc = tgSlotUtc_(s);
+  return { ok: true, therapist: s.therapist, about: tgAbout_(info), meet: info.meet || '',
+           dateIso: s.dateIso, hhmm: s.hhmm,
+           day: tgDay_(Utilities.formatDate(utc, zone.tz, 'EEE')),
+           date: tgDateFor_(utc, zone),
+           time: Utilities.formatDate(utc, zone.tz, 'HH:mm'),
+           recovered: recovered, cancelToken: cancelToken };
+}
+
 function tgApiBook_(p) {
   const user = tgVerifyInitData_(p.initData);
   if (!user || !user.id) return { ok: false, error: 'auth' };
   const chat  = user.id;
   const scope = (String(p.scope || 'ir') === 'ir') ? 'داخل ایران' : 'خارج از ایران';
   const zone  = tgZoneOf_(String(p.zone || (scope === 'داخل ایران' ? 'ir' : 'de')));
-  const s = { therapist: String(p.therapist || ''), dateIso: String(p.dateIso || ''), hhmm: String(p.hhmm || ''), weekly: true };
-  if (!s.therapist || !s.dateIso || !s.hhmm) return { ok: false, error: 'bad' };
+  const requested = { therapist: String(p.therapist || ''), dateIso: String(p.dateIso || ''), hhmm: String(p.hhmm || ''), weekly: true };
+  if (!requested.therapist || !requested.dateIso || !requested.hhmm) return { ok: false, error: 'bad' };
 
   const lock = TG_DRY ? null : LockService.getScriptLock();   /* v166.24: تست خشک منتظر قفل بات زنده نمی‌ماند */
   if (lock && !lock.tryLock(10000)) return { ok: false, error: 'busy' };
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
-    if ((TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm]) || !tgSlotBookable_(s)) return { ok: false, error: 'taken' };
+    const s = tgBookableSlot_(requested);
+    if (s === null) return { ok: false, error: 'busy' };
+    if (!s || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) {
+      try {
+        const row = !TG_DRY && tgOwnFutureIntro_(chat, requested);
+        if (row >= 4) {
+          return tgApiBookReceipt_(requested, zone, tgTherapistInfo_()[requested.therapist] || {}, true, tgClientCancelToken_(chat, row));
+        }
+      } catch (e) {
+        tgErr_('tgApiBook_ receipt', e);
+        return { ok: false, error: 'busy' };
+      }
+      return { ok: false, error: 'taken' };
+    }
     tgSetVal_('tz', chat, zone.key);
     const name = [user.first_name, user.last_name].filter(String).join(' ').trim() || 'بدون نام';
 
-    let lead = tgLeadInfo_(chat);
-    if (!lead || lead.name === 'نامشخص') {
-      tgAppendLead_({
+    let leadRow = tgFindLead_(chat), lead;
+    if (leadRow < 2) {
+      const phone = tgGetVal_('lg:ph', chat) || (p.phone ? String(p.phone) : (user.username ? '@' + user.username : String(chat)));
+      const saved = tgAppendLead_({
         source: 'Telegram mini app', name: name, channel: 'تلگرام',
-        phone: p.phone ? String(p.phone) : (user.username ? '@' + user.username : String(chat)),
+        phone: phone,
         region: scope,
         firstText: 'رزرو معارفه از مینی‌اپ' + (p.topic ? ' · موضوع: ' + p.topic : ''),
         status: 'جدید', kind: p.kind || '', topic: p.topic || '',
-        note: 'chat_id: ' + chat + (user.username ? ' · @' + user.username : '')
+        note: 'chat_id: ' + chat + (user.username ? ' · @' + user.username : ''),
+        reuseByChat: chat, verifiedTelegramChatId: chat
       });
+      if (!saved || (!TG_DRY && !(saved >= 2))) return { ok: false, error: 'busy' };
+      leadRow = Number(saved);
       lead = { name: name, phone: '' };
-    }
+    } else lead = tgLeadInfo_(chat, leadRow);
 
     const stamp = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd HH:mm');
-    const leadRow0 = tgWriteBooking_(chat, s, lead.name);
-    const row = tgWriteSlot_(s, chat, lead.name, 'خودرزرو از مینی‌اپ ' + stamp, leadRow0);
+    const row = tgWriteSlot_(s, chat, lead.name, 'خودرزرو از مینی‌اپ ' + stamp, leadRow);
+    tgProjectSelfBooking_(leadRow, s, row);
+    tgCloseBookedNurture_(row, leadRow);
     tgSetVal_('meet', chat, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: row }));
 
-    if (!tgNotifyTherapist_(s, lead.name, lead.phone, zone.label || '')) {
-      tgFlagSlotRow_(row, 'درمانگر به بات وصل نیست، پذیرش لینک و هماهنگی را انجام بدهد');
-      try { tgDeskSay_('🗓 ' + tgEsc_(s.therapist) + ' به بات وصل نیست. معارفهٔ ' + tgEsc_(s.dateIso) + ' ساعت ' + tgEsc_(s.hhmm) + ' را پذیرش با درمانگر هماهنگ کند.'); } catch (eD) {}   /* v166.27 */
+    if (!tgDispatchBookedNotice_(row, () => tgNotifyTherapist_(s, lead.name, lead.phone, zone.label || '', row))) {
+      tgFlagSlotRow_(row, 'رسید اعلان درمانگر ثبت نشد؛ پذیرش هماهنگ کند');
+      try { tgDeskSay_('🗓 رسید اعلان برای ' + tgEsc_(s.therapist) + ' ثبت نشد. معارفهٔ ' + tgEsc_(s.dateIso) + ' ساعت ' + tgEsc_(s.hhmm) + ' را با درمانگر هماهنگ کنید.'); } catch (eD) {}
     }
 
     const info = tgTherapistInfo_()[s.therapist] || {};
     const utc = tgSlotUtc_(s);
+    const cancelToken = tgClientCancelToken_(chat, row);
     tgSend_(chat,
       'رزرو شد ✅\n\n👤 درمانگر شما: <b>' + tgEsc_(s.therapist) + '</b>\n' +
       (tgAbout_(info) ? tgEsc_(tgAbout_(info)) + '\n' : '') +
@@ -7998,13 +8415,9 @@ function tgApiBook_(p) {
       '🕐 ساعت ' + tgFa_(Utilities.formatDate(utc, zone.tz, 'HH:mm')) + ' به وقت شما\n' +
       '⏱ حدود ' + TG_MEET_MIN + ' دقیقه، آنلاین\n\n' +
       (info.meet ? '🔗 لینک جلسه:\n' + tgEsc_(info.meet) : 'لینک جلسه را پیش از موعد پذیرش برایتان می‌فرستد.'),
-      { inline_keyboard: [[{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]] });
+      { inline_keyboard: (cancelToken ? [[{ text: '❌ لغو این وقت', callback_data: cancelToken }]] : []).concat(lgContinueRows_('sessions')) });
 
-    return { ok: true, therapist: s.therapist, about: tgAbout_(info), meet: info.meet || '',
-             dateIso: s.dateIso, hhmm: s.hhmm,
-             day: tgDay_(Utilities.formatDate(utc, zone.tz, 'EEE')),
-             date: tgDateFor_(utc, zone),
-             time: Utilities.formatDate(utc, zone.tz, 'HH:mm') };
+    return tgApiBookReceipt_(s, zone, info, false, cancelToken);
   } finally { TG_LOCK_HELD = false;
     if (lock) lock.releaseLock();
   }
@@ -12186,6 +12599,7 @@ function tgLeadCol_(name) {
     try { tgErr_('tgLeadCol_: هدر ستون ' + TG_LEAD_FIXED[name] + ' باید «' + name + '» باشد، الان «' + String(head[TG_LEAD_FIXED[name] - 1]) + '» است'); } catch (e) {}
     return TG_LEAD_FIXED[name];
   }
+  if (lc >= sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), 1);
   sh.getRange(1, lc + 1).setValue(name).setFontWeight('bold');
   TG_LEAD_HM_ = null; TG_LEAD_HEAD_X = null;
   return lc + 1;
@@ -12201,7 +12615,7 @@ function tgLeadEmailSet_(chat, email) {
 }
 
 /* سطر اسلات: نوشتن در ستونی که با نام هدر پیدا (یا ساخته) می‌شود */
-function tgSlotSet_(row, head, val) {
+function tgSlotSet_(row, head, val, strict) {
   if (TG_DRY || !row) return;
   try {
     var sh = tgSS_().getSheetByName(TG_SLOTS), lc = sh.getLastColumn();
@@ -12209,7 +12623,10 @@ function tgSlotSet_(row, head, val) {
     for (var i = 0; i < lc; i++) if (String(hd[i]).trim() === head) { c = i + 1; break; }
     if (!c) { c = lc + 1; sh.getRange(3, c).setValue(head).setFontWeight('bold'); }
     sh.getRange(row, c).setValue(val);
-  } catch (e) { tgErr_('tgSlotSet_: ' + e); }
+  } catch (e) {
+    tgErr_('tgSlotSet_: ' + e);
+    if (strict) throw e;
+  }
 }
 
 function tgSaveEmail_(chat, text) {
@@ -12965,6 +13382,7 @@ var TG_START_MAP = {
   join: 'مدرسه › عضویت در بات', sch_join: 'مدرسه › عضویت در بات',
   comm: 'مدرسه › کامیونیتی در بات', community: 'مدرسه › کامیونیتی در بات',
   /* v170.124 (A → E ۲۱ آبان ۰۶:۴۸، FIXLIST ۳ لین F): کدهای شروع تازهٔ سایت؛ منبع ثبت می‌شود، مسیر مثل th_sup، sch_… و th_psy همان شروع عادی با برچسب منبع */
+  'site-get-therapy': 'سایت › شروع درمان',
   'site-supervision': 'سایت › سوپرویژن', 'site-contact': 'سایت › تماس', 'site-enterprise': 'سایت › سازمان‌ها', 'site-help': 'سایت › راهنما',
   'site-lacan': 'سایت › لکان', 'site-couple': 'سایت › زوج', 'site-individual': 'سایت › فردی', 'site-psychiatry': 'سایت › روان‌پزشکی'
 };
@@ -13132,9 +13550,21 @@ function tgSchoolStart_(chat, arg, uname) {
   if (arg === 'onboard' && typeof tgObStart_ === 'function') { tgObStart_(chat, '', null); return true; }
   if (arg === 'ivslots' && typeof tgApIvEntry_ === 'function') { return tgApIvEntry_(chat, uname || ''); }
   if (arg === 'prereg' && typeof tgPzStart_ === 'function') { tgPzStart_(chat, ''); return true; }
+  if (arg === 'pz-site-get-therapy') arg = 'site-get-therapy';
+  if (arg === 'sch-site-supervision') arg = 'site-supervision';
+  if (arg === 'org-site-enterprise') arg = 'site-enterprise';
   tgLogStart_(arg, chat);
   tgSetVal_('esrc', chat, arg);
   if (typeof spStartArg_ === 'function') spStartArg_(chat, arg);   /* v170.63: th_pre و … همان مسیر th_cpl، نوع درخواست از پیش پر */
+  if (arg === 'site-get-therapy') return tgGtStart_(chat, 'gt-hero');
+  if (arg === 'site-supervision') { tgSupAsk_(chat); return true; }
+  if (arg === 'site-enterprise') {
+    tgSetFlag_('siteOrg', chat, 900);
+    tgSend_(chat, 'درخواستتان دربارهٔ خدمات سازمانی را در یک پیام بنویسید.', {
+      keyboard: [['↩️ بازگشت']], resize_keyboard: true
+    });
+    return true;
+  }
   if (arg === 'edu' || arg === 'edu_s' || arg === 'edu_t') { tgEduSignup_(chat); return true; }
   if (arg === 'join' || arg === 'sch_join') { tgSjStart_(chat, ''); return true; }
   if (arg === 'comm' || arg === 'community') { tgCommStart_(chat, ''); return true; }
@@ -13174,6 +13604,46 @@ function tgSchoolRoute_(chat, role, text, m) {
   }
   tgSend_(chat, 'از منوی پایین یکی را بزنید.', tgSchoolMenu_(role));
   return true;
+}
+
+function tgSiteEntryTests() {
+  var out = [], pass = 0, fail = 0;
+  function ok(label, result) {
+    if (result) pass++; else fail++;
+    out.push((result ? '✅ ' : '❌ ') + label);
+  }
+  var oldDry = TG_DRY, oldMem = TG_MEM, oldOutbox = TG_OUTBOX;
+  TG_DRY = true; TG_MEM = {}; TG_OUTBOX = [];
+  try {
+    var chat = 991;
+    function message(text) {
+      tgPrivate_({ chat: { id: chat, type: 'private' }, from: { id: chat, first_name: 'آزمایشی' }, text: text });
+    }
+    message('/start site-get-therapy');
+    ok('ورود درمان از سایت: سؤال شروع درمان در چت', tgGetVal_('esrc', chat) === 'site-get-therapy' &&
+      JSON.stringify(TG_OUTBOX).indexOf('t:' + TG_TOPICS[0].k) >= 0);
+    TG_OUTBOX = [];
+    message('/start sch-site-supervision');
+    ok('ورود سوپرویژن از سایت: بدون نیاز به نقش مدرسه', tgFlag_('esup', chat) &&
+      tgGetVal_('esrc', chat) === 'site-supervision');
+    message('رویکرد نامعتبر');
+    ok('سوپرویژن سایت: انتخاب نامعتبر درخواست را تمام نمی‌کند', tgFlag_('esup', chat));
+    message(TG_APPROACH[0]);
+    ok('سوپرویژن سایت: انتخاب معتبر درخواست را تمام می‌کند', !tgFlag_('esup', chat));
+    message('/start site-enterprise');
+    message('درخواست همکاری آزمایشی');
+    message('درخواست همکاری آزمایشی');
+    var leads = TG_OUTBOX.filter(function (x) { return x.kind === 'lead'; });
+    ok('سازمانی سایت: ثبت یک درخواست در بخش سازمانی با مقصد پاسخ تلگرام', leads.length === 1 &&
+      tgSection_(leads[0].o.source, '') === 'سازمانی' && tgLeadChat_(leads[0].o.note) === String(chat));
+    ok('سازمانی سایت: درخواست به صف پذیرش درمان در بریج نمی‌رود', leads.length === 1 &&
+      !brLeadTracked_(leads[0].o.note) && brLeadPush_(leads[0].o, 2) === 'skip' &&
+      !tgChatIdIn_(leads[0].o.note, chat));
+    message('/start org-site-enterprise');
+    message('↩️ بازگشت');
+    ok('سازمانی سایت: بازگشت حالت انتظار را لغو می‌کند', !tgFlag_('siteOrg', chat));
+  } finally { TG_DRY = oldDry; TG_MEM = oldMem; TG_OUTBOX = oldOutbox; }
+  return { pass: pass, fail: fail, text: out.join('\n') };
 }
 
 function tgSchoolTests() {
@@ -13269,8 +13739,8 @@ function tgSchoolTests() {
     } finally { TG_CFG_ = kc; }
   })();
   (function () {   /* v170.124 (A → E ۰۶:۴۸): کدهای شروع سایت */
-    var codes = ['site-supervision', 'site-contact', 'site-enterprise', 'site-help', 'site-lacan', 'site-couple', 'site-individual', 'site-psychiatry'];
-    ok('کد شروع سایت: هر ۸ کد برچسب منبع «سایت › …» دارد', codes.every(function (c) { return /^سایت › /.test(tgStartLabel_(c)); }));
+    var codes = ['site-get-therapy', 'site-supervision', 'site-contact', 'site-enterprise', 'site-help', 'site-lacan', 'site-couple', 'site-individual', 'site-psychiatry'];
+    ok('کد شروع سایت: کدهای شناخته‌شده برچسب منبع دارند', codes.every(function (c) { return /^سایت › /.test(tgStartLabel_(c)); }));
     ok('کد شروع سایت: کد ناشناخته خودش را برمی‌گرداند (شروع ساده)', tgStartLabel_('site-unknown-x') === 'site-unknown-x');
   })();
   (function () {   /* v170.124 (E5، ممیزی ۷): «CLIN-؟» جملهٔ شفاف می‌گیرد */
@@ -14354,8 +14824,12 @@ function tgPqEntry_(chat, only) {
   var st = { id: id, w: w, name: who.name, todo: todo, i: 0, pick: [], n: list.length, ther: !!who.ther };
   if (!todo.length) {
     tgPqSet_(chat, st);
+    var buttons = [[{ text: '✏️ از اول', callback_data: 'pq:re' }], [{ text: '🌐 سایت تجربه', url: TG_PQ_SITE }]];
+    if (st.ther && w.indexOf('T') > -1 && typeof prqCityViewEnabled_ === 'function' && prqCityViewEnabled_()) {
+      buttons.unshift([{ text: 'ویرایش شهر', callback_data: 'pq:f:city' }]);
+    }
     return tgSend_(chat, '✅ همهٔ پرسش‌ها را جواب داده‌اید یا رد کرده‌اید. اگر بخواهید از اول مرورشان کنید:',
-      { inline_keyboard: [[{ text: '✏️ از اول', callback_data: 'pq:re' }], [{ text: '🌐 سایت تجربه', url: TG_PQ_SITE }]] });
+      { inline_keyboard: buttons });
   }
   tgPqSet_(chat, st);
   tgSend_(chat, w === 'D' ? T_PQ_INTRO_D : (w === 'K' ? T_PQ_INTRO_K : T_PQ_INTRO_T));
@@ -14380,9 +14854,19 @@ function tgPqField_(chat, k) {
   if (!w) { tgSend_(chat, T_PQ_NOID); return; }
   if (!q || !q.w.split('').some(function (c) { return w.indexOf(c) > -1; })) return tgSend_(chat, 'این پرسش دیگر باز نیست. «' + TG_PQ_BTN + '» را بزنید.');
   var id = tgPqId_(who);
-  tgPqRec_(id, true, { name: who.name, roles: w, chat: String(chat), src: who.ther ? 'درمانگران' : 'افراد', status: 'در حال تکمیل', started: tgPqNow_() });
+  var row = tgPqRec_(id, true, { name: who.name, roles: w, chat: String(chat), src: who.ther ? 'درمانگران' : 'افراد', status: 'در حال تکمیل', started: tgPqNow_() });
   var st = { id: id, w: w, name: who.name, todo: [k], i: 0, pick: [], n: 1, ther: !!who.ther };
-  return tgPqAsk_(chat, st);
+  var prefix = '';
+  if (k === 'city' && st.ther && typeof prqCityPrompt_ === 'function') {
+    var previous = tgPqGet_(chat);
+    var snapshot = prqConfirmedCity_(chat);
+    if (prqCityWriteEnabled_(chat)) {
+      st.cityReview = snapshot;
+      if (previous && previous.cityWrite) st.cityWrite = previous.cityWrite;
+    }
+    prefix = prqCityPrompt_(chat, row && String(row.v.city || '').trim(), snapshot);
+  }
+  return tgPqAsk_(chat, st, prefix);
 }
 
 function tgPqHasPhoto_(name) {
@@ -14440,12 +14924,12 @@ function tgPqCur_(st) {
   return null;
 }
 
-function tgPqAsk_(chat, st) {
+function tgPqAsk_(chat, st, prefix) {
   var q = tgPqCur_(st);
   tgPqSet_(chat, st);
   if (!q) return tgPqFinish_(chat, st);
   var head = '<b>' + tgFa_(st.i + 1) + ' از ' + tgFa_(st.todo.length) + '</b> · ' + tgEsc_(q.l);
-  return tgSend_(chat, head + '\n\n' + tgEsc_(q.a), tgPqKb_(q, st));
+  return tgSend_(chat, head + '\n\n' + (prefix || '') + tgEsc_(q.a), tgPqKb_(q, st));
 }
 
 /* پاسخ را ذخیره می‌کند و اثرهای جانبی‌اش را هم (عکس در تب درمانگران، دانشگاه در تب افراد) */
@@ -14558,6 +15042,10 @@ function tgPqStep_(chat, m) {
   }
   var min = q.min || (q.t === 'long' ? 20 : 2);
   if (text.length < min) { tgSend_(chat, 'کمی کامل‌تر بنویسید.', tgPqKb_(q, st)); return true; }
+  if (q.k === 'city' && st.ther && typeof prqCityWriteEnabled_ === 'function' && prqCityWriteEnabled_(chat)) {
+    prqSubmitCity_(chat, st, text);
+    return true;
+  }
   tgPqSave_(chat, st, q, text.slice(0, 3000));
   tgPqNext_(chat, st);
   return true;
@@ -14573,6 +15061,9 @@ function tgPqCb_(chat, arg) {
   if (arg === 'iy' || arg === 'in') return tgInpOfferAns_(chat, arg === 'iy');
   if (arg.indexOf('f:') === 0) return tgPqField_(chat, arg.slice(2));   /* v170.56: دکمهٔ پیام فیلد ردشده، همان یک پرسش */
   var st = tgPqGet_(chat);
+  if (arg === 'city_retry' && st && st.cityWrite && prqCityWriteEnabled_(chat)) {
+    return prqSubmitCity_(chat, st, '');
+  }
   if (arg === 're') {
     if (!st) return tgPqEntry_(chat);
     st.todo = tgPqList_(st.w).map(function (q) { return q.k; }); st.i = 0; st.pick = [];
@@ -14798,7 +15289,7 @@ function tgPqSetup() {
 function tgPqTests() {
   var out = [], pass = 0, fail = 0;
   function ok(n, c) { c ? pass++ : fail++; out.push((c ? '✅ ' : '❌ ') + n); }
-  var wasDry = TG_DRY, wasTher = TG_DRY_THER;
+  var wasDry = TG_DRY, wasTher = TG_DRY_THER, wasCfg = TG_CFG_;
   TG_DRY = true;
   function said() { return TG_OUTBOX.filter(function (x) { return x.kind === 'msg'; }).map(function (x) { return x.text + ' ' + JSON.stringify(x.markup || ''); }).join('\n'); }
   function reset() { TG_OUTBOX = []; TG_MEM = {}; }
@@ -14906,11 +15397,28 @@ function tgPqTests() {
     reset(); TG_MEM['person'] = null; TG_DRY_THER = null;
     tgPqEntry_(904);
     ok('ناشناس راهنمای اتصال می‌گیرد', said().indexOf('پیدا نکردم') > -1);
+    reset(); TG_DRY_THER = { name: 'درمانگر تست', chat: '901', row: 9 };
+    TG_CFG_ = { BRIDGE_CONFIRMED_PROFILE_CITY: '1' };
+    TG_MEM['br:token'] = 'synthetic';
+    TG_MEM['prq:getresp'] = { code: 200, text: '{"city":"شهر بریج","revision":null}' };
+    var cityRow = tgPqId_(tgPqWho_(901));
+    tgPqRec_(cityRow, true, { city: 'شهر بات' });
+    tgPqField_(901, 'city');
+    ok('بازکردن مستقیم شهر، مقدار بریج و بات را جدا نشان می‌دهد و هاب را عوض نمی‌کند',
+       /شهر بریج/.test(said()) && /شهر بات/.test(said()) && tgPqRec_(cityRow, false).v.city === 'شهر بات');
+    tgPqField_(901, 'title');
+    ok('فیلد دیگر درخواست خواندن شهر نمی‌زند', TG_MEM['prq:reqs'].length === 1);
+    var answered = {};
+    tgPqList_('T').forEach(function (q) { answered[q.k] = 'نمونه'; });
+    tgPqPut_(cityRow, answered);
+    TG_OUTBOX = []; tgPqEntry_(901, 'W');
+    ok('پروفایل کامل دکمهٔ مستقیم ویرایش شهر دارد و صفحهٔ ورودی درخواست شبکه نمی‌زند',
+       /pq:f:city/.test(said()) && TG_MEM['prq:reqs'].length === 1);
     ok('خروج با دکمهٔ منو', tgPqIsExit_('📊 هفتهٔ من') && !tgPqIsExit_('روان‌شناس بالینی') && !tgPqIsExit_(TG_PQ_BTN));
     ok('تعریف پرسش‌ها کلید تکراری ندارد', (function () { var s = {}; for (var i = 0; i < TG_PQ.length; i++) { if (s[TG_PQ[i].k]) return false; s[TG_PQ[i].k] = 1; } return true; })());
     ok('هیچ متن پرسشی خط تیرهٔ وسط جمله ندارد', TG_PQ.every(function (q) { return !/[—–]/.test(q.a + q.l); }));
   } catch (e) { ok('بدون خطا: ' + e, false); }
-  TG_DRY = wasDry; TG_DRY_THER = wasTher; TG_OUTBOX = []; TG_MEM = {};
+  TG_DRY = wasDry; TG_DRY_THER = wasTher; TG_CFG_ = wasCfg; TG_OUTBOX = []; TG_MEM = {};
   return { pass: pass, fail: fail, text: out.join('\n') };
 }
 
@@ -16300,8 +16808,10 @@ function tgPqApiList_(chat) {
   var qs = tgPqList_(x.w).filter(function (q) { return !q.when || String(v[q.when] || '').indexOf('بله') === 0; }).map(function (q) {
     var raw = String(v[q.k] || '').trim();
     var file = q.t === 'photo' || q.t === 'voice' || (q.t === 'file' && raw.indexOf('tg:') === 0);
-    return { k: q.k, l: q.l, t: q.t, a: q.a, o: q.o || [], g: q.g || null, x: !!q.x, req: !!q.req, min: q.min || 0,
-             has: !!raw, val: file ? (raw ? 'رسید' : '') : raw, skip: skipped.indexOf(q.k) > -1 };
+    var field = { k: q.k, l: q.l, t: q.t, a: q.a, o: q.o || [], g: q.g || null, x: !!q.x, req: !!q.req, min: q.min || 0,
+                  has: !!raw, val: file ? (raw ? 'رسید' : '') : raw, skip: skipped.indexOf(q.k) > -1 };
+    if (q.k === 'city' && x.who.ther && prqCityWriteEnabled_(chat)) field.versioned = true;
+    return field;
   });
   var onsite = x.who.ther ? tgPqHasPhoto_(x.who.name) : false;
   return { ok: true, name: x.who.name, pct: tgPqPct_(v, x.w), status: String(v.status || ''), qs: qs, page: String(v.page || ''),
@@ -16323,11 +16833,31 @@ function tgPqUpload_(chat, kind, b64, name, mime) {
   return j.result.document.file_id;
 }
 
+function tgPqApiCity_(chat) {
+  if (!prqCityWriteEnabled_(chat) || !tgPqWho_(chat).ther) return { ok: false, error: 'noid' };
+  var snapshot = prqConfirmedCity_(chat);
+  return { ok: true, city: snapshot ? snapshot.city : null, ticket: prqCityTicket_(chat, snapshot), status: prqCityStatus_(chat) };
+}
+
+function tgPqApiSaveCity_(chat, p) {
+  var source = prqReadCityTicket_(chat, p.cityTicket);
+  if (!source) return { ok: false, error: 'refresh', msg: 'شهر را دوباره بازخوانی کنید.' };
+  var text = String(p.v == null ? '' : p.v).trim();
+  if (p.skip || text.length < 2 || text.length > 100 || tgOkBad_(text)) {
+    return { ok: false, error: 'bad', msg: 'نام شهر را بین ۲ تا ۱۰۰ نویسه بنویسید.' };
+  }
+  if (text === source.city) return { ok: true, status: 'Unchanged' };
+  return prqSendCity_(chat, prqCityItem_(chat, source, text));
+}
 function tgPqApiSave_(chat, p) {
   var x = tgPqApiWho_(chat);
   if (!x) return { ok: false, error: 'noid' };
   var q = tgPqQ_(String(p.k || ''));
   if (!q || tgPqList_(x.w).indexOf(q) < 0) return { ok: false, error: 'key' };
+  if (q.k === 'city') {
+    if (x.who.ther && prqCityWriteEnabled_(chat)) return tgPqApiSaveCity_(chat, p);
+    if (Object.prototype.hasOwnProperty.call(p, 'cityTicket')) return { ok: false, error: 'refresh' };
+  }
   if (p.skip) {
     if (q.req) return { ok: false, error: 'req', msg: 'این یکی لازم است.' };
     var sk = String(x.rec.v.skipped || '');
@@ -16386,6 +16916,7 @@ function tgApiPq_(p) {
   if (!user || !user.id) return { ok: false, error: 'auth' };
   var chat = user.id, api = String(p.api);
   if (api === 'pq') return tgPqApiList_(chat);
+  if (api === 'pqcity') return tgPqApiCity_(chat);
   if (api === 'pqsave') return tgPqApiSave_(chat, p);
   if (api === 'pqdone') return tgPqApiDone_(chat);
   return { ok: false, error: 'unknown' };
@@ -16394,7 +16925,7 @@ function tgApiPq_(p) {
 function tgPqApiTests() {
   var out = [], pass = 0, fail = 0;
   function ok(n, c) { c ? pass++ : fail++; out.push((c ? '✅ ' : '❌ ') + n); }
-  var wasDry = TG_DRY, wasTher = TG_DRY_THER;
+  var wasDry = TG_DRY, wasTher = TG_DRY_THER, wasCfg = TG_CFG_;
   TG_DRY = true; TG_OUTBOX = []; TG_MEM = {};
   try {
     TG_DRY_THER = { name: 'درمانگر آزمایشی', row: 5 };
@@ -16417,10 +16948,43 @@ function tgPqApiTests() {
     ok('زمان پاسخ ثبت می‌شود', Number(TG_MEM['pqrows']['ther:' + tgNorm_('درمانگر آزمایشی')].stamp) > 0);
     var d = tgPqApiDone_(800);
     ok('پایان: درصد و متن', d.ok && d.pct > 0 && d.done.indexOf('<') < 0);
+    TG_CFG_ = { BRIDGE_CONFIRMED_PROFILE_CITY: '1', BRIDGE_CONFIRMED_PROFILE_CITY_WRITE_CHATS: '800,801' };
+    TG_MEM['br:token'] = 'synthetic';
+    TG_MEM['prq:getresp'] = { code: 200, text: '{"city":"شهر نمونه","revision":null}' };
+    var beforeCity = (tgPqRec_(tgPqApiWho_(800).id, false).v.city || '');
+    var original = tgPqApiList_(800).qs.find(function (q) { return q.k === 'city'; });
+    ok('مینی‌اپ برای چت پایلوت و بدون تماس اضافه، مسیر شهر را نشان می‌دهد', original.versioned && !TG_MEM['prq:reqs']);
+    var editor = tgPqApiCity_(800);
+    ok('فرم شهر فقط با هویت تلگرام باز می‌شود و برگه به همان چت بسته است',
+       tgApiPq_({ api: 'pqcity', initData: 'invalid' }).error === 'auth' &&
+       editor.city === 'شهر نمونه' && prqReadCityTicket_(801, editor.ticket) === null);
+    ok('ذخیرهٔ قدیمی یا برگهٔ دستکاری‌شده به ثبت محلی برنمی‌گردد',
+       tgPqApiSave_(800, { k: 'city', v: 'شهر تازه' }).error === 'refresh' &&
+       tgPqApiSave_(800, { k: 'city', v: 'شهر تازه', cityTicket: editor.ticket + 'x' }).error === 'refresh');
+    var writes = [];
+    TG_MEM['prq:resp'] = function (body) {
+      writes.push(body);
+      if (writes.length === 1) return { code: 503, text: '' };
+      var item = JSON.parse(body).items[0];
+      return { code: 200, text: JSON.stringify({ items: [{ key: item.key, result: 'Existing', versioned: true }] }) };
+    };
+    var request = { k: 'city', v: 'شهر تازه', cityTicket: editor.ticket };
+    ok('قطع پاسخ رسید موفق نمی‌سازد', tgPqApiSave_(800, request).error === 'unknown');
+    var receipt = tgPqApiSave_(800, request);
+    var sent = JSON.parse(writes[1]).items[0];
+    ok('همان نسخه و درخواست بازپخش می‌شود و هاب دست نمی‌خورد',
+       receipt.ok && receipt.status === 'Queued' && writes[0] === writes[1] && sent.expectedCityRevision === null &&
+       sent.key === prqCityItem_(800, {city: 'شهر نمونه', revision: null}, 'شهر تازه').key &&
+       (tgPqRec_(tgPqApiWho_(800).id, false).v.city || '') === beforeCity);
+    TG_MEM['prq:getresp'] = { code: 200, text: JSON.stringify({ items: [{ key: sent.key, status: 'Published' }] }) };
+    ok('وضعیت فقط از رسید متعلق به همین حساب خوانده می‌شود',
+       prqCityStatus_(800) === 'Published' && prqCityStatus_(801) === null);
+    TG_CFG_ = {};
+    ok('خاموش کردن پایلوت اجازهٔ ذخیره با برگهٔ قدیمی نمی‌دهد', tgPqApiSave_(800, request).error === 'refresh');
     TG_DRY_THER = null; TG_MEM['person'] = null;
     ok('ناشناس: noid', tgPqApiList_(801).error === 'noid');
   } catch (e) { fail++; out.push('❌ استثنا: ' + e + ' ' + (e.stack || '')); }
-  TG_DRY = wasDry; TG_DRY_THER = wasTher; TG_OUTBOX = []; TG_MEM = {};
+  TG_DRY = wasDry; TG_DRY_THER = wasTher; TG_CFG_ = wasCfg; TG_OUTBOX = []; TG_MEM = {};
   Logger.log('پروفایل در مینی‌اپ: ' + pass + ' قبول · ' + fail + ' مردود\n' + out.filter(function (x) { return x.indexOf('❌') === 0; }).join('\n'));
   return { pass: pass, fail: fail, text: out.join('\n') };
 }
@@ -17595,8 +18159,74 @@ function tgPayOpenCount_(delta) {
 
 /* ───── ساخت فاکتور (پذیرش یا یاسر): /pay یا «💶 فاکتور تتر» ───── */
 var TG_PAY_BTN = '💶 فاکتور تتر';
+var TG_PAY_PAUSE_KEY = 'PAY_LEGACY_ISSUANCE_PAUSED';
+var TG_PAY_PAUSE_TEXT = 'صدور فاکتور تازه در بات متوقف است. برای پرداخت تازه با پذیرش هماهنگ کنید.';
+var TG_PAY_BUSY_TEXT = 'الان امکان تغییر فاکتور نیست. کمی بعد دوباره امتحان کنید.';
+
+function tgPayIssuancePaused_() {
+  var flag = TG_DRY ? TG_MEM[TG_PAY_PAUSE_KEY] : PropertiesService.getScriptProperties().getProperty(TG_PAY_PAUSE_KEY);
+  return flag === '1';
+}
+function tgPayWithWriteLock_(write) {
+  var lock = TG_LOCK_HELD ? null : tgLock_();
+  if (lock && !lock.tryLock(5000)) return null;
+  try {
+    var result = write();
+    if (lock) SpreadsheetApp.flush();
+    return result;
+  } finally { if (lock) lock.releaseLock(); }
+}
+/* اجرا از ویرایشگر اسکریپت؛ همان قفل صدور تضمین می‌کند نوشتن فاکتور از توقف عبور نکند. */
+function tgPayPauseLegacyIssuance() {
+  return tgPayWithWriteLock_(function () {
+    if (TG_DRY) TG_MEM[TG_PAY_PAUSE_KEY] = '1';
+    else PropertiesService.getScriptProperties().setProperty(TG_PAY_PAUSE_KEY, '1');
+    return { paused: true };
+  }) || { paused: false, busy: true };
+}
+/* گزارش شمارشی دفتر برای پایلوت؛ از ویرایشگر اجرا می‌شود و شناسه یا مبلغ برنمی‌گرداند. */
+function tgPayLegacyDrainStatus() {
+  var now = tgPayNow_();
+  var lateMs = Number(tgPaySet_('late_hours') || 24) * 3600000;
+  var counts = { TRON: { payable: 0, late: 0, historical: 0, underpaid: 0 },
+    BSC: { payable: 0, late: 0, historical: 0, underpaid: 0 } };
+  var unquoted = 0, needsReview = 0;
+  tgFinTab_('inv').rows().forEach(function (r) {
+    var status = tgPayTrackedStatus_(r, true), net = r[TG_PC.net - 1], end = Number(r[TG_PC.end - 1]);
+    var bucket = Object.prototype.hasOwnProperty.call(counts, net) ? counts[net] : null;
+    if (status === TG_PST.choose && !r[TG_PC.addr - 1]) { unquoted++; return; }
+    if (status === TG_PST.under && bucket) { bucket.underpaid++; return; }
+    if ([TG_PST.choose, TG_PST.wait, TG_PST.exp, TG_PST.under].indexOf(status) < 0) return;
+    if (!bucket || !r[TG_PC.addr - 1] || !Number.isFinite(end) || end <= 0 ||
+        status === TG_PST.choose || !(Number(r[TG_PC.usdt - 1]) > 0)) { needsReview++; return; }
+    if (status === TG_PST.wait && end > now) bucket.payable++;
+    else if (end + lateMs > now) bucket.late++;
+    else bucket.historical++;
+  });
+  return { observedAtUtc: new Date(now).toISOString(), issuancePaused: tgPayIssuancePaused_(),
+    networks: counts, unquoted: unquoted, needsReview: needsReview };
+}
+function tgPayDraftPaused_(chat) {
+  tgDel_('payn', chat);
+  return tgSend_(chat, TG_PAY_PAUSE_TEXT);
+}
+function tgPayHasQuote_(v) {
+  var amount = Number(v[TG_PC.usdt - 1]), end = Number(v[TG_PC.end - 1]);
+  return Object.prototype.hasOwnProperty.call(TG_PAY_NETS, v[TG_PC.net - 1]) &&
+    Number.isFinite(amount) && amount > 0 && Boolean(v[TG_PC.addr - 1]) && Number.isSafeInteger(end) && end > 0;
+}
+function tgPayTrackedStatus_(v, paused) {
+  var status = v[TG_PC.st - 1];
+  return paused && status === TG_PST.choose && tgPayHasQuote_(v) ? TG_PST.wait : status;
+}
+function tgPayOwned_(row, chat) {
+  var owner = row[TG_PC.clc - 1];
+  return !owner || String(owner) === String(chat);
+}
+
 function tgPayNew_(chat) {
   if (!tgPayCanCreate_(chat)) return tgSend_(chat, 'این بخش برای پذیرش است.');
+  if (tgPayIssuancePaused_()) return tgPayDraftPaused_(chat);
   var ps = tgFinTab_('price').rows().filter(function (r) { return String(r[0]).trim(); });
   tgSetVal_('payn', chat, JSON.stringify({ s: 'who' }));
   var kb = ps.slice(0, 30).map(function (r, i) { return [{ text: r[0] + (Number(r[1]) ? ' · ' + tgPayEurFa_(r[1]) + ' یورو' : ''), callback_data: 'py:t:' + i }]; });
@@ -17607,6 +18237,7 @@ function tgPayNew_(chat) {
    بی گذشتن از tgPayNew_ فاکتور می‌ساخت و فهرست قیمت درمانگرها را نشان می‌داد. */
 function tgPayNewCb_(chat, a) {
   if (!tgPayCanCreate_(chat)) { tgDel_('payn', chat); return tgSend_(chat, 'این بخش برای پذیرش است.'); }
+  if (tgPayIssuancePaused_()) return tgPayDraftPaused_(chat);
   var st = {}; try { st = JSON.parse(tgGetVal_('payn', chat) || '{}'); } catch (e) {}
   if (a[0] === 't') {
     var ps = tgFinTab_('price').rows().filter(function (r) { return String(r[0]).trim(); });
@@ -17626,6 +18257,7 @@ function tgPayNewText_(chat, text) {
   if (!tgPayCanCreate_(chat)) { tgDel_('payn', chat); return false; }
   var st = {}; try { st = JSON.parse(tgGetVal_('payn', chat) || '{}'); } catch (e) { tgDel_('payn', chat); return false; }
   if (!st.s || String(text).charAt(0) === '/' || text.indexOf('بازگشت') > -1 || tgIsBtnLike_(text)) { tgDel_('payn', chat); return false; }
+  if (tgPayIssuancePaused_()) { tgPayDraftPaused_(chat); return true; }
   if (st.s === 'amt') {
     var n = Number(String(tgLatinDigits_(text)).replace(/[٫,]/g, '.').replace(/[^0-9.]/g, ''));
     if (!(n >= 1 && n <= 10000)) { tgSend_(chat, 'مبلغ یورو را با عدد بنویسید. مثلاً: 60'); return true; }
@@ -17644,52 +18276,79 @@ function tgPayCreate_(chat, st) {
   (TG_DRY ? (TG_MEM['desk'] || []) : tgDeskRows_()).forEach(function (r) { if (!by && r.chat && String(r.chat) === String(chat)) by = r.name; });
   var desc = st.th ? 'جلسه با ' + st.th + (st.n ? ' · ' + st.n + ' جلسه' : '') : 'پرداخت به تجربه';
   var row = [id, L.date, L.iso, by || 'یاسر', String(chat), st.cl || '', '', st.th || '', desc, tgPayMoney_(st.eur), '', '', '', '', '', '', '', '', TG_PST.choose, '', '', '', '', '', '', '', '', '', '', st.pm || 'تتر', '', '', st.code || ''];
-  tgFinTab_('inv').append(row);
+  var result = tgPayWithWriteLock_(function () {
+    if (tgPayIssuancePaused_()) return { paused: true };
+    tgFinTab_('inv').append(row);
+    return { paused: false };
+  });
+  if (!result) return tgSend_(chat, TG_PAY_BUSY_TEXT);
+  if (result.paused) return tgSend_(chat, TG_PAY_PAUSE_TEXT);
   var link = 'https://t.me/' + TG_PAY_BOT + '?start=pay_' + id;
   tgSend_(chat, '✅ فاکتور ' + id + ' ساخته شد: ' + tgPayEurFa_(st.eur) + ' یورو' + (st.th ? ' · ' + tgEsc_(st.th) : '') + '\n\nاین پیام را برای مراجع بفرستید 👇');
   return tgSend_(chat, 'سلام 🌱\nبرای پرداخت ' + tgEsc_(desc) + ' (' + tgPayEurFa_(st.eur) + ' یورو) با تتر، این لینک را باز کنید و شبکه را انتخاب کنید:\n' + link);
 }
 
 /* ───── مراجع: لینک پرداخت ───── */
-function tgPayOpen_(chat, id) {
+function tgPayOpen_(chat, id, chooseNetwork) {
   var f = tgPayFind_(String(id || '').trim());
   if (!f) { tgSend_(chat, 'این لینک پرداخت پیدا نشد. با پذیرش تجربه در تماس باشید.'); return true; }
   var v = f.v;
+  if (!tgPayOwned_(v, chat)) return tgSend_(chat, 'این فاکتور برای این گفت‌وگو در دسترس نیست.');
+  var paused = tgPayIssuancePaused_();
+  var status = tgPayTrackedStatus_(v, paused);
+  if (v[TG_PC.st - 1] === TG_PST.under) return tgPayCheck_(chat, id);
   if (v[TG_PC.st - 1] === TG_PST.paid) { tgSend_(chat, '✅ این پرداخت قبلاً انجام و تأیید شده است. ممنون!'); return true; }
   if (v[TG_PC.st - 1] === TG_PST.cancel) { tgSend_(chat, 'این فاکتور لغو شده است. با پذیرش تجربه در تماس باشید.'); return true; }
+  if (paused && (!tgPayHasQuote_(v) || [TG_PST.wait, TG_PST.exp].indexOf(status) < 0))
+    return tgSend_(chat, TG_PAY_PAUSE_TEXT);
   if (!v[TG_PC.clc - 1]) {
     f.t.set(f.row, TG_PC.clc, String(chat));
     /* v77: شناسهٔ لید همان سطر مراجع در تب «لیدها»ی هاب تجربه است */
     try { var _lr = tgFindLead_(chat); if (_lr > 0 && !v[TG_PC.lead - 1]) f.t.set(f.row, TG_PC.lead, 'L' + _lr); } catch (e) {}
   }
-  if (v[TG_PC.st - 1] === TG_PST.wait && Number(v[TG_PC.end - 1]) > tgPayNow_()) return tgPayShow_(chat, f.v);
+  if ((paused || !chooseNetwork) && status === TG_PST.wait && Number(v[TG_PC.end - 1]) > tgPayNow_()) return tgPayShow_(chat, f.v, paused);
+  if (paused) return tgPayCheck_(chat, id);
   var kb = Object.keys(TG_PAY_NETS).map(function (k) { return [{ text: TG_PAY_NETS[k].label, callback_data: 'py:n:' + id + ':' + k }]; });
   tgSend_(chat, '💶 <b>پرداخت با تتر</b>\n\n' + tgEsc_(v[TG_PC.desc - 1]) + '\nمبلغ: ' + tgPayEurFa_(v[TG_PC.eur - 1]) + ' یورو\n\nروی کدام شبکه تتر (USDT) می‌فرستید؟ اگر مطمئن نیستید، همان شبکه‌ای را بزنید که کیف پول یا صرافی‌تان برای برداشت تتر نشان می‌دهد.', { inline_keyboard: kb });
   return true;
 }
 /* مبلغ یکتا: چند سنت اضافه تا هر فاکتورِ باز روی یک شبکه مبلغ خودش را داشته باشد */
 function tgPayQuote_(chat, id, net) {
-  var f = tgPayFind_(id), N = TG_PAY_NETS[net];
+  var f = tgPayFind_(id), N = Object.prototype.hasOwnProperty.call(TG_PAY_NETS, net) ? TG_PAY_NETS[net] : null;
   if (!f || !N) return tgSend_(chat, 'این فاکتور پیدا نشد.');
-  if (f.v[TG_PC.st - 1] === TG_PST.paid) return tgSend_(chat, '✅ این پرداخت قبلاً تأیید شده است.');
-  if (f.v[TG_PC.st - 1] === TG_PST.cancel) return tgSend_(chat, 'این فاکتور لغو شده است. با پذیرش تجربه در تماس باشید.');   /* v166.31 */
-  var rate = tgPayRate_(), buf = Number(tgPaySet_('rate_buffer_pct') || 0), eur = Number(f.v[TG_PC.eur - 1]);
-  var base = Math.ceil(eur / rate.eur * (1 + buf / 100) * 100) / 100;
-  var now = tgPayNow_(), lateMs = Number(tgPaySet_('late_hours') || 24) * 3600000;
-  var used = {};
-  f.t.rows().forEach(function (r) { if (r[TG_PC.net - 1] === net && r[0] !== id && (r[TG_PC.st - 1] === TG_PST.wait || r[TG_PC.st - 1] === TG_PST.exp) && Number(r[TG_PC.end - 1]) + lateMs > now) used[tgPayMoney_(r[TG_PC.usdt - 1])] = 1; });
-  var amt = '';
-  for (var k = 1; k < 100; k++) { var a = tgPayMoney_(base + k / 100); if (!used[a]) { amt = a; break; } }
-  if (!amt) return tgSend_(chat, 'الان فاکتورهای باز زیادی هست؛ چند دقیقهٔ دیگر دوباره امتحان کنید.');
+  if (tgPayIssuancePaused_() || !tgPayOwned_(f.v, chat) || [TG_PST.paid, TG_PST.under, TG_PST.cancel].indexOf(f.v[TG_PC.st - 1]) >= 0)
+    return tgPayOpen_(chat, id);
+  var rate = tgPayRate_(), buf = Number(tgPaySet_('rate_buffer_pct') || 0);
   var blk = '';
   if (net === 'BSC') { try { blk = String(parseInt(tgPayRpc_('eth_blockNumber', []), 16)); } catch (e) { blk = ''; } }
-  var end = now + Number(tgPaySet_('expiry_min') || 60) * 60000, addr = tgPaySet_(N.addr);
-  [[TG_PC.net, net], [TG_PC.rate, String(rate.eur)], [TG_PC.src, rate.src], [TG_PC.usdt, amt], [TG_PC.addr, addr], [TG_PC.start, String(now)], [TG_PC.end, String(end)], [TG_PC.blk, blk], [TG_PC.st, TG_PST.wait], [TG_PC.clc, f.v[TG_PC.clc - 1] || String(chat)]]
-    .forEach(function (x) { f.t.set(f.row, x[0], x[1]); });
-  tgPayOpenCount_(1);
-  return tgPayShow_(chat, tgPayFind_(id).v);
+  var saved = tgPayWithWriteLock_(function () {
+    var current = tgPayFind_(id);
+    if (!current || tgPayIssuancePaused_() || !tgPayOwned_(current.v, chat) ||
+        [TG_PST.paid, TG_PST.under, TG_PST.cancel].indexOf(current.v[TG_PC.st - 1]) >= 0) return { reopen: true };
+    var base = Math.ceil(Number(current.v[TG_PC.eur - 1]) / rate.eur * (1 + buf / 100) * 100) / 100;
+    var now = tgPayNow_(), lateMs = Number(tgPaySet_('late_hours') || 24) * 3600000;
+    var used = {};
+    tgPayOpenInvoices_(current.t.rows(), now, lateMs).forEach(function (item) {
+      var r = item.v;
+      if (r[TG_PC.net - 1] === net && r[0] !== id) used[tgPayMoney_(r[TG_PC.usdt - 1])] = true;
+    });
+    var amt = '';
+    for (var k = 1; k < 100; k++) { var a = tgPayMoney_(base + k / 100); if (!used[a]) { amt = a; break; } }
+    if (!amt) return { error: 'الان فاکتورهای باز زیادی هست؛ چند دقیقهٔ دیگر دوباره امتحان کنید.' };
+    var end = now + Number(tgPaySet_('expiry_min') || 60) * 60000, addr = tgPaySet_(N.addr);
+    if (!addr) return { error: 'این شبکه فعلاً برای پرداخت در دسترس نیست.' };
+    var v = current.v;
+    [[TG_PC.net, net], [TG_PC.rate, String(rate.eur)], [TG_PC.src, rate.src], [TG_PC.usdt, amt], [TG_PC.addr, addr], [TG_PC.start, String(now)], [TG_PC.end, String(end)], [TG_PC.blk, blk], [TG_PC.st, TG_PST.wait], [TG_PC.clc, v[TG_PC.clc - 1] || String(chat)]]
+      .forEach(function (x) { current.t.set(current.row, x[0], x[1]); v[x[0] - 1] = x[1]; });
+    tgPayOpenCount_(1);
+    return { invoice: v };
+  });
+  if (!saved) return tgSend_(chat, TG_PAY_BUSY_TEXT);
+  if (saved.error) return tgSend_(chat, saved.error);
+  if (saved.reopen) return tgPayOpen_(chat, id);
+  return tgPayShow_(chat, saved.invoice);
 }
-function tgPayShow_(chat, v) {
+function tgPayShow_(chat, v, paused) {
   var N = TG_PAY_NETS[v[TG_PC.net - 1]], mins = Math.max(1, Math.round((Number(v[TG_PC.end - 1]) - tgPayNow_()) / 60000));
   var text = '💶 <b>پرداخت با تتر روی شبکهٔ ' + N.label + '</b>\n\n' +
     'مبلغ دقیق: <code>' + v[TG_PC.usdt - 1] + '</code> USDT\n' +
@@ -17698,90 +18357,127 @@ function tgPayShow_(chat, v) {
     '⚠️ کارمزد برداشت صرافی را خودتان اضافه کنید تا دقیقاً همین مبلغ برسد.\n' +
     '⏱ این مبلغ ' + tgFa_(mins) + ' دقیقه معتبر است (هر تتر ' + tgFa_(Number(v[TG_PC.rate - 1]).toFixed(4)).replace('.', '٫') + ' یورو).\n\n' +
     'بعد از ارسال معمولاً تا یک دقیقه خودکار تأیید می‌شود. اگر نشد، «پرداخت کردم» را بزنید.';
-  return tgSend_(chat, text, { inline_keyboard: [
-    [{ text: '✅ پرداخت کردم', callback_data: 'py:c:' + v[0] }],
-    [{ text: '📷 QR آدرس', url: 'https://quickchart.io/qr?size=320&text=' + encodeURIComponent(v[TG_PC.addr - 1]) }, { text: '🔁 شبکهٔ دیگر', callback_data: 'py:o:' + v[0] }]] });
+  var addressButtons = [{ text: '📷 QR آدرس', url: 'https://quickchart.io/qr?size=320&text=' + encodeURIComponent(v[TG_PC.addr - 1]) }];
+  if (!paused) addressButtons.push({ text: '🔁 شبکهٔ دیگر', callback_data: 'py:o:' + v[0] });
+  return tgSend_(chat, text, { inline_keyboard: [[{ text: '✅ پرداخت کردم', callback_data: 'py:c:' + v[0] }], addressButtons] });
 }
 
 /* ───── خواندن واریزها از بلاک‌چین ───── */
 /* هر واریز تتر به آدرس ما: {tx, net, ms, blk, from, amt} */
 function tgPayFetchTron_(sinceMs) {
-  var url = 'https://api.trongrid.io/v1/accounts/' + tgPaySet_('addr_tron') + '/transactions/trc20?only_to=true&only_confirmed=true&limit=100&contract_address=' + TG_PAY_NETS.TRON.token + '&min_timestamp=' + Math.floor(sinceMs);
+  var address = tgPaySet_('addr_tron');
+  var url = 'https://api.trongrid.io/v1/accounts/' + address + '/transactions/trc20?only_to=true&only_confirmed=true&limit=100&contract_address=' + TG_PAY_NETS.TRON.token + '&min_timestamp=' + Math.floor(sinceMs);
   var j = tgPayHttp_(url), out = [];
   ((j && j.data) || []).forEach(function (d) {
-    if (!d.token_info || d.token_info.address !== TG_PAY_NETS.TRON.token || d.to !== tgPaySet_('addr_tron')) return;
-    out.push({ tx: d.transaction_id, net: 'TRON', ms: Number(d.block_timestamp), blk: '', from: d.from, amt: Number(d.value) / Math.pow(10, TG_PAY_NETS.TRON.dec) });
+    if (!d.token_info || d.token_info.address !== TG_PAY_NETS.TRON.token || d.to !== address) return;
+    out.push({ tx: d.transaction_id, net: 'TRON', to: address, ms: Number(d.block_timestamp), blk: '', from: d.from, amt: Number(d.value) / Math.pow(10, TG_PAY_NETS.TRON.dec) });
   });
   return out;
 }
 function tgPayTopic_(addr) { return '0x000000000000000000000000' + String(addr).replace(/^0x/, '').toLowerCase(); }
 var TG_PAY_T0 = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-function tgPayLogs_(from, to) {
-  var logs = tgPayRpc_('eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: TG_PAY_NETS.BSC.token, topics: [TG_PAY_T0, null, tgPayTopic_(tgPaySet_('addr_bsc'))] }]) || [];
-  return logs.map(function (l) { return { tx: l.transactionHash, net: 'BSC', ms: 0, blk: parseInt(l.blockNumber, 16), from: '0x' + String(l.topics[1]).slice(26), amt: tgPayHexNum_(l.data, TG_PAY_NETS.BSC.dec) }; });
+function tgPayLogs_(from, to, address) {
+  var logs = tgPayRpc_('eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: TG_PAY_NETS.BSC.token, topics: [TG_PAY_T0, null, tgPayTopic_(address)] }]);
+  if (!Array.isArray(logs)) throw new Error('BSC logs unavailable');
+  return logs.map(function (l) { return { tx: l.transactionHash, net: 'BSC', to: address, ms: 0, blk: parseInt(l.blockNumber, 16), from: '0x' + String(l.topics[1]).slice(26), amt: tgPayHexNum_(l.data, TG_PAY_NETS.BSC.dec) }; });
 }
-/* BSC: از آخرین بلاکِ خوانده‌شده تا ۲۰ بلاک قبل از آخر؛ هر بار حداکثر ۴۰۰۰ بلاک (سرویس عمومی بیشتر نمی‌دهد) */
-/* v166.31 (گزارش ۳.۱): پیش از این اگر فاصله از ۸۰۰۰ بلاک (حدود هفت ساعت) بیشتر می‌شد، از ۴۰۰۰ بلاک آخر شروع می‌کرد و
-   واریزهای بینِ آن گم می‌شد. حالا از بلاکِ ثبت‌شده هنگام ساخت مبلغ فاکتورهای باز شروع می‌کند و در هر تیک تا ۱۰ تکه جلو می‌رود. */
+function tgPayBscCursor_() {
+  var value = TG_DRY ? TG_MEM['bsclast'] : PropertiesService.getScriptProperties().getProperty('bsc_last');
+  return Number(value) || 0;
+}
+/* فقط خواندن بلاک‌ها. نشانگر پس از رسیدگی موفق به این دسته ذخیره می‌شود. */
 function tgPayFetchBsc_(minBlk) {
-  var p = TG_DRY ? null : PropertiesService.getScriptProperties();
   var head = parseInt(tgPayRpc_('eth_blockNumber', []), 16), safe = head - TG_PAY_NETS.BSC.conf;
-  var last = Number(TG_DRY ? (TG_MEM['bsclast'] || 0) : (p.getProperty('bsc_last') || 0));
+  if (!Number.isSafeInteger(head) || safe < 1) throw new Error('BSC head unavailable');
+
+  var address = tgPaySet_('addr_bsc');
   var floor = Number(minBlk) > 0 ? Number(minBlk) - 5 : safe - 4000;
-  if (!last || last < floor - 1) last = floor - 1;
+  var last = tgPayBscCursor_();
+  if (!last || last < floor - 1) last = Math.max(0, floor - 1);
   var out = [], chunks = 0;
   while (last < safe && chunks < 10) {
     var to = Math.min(safe, last + 4000);
-    out = out.concat(tgPayLogs_(last + 1, to));
+    out = out.concat(tgPayLogs_(last + 1, to, address));
     last = to; chunks++;
   }
-  if (TG_DRY) TG_MEM['bsclast'] = last; else p.setProperty('bsc_last', String(last));
-  return out;
+  return { transfers: out, cursor: chunks ? last : 0, address: address };
 }
-/* تطبیق واریزها با فاکتورهای باز و ثبت در «تراکنش‌ها» */
+function tgPayOpenInvoices_(rows, now, lateMs, paused) {
+  return rows.map(function (r, i) { return { row: i + 2, v: r }; }).filter(function (item) {
+    var r = item.v;
+    var status = tgPayTrackedStatus_(r, paused);
+    return (status === TG_PST.wait || status === TG_PST.exp) && Number(r[TG_PC.end - 1]) + lateMs > now;
+  });
+}
 function tgPayTick(e) {
   if (ciPaused_(e, 'tgPayTick', 'skip')) return;
-  var rs0 = Date.now(); try {   /* v166.18: سنجش زمان اجرا (بدنه بی‌تغییر) */
-  if (!TG_DRY && !PropertiesService.getScriptProperties().getProperty('pay_open')) return 0;
-  /* v162: قفل اسکریپت فقط هنگام تأیید. قبلاً خواندن فاکتورها و پرسیدن از شبکهٔ ترون زیر قفل بود
-     و هر دقیقه چند ثانیه همهٔ کارهای قفل‌دار بات منتظر می‌ماندند. */
-  var inv = tgFinTab_('inv'), rows = inv.rows(), now = tgPayNow_(), lateMs = Number(tgPaySet_('late_hours') || 24) * 3600000;
-  var open = [];
-  rows.forEach(function (r, i) {
-    if ((r[TG_PC.st - 1] === TG_PST.wait || r[TG_PC.st - 1] === TG_PST.exp) && Number(r[TG_PC.end - 1]) + lateMs > now) open.push({ row: i + 2, v: r });
-    if (r[TG_PC.st - 1] === TG_PST.wait && Number(r[TG_PC.end - 1]) < now) inv.set(i + 2, TG_PC.st, TG_PST.exp);
-  });
-  if (!open.length) { tgPayOpenCount_(null); return 0; }
-  var got = [];
-  if (open.some(function (o) { return o.v[TG_PC.net - 1] === 'TRON'; })) {
-    var since = Math.min.apply(null, open.filter(function (o) { return o.v[TG_PC.net - 1] === 'TRON'; }).map(function (o) { return Number(o.v[TG_PC.start - 1]); })) - 120000;
-    try { got = got.concat(tgPayFetchTron_(since)); } catch (e) { tgErr_('pay tron: ' + e); }
-  }
-  if (open.some(function (o) { return o.v[TG_PC.net - 1] === 'BSC'; })) {
-    var minBlk = Math.min.apply(null, open.filter(function (o) { return o.v[TG_PC.net - 1] === 'BSC' && Number(o.v[TG_PC.blk - 1]) > 0; }).map(function (o) { return Number(o.v[TG_PC.blk - 1]); }).concat([Infinity]));
-    try { got = got.concat(tgPayFetchBsc_(isFinite(minBlk) ? minBlk : 0)); } catch (e) { tgErr_('pay bsc: ' + e); }
-  }
-  if (!got.length) return 0;
-  var lock = TG_DRY ? null : LockService.getScriptLock();
-  if (lock && !lock.tryLock(5000)) return 0;
+  var rs0 = Date.now();
   try {
-    var seen = {}; tgFinTab_('tx').rows().forEach(function (r) { seen[tgPayTxKey_(r[0])] = 1; });
-    var n = 0;
-    got.forEach(function (g) {
-      if (seen[tgPayTxKey_(g.tx)]) return; seen[tgPayTxKey_(g.tx)] = 1;
-      var m = null;
-      open.forEach(function (o) {
-        if (m || o.v[TG_PC.net - 1] !== g.net || o.done) return;
-        if (Math.abs(Number(o.v[TG_PC.usdt - 1]) - g.amt) > 0.005) return;
-        if (g.net === 'TRON' && g.ms < Number(o.v[TG_PC.start - 1]) - 60000) return;
-        if (g.net === 'BSC' && o.v[TG_PC.blk - 1] && g.blk < Number(o.v[TG_PC.blk - 1]) - 5) return;
-        m = o;
+    if (!TG_DRY && !PropertiesService.getScriptProperties().getProperty('pay_open')) return 0;
+    var inv = tgFinTab_('inv'), rows = inv.rows(), now = tgPayNow_();
+    var lateMs = Number(tgPaySet_('late_hours') || 24) * 3600000;
+    var open = tgPayOpenInvoices_(rows, now, lateMs, tgPayIssuancePaused_());
+    var expires = rows.some(function (r) { return r[TG_PC.st - 1] === TG_PST.wait && Number(r[TG_PC.end - 1]) < now; });
+    var got = [], bsc = null;
+    if (open.some(function (o) { return o.v[TG_PC.net - 1] === 'TRON'; })) {
+      var since = Math.min.apply(null, open.filter(function (o) { return o.v[TG_PC.net - 1] === 'TRON'; }).map(function (o) { return Number(o.v[TG_PC.start - 1]); })) - 120000;
+      try { got = got.concat(tgPayFetchTron_(since)); } catch (e) { tgErr_('pay tron: ' + e); }
+    }
+    if (open.some(function (o) { return o.v[TG_PC.net - 1] === 'BSC'; })) {
+      var minBlk = Math.min.apply(null, open.filter(function (o) { return o.v[TG_PC.net - 1] === 'BSC' && Number(o.v[TG_PC.blk - 1]) > 0; }).map(function (o) { return Number(o.v[TG_PC.blk - 1]); }).concat([Infinity]));
+      try { bsc = tgPayFetchBsc_(isFinite(minBlk) ? minBlk : 0); } catch (e) { tgErr_('pay bsc: ' + e); }
+    }
+    if (!got.length && !(bsc && bsc.cursor) && !expires && open.length) return 0;
+
+    var lock = tgLock_();
+    if (lock && !lock.tryLock(5000)) return 0;
+    try {
+      // نتیجهٔ تأیید دستی یا تغییر فاکتور در مدت خواندن زنجیره را دوباره از دفتر بخوان.
+      rows = inv.rows();
+      now = tgPayNow_();
+      open = tgPayOpenInvoices_(rows, now, lateMs, tgPayIssuancePaused_());
+      expires = false;
+      rows.forEach(function (r, i) {
+        if (r[TG_PC.st - 1] !== TG_PST.wait || !(Number(r[TG_PC.end - 1]) < now)) return;
+        inv.set(i + 2, TG_PC.st, TG_PST.exp);
+        expires = true;
       });
-      if (m) { m.done = true; tgPayConfirm_(inv, m.row, m.v, g); n++; }
-      else tgPayLedger_(g, '', 'بی‌فاکتور', 'مبلغ با هیچ فاکتور بازی نخواند');
-    });
-    return n;
-  } finally { if (lock) lock.releaseLock(); }
+      if (!open.length) tgPayOpenCount_(null);
+      if (bsc && bsc.address === tgPaySet_('addr_bsc')) got = got.concat(bsc.transfers);
+      else bsc = null;
+
+      var n = 0;
+      if (got.length) {
+        var seen = Object.create(null);
+        tgFinTab_('tx').rows().forEach(function (r) { seen[tgPayTxKey_(r[0])] = true; });
+        var allocated = Object.create(null);
+        rows.forEach(function (r) { var key = tgPayTxKey_(r[TG_PC.tx - 1]); if (key) allocated[key] = r[0]; });
+        got.forEach(function (g) {
+          var key = tgPayTxKey_(g.tx);
+          if (!key || seen[key]) return;
+          seen[key] = true;
+          if (allocated[key]) {
+            tgPayLedger_(g, allocated[key], 'بازبینی', 'فاکتور قبلاً تراکنش را دارد؛ وضعیت دفتر بررسی شود');
+            return;
+          }
+          var m = open.find(function (o) {
+            var v = o.v;
+            if (o.done || v[TG_PC.net - 1] !== g.net || v[TG_PC.addr - 1] !== g.to) return false;
+            if (!(Math.abs(Number(v[TG_PC.usdt - 1]) - g.amt) <= 0.005)) return false;
+            if (g.net === 'TRON' && g.ms < Number(v[TG_PC.start - 1]) - 60000) return false;
+            return g.net !== 'BSC' || !v[TG_PC.blk - 1] || g.blk >= Number(v[TG_PC.blk - 1]) - 5;
+          });
+          if (m) { m.done = true; tgPayConfirm_(inv, m.row, m.v, g); n++; }
+          else tgPayLedger_(g, '', 'بی‌فاکتور', 'مبلغ با هیچ فاکتور بازی نخواند');
+        });
+      }
+      if (!TG_DRY && (got.length || expires)) SpreadsheetApp.flush();
+      if (bsc && bsc.cursor > tgPayBscCursor_()) {
+        if (TG_DRY) TG_MEM['bsclast'] = bsc.cursor;
+        else PropertiesService.getScriptProperties().setProperty('bsc_last', String(bsc.cursor));
+      }
+      return n;
+    } finally { if (lock) lock.releaseLock(); }
   } finally { tgRunStat_('tgPayTick', rs0); }
 }
 function tgPayLedger_(g, invId, st, note) {
@@ -17814,13 +18510,21 @@ function tgPayConfirm_(inv, row, v, g) {
 
 /* ───── «پرداخت کردم» و کد تراکنش ───── */
 function tgPayCheck_(chat, id) {
-  var f = tgPayFind_(id); if (!f) return tgSend_(chat, 'این فاکتور پیدا نشد.');
-  if (f.v[TG_PC.st - 1] === TG_PST.paid) return tgSend_(chat, '✅ پرداخت شما تأیید شده است. ممنون!');
-  try { tgPayTick(); } catch (e) {}
-  f = tgPayFind_(id);
-  if (f.v[TG_PC.st - 1] === TG_PST.paid || f.v[TG_PC.st - 1] === TG_PST.under) return;
-  tgSetVal_('paytx', chat, id);
-  return tgSend_(chat, 'هنوز واریزی با مبلغ ' + f.v[TG_PC.usdt - 1] + ' USDT ندیدیم. تأیید شبکه معمولاً تا یک دقیقه طول می‌کشد.\n\nاگر فرستاده‌اید، کد تراکنش (TXID یا Hash) را همین‌جا بفرستید تا بررسی کنیم.');
+  var f = tgPayFind_(id);
+  if (!f || !tgPayOwned_(f.v, chat)) return tgSend_(chat, 'این فاکتور برای این گفت‌وگو در دسترس نیست.');
+  var status = tgPayTrackedStatus_(f.v, f.v[TG_PC.st - 1] === TG_PST.choose && tgPayIssuancePaused_());
+  if (status === TG_PST.wait || status === TG_PST.exp) {
+    tgSetVal_('paytx', chat, id);
+    if (status === TG_PST.exp || Number(f.v[TG_PC.end - 1]) <= tgPayNow_()) {
+      return tgSend_(chat, 'مهلت فاکتور تمام شده است. اگر واریز کرده‌اید، کد تراکنش (TXID یا Hash) را همین‌جا بفرستید تا بررسی شود.');
+    }
+    return tgSend_(chat, 'تأیید پرداخت هنوز ثبت نشده است. بات نتیجهٔ بررسی خودکار را همین‌جا اعلام می‌کند. اگر کد تراکنش (TXID یا Hash) را دارید، می‌توانید آن را همین‌جا بفرستید.');
+  }
+  if (tgGetVal_('paytx', chat) === id) tgDel_('paytx', chat);
+  if (status === TG_PST.paid) return tgSend_(chat, '✅ پرداخت شما تأیید شده است. ممنون!');
+  if (status === TG_PST.under) return tgSend_(chat, 'مبلغ واریزی کمتر از مبلغ فاکتور ثبت شده است. پذیرش تجربه برای پیگیری با شما هماهنگ می‌کند.');
+  if (status === TG_PST.cancel) return tgSend_(chat, 'این فاکتور لغو شده است. با پذیرش تجربه در تماس باشید.');
+  return tgSend_(chat, 'برای ادامه، فاکتور را باز کنید و شبکهٔ پرداخت را انتخاب کنید.');
 }
 function tgPayTxText_(chat, text) {
   var id = tgGetVal_('paytx', chat);
@@ -17828,23 +18532,46 @@ function tgPayTxText_(chat, text) {
   if (tgIsBtnLike_(text)) { tgDel_('paytx', chat); return false; }
   var m = String(text).match(/(0x)?[0-9a-fA-F]{64}/);
   if (!m) { if (text.indexOf('بازگشت') > -1) { tgDel_('paytx', chat); return false; } tgSend_(chat, 'کد تراکنش یک رشتهٔ ۶۴ کاراکتری است (در شبکهٔ BNB با 0x شروع می‌شود). همان را از کیف پول یا صرافی کپی کنید.'); return true; }
-  var f = tgPayFind_(id); if (!f) { tgDel_('paytx', chat); return false; }
-  var net = f.v[TG_PC.net - 1], tx = m[0], g = null, why = '';
+  var f = tgPayFind_(id); if (!f || !tgPayOwned_(f.v, chat)) { tgDel_('paytx', chat); return false; }
+  var net = f.v[TG_PC.net - 1], address = f.v[TG_PC.addr - 1], tx = m[0], g = null, why = '';
+  var paused = tgPayIssuancePaused_();
+  if (!TG_PAY_NETS[net] || !address || [TG_PST.wait, TG_PST.exp].indexOf(tgPayTrackedStatus_(f.v, paused)) < 0) {
+    tgDel_('paytx', chat);
+    tgPayCheck_(chat, id);
+    return true;
+  }
   var used = false; tgFinTab_('tx').rows().forEach(function (r) { if (tgPayTxKey_(r[0]) === tgPayTxKey_(tx) && r[7]) used = true; });
   if (used) { tgSend_(chat, 'این تراکنش قبلاً برای پرداخت دیگری ثبت شده است.'); return true; }
-  try { g = tgPayTxLookup_(net, tx); } catch (e) { why = 'الان به شبکه دسترسی نداریم؛ چند دقیقهٔ دیگر دوباره بفرستید.'; }
+  try { g = tgPayTxLookup_(net, tx, address, paused); } catch (e) { why = 'الان به شبکه دسترسی نداریم؛ چند دقیقهٔ دیگر دوباره بفرستید.'; }
   if (!g && !why) why = 'این تراکنش روی شبکهٔ ' + TG_PAY_NETS[net].label + ' به آدرس ما پیدا نشد یا هنوز قطعی نشده. اگر روی شبکهٔ دیگری فرستاده‌اید به پذیرش خبر دهید.';
   if (g && net === 'TRON' && g.ms < Number(f.v[TG_PC.start - 1]) - 600000) { g = null; why = 'این تراکنش قبل از ساخت این فاکتور انجام شده است.'; }
   if (g && net === 'BSC' && f.v[TG_PC.blk - 1] && g.blk < Number(f.v[TG_PC.blk - 1]) - 1400) { g = null; why = 'این تراکنش قبل از ساخت این فاکتور انجام شده است.'; }
+  if (g && tgPayTxKey_(g.tx) !== tgPayTxKey_(tx)) {
+    g = null;
+    why = 'کد تراکنش با نتیجهٔ زنجیره مطابقت ندارد. دوباره کد را بررسی کنید.';
+  }
   if (!g) { tgSend_(chat, why); return true; }
-  tgDel_('paytx', chat);
   /* v166.31 (گزارش ۳.۱): تأیید دستی زیر همان قفل تیک و با سنجش دوباره؛ پیش از این یک تراکنش دو بار تأیید می‌شد
      (تیک و کد تراکنش هم‌زمان، یا TXID با حروف بزرگ یا بی 0x) */
   var lock = TG_DRY ? null : LockService.getScriptLock();
   if (lock && !lock.tryLock(10000)) { tgSend_(chat, 'الان شلوغ است؛ یک دقیقهٔ دیگر کد تراکنش را دوباره بفرستید.'); return true; }
   try {
+    tgDel_('paytx', chat);
     var f2 = tgPayFind_(id);
-    if (!f2 || f2.v[TG_PC.st - 1] === TG_PST.paid || f2.v[TG_PC.st - 1] === TG_PST.under) { tgSend_(chat, '✅ این پرداخت قبلاً ثبت شده است.'); return true; }
+    paused = tgPayIssuancePaused_();
+    if (!f2 || !tgPayOwned_(f2.v, chat) || f2.v[TG_PC.net - 1] !== net ||
+        f2.v[TG_PC.addr - 1] !== address || f2.v[TG_PC.start - 1] !== f.v[TG_PC.start - 1] ||
+        [TG_PST.wait, TG_PST.exp].indexOf(tgPayTrackedStatus_(f2.v, paused)) < 0) {
+      tgSend_(chat, 'فاکتور در زمان بررسی تغییر کرد. وضعیت فعلی آن را دوباره ببینید.');
+      return true;
+    }
+    if (paused) {
+      var deadline = Number(f2.v[TG_PC.end - 1]) + Number(tgPaySet_('late_hours') || 24) * 3600000;
+      if (!(Number.isSafeInteger(deadline) && Number.isSafeInteger(g.ms) && g.ms > 0 && g.ms <= deadline)) {
+        tgSend_(chat, 'زمان واریز در بازهٔ این فاکتور تأیید نشد. برای بررسی با پذیرش در تماس باشید.');
+        return true;
+      }
+    }
     var dup = false; tgFinTab_('tx').rows().forEach(function (r) { if (tgPayTxKey_(r[0]) === tgPayTxKey_(g.tx) && r[7]) dup = true; });
     if (dup) { tgSend_(chat, 'این تراکنش قبلاً برای پرداخت دیگری ثبت شده است.'); return true; }
     tgPayConfirm_(f2.t, f2.row, f2.v, g);
@@ -17852,22 +18579,28 @@ function tgPayTxText_(chat, text) {
   return true;
 }
 function tgPayTxKey_(tx) { return String(tx || '').trim().replace(/^0x/i, '').toLowerCase(); }
-function tgPayTxLookup_(net, tx) {
+function tgPayTxLookup_(net, tx, address, requireTime) {
   if (net === 'TRON') {
     var j = tgPayHttp_('https://api.trongrid.io/v1/transactions/' + tx.replace(/^0x/, '') + '/events?only_confirmed=true');
     var e = ((j && j.data) || []).filter(function (x) { return x.event_name === 'Transfer' && x.contract_address === TG_PAY_NETS.TRON.token; })[0];
     if (!e) return null;
     var to = e.result && (e.result.to || e.result._to), from = e.result && (e.result.from || e.result._from), val = e.result && (e.result.value || e.result._value);
-    if (tgPayTronB58_(to) !== tgPaySet_('addr_tron') && to !== tgPaySet_('addr_tron')) return null;
+    if (tgPayTronB58_(to) !== address && to !== address) return null;
     return { tx: e.transaction_id || tx, net: 'TRON', ms: Number(e.block_timestamp), blk: String(e.block_number || ''), from: tgPayTronB58_(from) || from, amt: Number(val) / Math.pow(10, TG_PAY_NETS.TRON.dec) };
   }
   var rc = tgPayRpc_('eth_getTransactionReceipt', [tx.indexOf('0x') === 0 ? tx : '0x' + tx]);
   if (!rc || rc.status !== '0x1') return null;
   var head = parseInt(tgPayRpc_('eth_blockNumber', []), 16), blk = parseInt(rc.blockNumber, 16);
-  if (head - blk < TG_PAY_NETS.BSC.conf) return null;
-  var lg = (rc.logs || []).filter(function (l) { return String(l.address).toLowerCase() === TG_PAY_NETS.BSC.token.toLowerCase() && l.topics[0] === TG_PAY_T0 && String(l.topics[2]).toLowerCase() === tgPayTopic_(tgPaySet_('addr_bsc')); })[0];
+  if (!Number.isSafeInteger(head) || !Number.isSafeInteger(blk) || blk <= 0 || head - blk < TG_PAY_NETS.BSC.conf) return null;
+  var lg = (rc.logs || []).filter(function (l) { return String(l.address).toLowerCase() === TG_PAY_NETS.BSC.token.toLowerCase() && l.topics[0] === TG_PAY_T0 && String(l.topics[2]).toLowerCase() === tgPayTopic_(address); })[0];
   if (!lg) return null;
-  return { tx: rc.transactionHash, net: 'BSC', ms: 0, blk: blk, from: '0x' + String(lg.topics[1]).slice(26), amt: tgPayHexNum_(lg.data, TG_PAY_NETS.BSC.dec) };
+  var ms = 0;
+  if (requireTime && /^0x[0-9a-f]{64}$/i.test(rc.blockHash || '')) {
+    var block = tgPayRpc_('eth_getBlockByHash', [rc.blockHash, false]);
+    if (block && String(block.hash).toLowerCase() === rc.blockHash.toLowerCase() && /^0x[0-9a-f]+$/i.test(block.timestamp || ''))
+      ms = parseInt(block.timestamp, 16) * 1000;
+  }
+  return { tx: rc.transactionHash, net: 'BSC', ms: ms, blk: blk, from: '0x' + String(lg.topics[1]).slice(26), amt: tgPayHexNum_(lg.data, TG_PAY_NETS.BSC.dec) };
 }
 /* رویدادهای ترون آدرس را گاهی hex (41...) می‌دهند؛ به T... تبدیل */
 function tgPayTronB58_(a) {
@@ -17891,7 +18624,7 @@ function tgPayCb_(chat, arg) {
   var a = arg.split(':');
   if (a[0] === 'n') return tgPayQuote_(chat, a[1], a[2]);
   /* v166.31 (گزارش ۳.۱): «شبکهٔ دیگر» روی فاکتور لغوشده یا پرداخت‌شده (یا کم‌پرداخت) آن را دوباره باز نمی‌کند */
-  if (a[0] === 'o') { var f = tgPayFind_(a[1]); var st0 = f ? f.v[TG_PC.st - 1] : ''; if (f && [TG_PST.paid, TG_PST.cancel, TG_PST.under].indexOf(st0) < 0) { f.t.set(f.row, TG_PC.st, TG_PST.choose); } return tgPayOpen_(chat, a[1]); }
+  if (a[0] === 'o') return tgPayOpen_(chat, a[1], true);
   if (a[0] === 'c') return tgPayCheck_(chat, a[1]);
   return tgPayNewCb_(chat, a);
 }
@@ -17997,20 +18730,30 @@ function tgPayTests() {
     ok('BSC: خواندن رویداد ۱۸ رقمی و تأیید', v3[TG_PC.st - 1] === TG_PST.paid && v3[TG_PC.tx - 1] === '0xdd44' && v3[TG_PC.from - 1] === '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' && v3[TG_PC.sp - 1] === '' && TG_MEM['bsclast'] === 1000280);
     ok('سازندهٔ یاسر: یک خبر، نه دو', TG_OUTBOX.filter(function (x) { return x.chat === '99'; }).length === 1);
     /* کد تراکنش و کم‌پرداخت */
-    TG_OUTBOX = []; TG_MEM.http['trongrid.io/v1/accounts'] = { data: [] };
+    var chainCalls = 0;
+    TG_OUTBOX = []; TG_MEM.http['trongrid.io/v1/accounts'] = function () { chainCalls++; return { data: [] }; };
+    var savedTxCount = TG_MEM['fin:tx'].length;
     tgPayCb_('600', 'c:P2');
-    ok('«پرداخت کردم» بی‌واریز: کد تراکنش خواسته می‌شود', said().indexOf('TXID') > -1 && tgGetVal_('paytx', '600') === 'P2');
+    tgPayCb_('600', 'c:P2');
+    ok('«پرداخت کردم» فقط وضعیت فاکتور را می‌خواند و کد تراکنش می‌پذیرد',
+      chainCalls === 0 && TG_MEM['fin:tx'].length === savedTxCount && said().indexOf('TXID') > -1 && tgGetVal_('paytx', '600') === 'P2');
     ok('متن بی‌ربط: راهنما', tgPayTxText_('600', 'فرستادم') === true && said().indexOf('۶۴') > -1);
     var tx64 = 'ee55'.repeat(16);
     TG_MEM.http['/events'] = { data: [{ event_name: 'Transfer', contract_address: TG_PAY_NETS.TRON.token, transaction_id: tx64, block_timestamp: TG_MEM.now + 60000, result: { from: 'TFromX', to: 'TFAKEtronReceiveAddress0000000000', value: '120000000' } }] };
     TG_OUTBOX = []; tgPayTxText_('600', 'hash: ' + tx64);
     var v2 = TG_MEM['fin:inv'][1];
     ok('کد تراکنش: کم‌پرداخت ثبت و به مراجع گفته می‌شود', v2[TG_PC.st - 1] === TG_PST.under && v2[TG_PC.got - 1] === '120.00' && said().indexOf('کمتر') > -1 && !tgGetVal_('paytx', '600'));
+    tgPayCb_('600', 'c:P2');
+    ok('«پرداخت کردم» کسری ثبت‌شده را بدون اسکن دوباره نشان می‌دهد',
+      said().indexOf('کمتر') > -1 && chainCalls === 0 && !tgGetVal_('paytx', '600'));
     TG_MEM['fin:inv'].push(['P4', '', '', 'یاسر', '99', '', '', '', 'x', '10', 'TRON', '0.86', 'test', '11.64', 'TFAKEtronReceiveAddress0000000000', String(TG_MEM.now), String(TG_MEM.now + 3600000), '', TG_PST.wait]);
     tgSetVal_('paytx', '800', 'P4'); TG_OUTBOX = []; tgPayTxText_('800', tx64);
     ok('یک تراکنش برای دو فاکتور قبول نمی‌شود', said().indexOf('قبلاً') > -1 && TG_MEM['fin:inv'][3][TG_PC.st - 1] === TG_PST.wait);
     TG_MEM.now += 2 * 3600000; tgPayTick();
     ok('بعد از مهلت: منقضی', TG_MEM['fin:inv'][3][TG_PC.st - 1] === TG_PST.exp);
+    tgPayCb_('800', 'c:P4');
+    ok('فاکتور منقضی وضعیت مهلت و مسیر پیگیری با کد تراکنش را دارد',
+      said().indexOf('مهلت') > -1 && said().indexOf('TXID') > -1 && tgGetVal_('paytx', '800') === 'P4');
     ok('عدد بزرگ هگز درست خوانده می‌شود', Math.abs(tgPayHexNum_('0x' + raw, 18) - 58.15) < 1e-9);
     /* v166.31 */
     var nInv = TG_MEM['fin:inv'].length;
@@ -18020,6 +18763,149 @@ function tgPayTests() {
     tgPayCb_('900', 'o:P5');
     ok('دکمهٔ «شبکهٔ دیگر» فاکتور لغوشده را باز نمی‌کند', TG_MEM['fin:inv'][TG_MEM['fin:inv'].length - 1][TG_PC.st - 1] === TG_PST.cancel);
     ok('کلید تراکنش: حروف و 0x یکسان', tgPayTxKey_('0xABCdef') === tgPayTxKey_('abcDEF'));
+    var beforeCursor = TG_MEM.bsclast;
+    var quote = v3.slice();
+    quote[0] = 'P6';
+    quote[TG_PC.st - 1] = TG_PST.wait;
+    quote[TG_PC.tx - 1] = '';
+    quote[TG_PC.end - 1] = String(TG_MEM.now + 3600000);
+    TG_MEM['fin:inv'].push(quote);
+    var transfer = TG_MEM.http['eth_getLogs'].result[0];
+    TG_MEM.http['eth_blockNumber'].result = '0x' + (1001000).toString(16);
+    transfer.transactionHash = '0xFA66';
+    transfer.blockNumber = '0x' + (1000900).toString(16);
+    var actualLock = tgLock_;
+    try {
+      tgLock_ = function () { return { tryLock: function () { return false; } }; };
+      ok('تتر BSC: انتظار قفل نشانگر بلاک را جلو نمی‌برد', tgPayTick() === 0 && TG_MEM.bsclast === beforeCursor &&
+        quote[TG_PC.st - 1] === TG_PST.wait);
+    } finally { tgLock_ = actualLock; }
+    var actualLogs = TG_MEM.http['eth_getLogs'];
+    TG_MEM.http['eth_getLogs'] = { result: null };
+    tgPayTick();
+    ok('تتر BSC: پاسخ ناقص خواندن بلاک نشانگر را جلو نمی‌برد', TG_MEM.bsclast === beforeCursor);
+    TG_MEM.http['eth_getLogs'] = actualLogs;
+    var actualConfirm = tgPayConfirm_;
+    try {
+      tgPayConfirm_ = function () { throw new Error('test write interruption'); };
+      try { tgPayTick(); } catch (eTick) { if (eTick.message !== 'test write interruption') throw eTick; }
+      ok('تتر BSC: قطع نوشتن نشانگر را دست‌نخورده نگه می‌دارد', TG_MEM.bsclast === beforeCursor);
+    } finally { tgPayConfirm_ = actualConfirm; }
+    TG_OUTBOX = [];
+    ok('تتر BSC: پس از بازپخش پرداخت و نشانگر یک‌بار ثبت می‌شوند', tgPayTick() === 1 &&
+      quote[TG_PC.tx - 1] === '0xFA66' && TG_MEM.bsclast === 1000980 &&
+      TG_MEM['fin:tx'].filter(function (r) { return r[0] === '0xFA66'; }).length === 1);
+    var concurrent = quote.slice();
+    concurrent[0] = 'P7';
+    concurrent[TG_PC.st - 1] = TG_PST.wait;
+    concurrent[TG_PC.tx - 1] = '';
+    TG_MEM['fin:inv'].push(concurrent);
+    TG_MEM.http['eth_blockNumber'].result = '0x' + (1001500).toString(16);
+    transfer.transactionHash = '0xFA77';
+    transfer.blockNumber = '0x' + (1001400).toString(16);
+    TG_MEM.http['eth_getLogs'] = function () {
+      concurrent[TG_PC.st - 1] = TG_PST.paid;
+      concurrent[TG_PC.tx - 1] = 'already-confirmed';
+      return actualLogs;
+    };
+    TG_OUTBOX = [];
+    ok('تتر BSC: تأیید هم‌زمان، شناسهٔ پرداخت فاکتور را عوض نمی‌کند', tgPayTick() === 0 &&
+      concurrent[TG_PC.tx - 1] === 'already-confirmed' &&
+      TG_MEM['fin:tx'].some(function (r) { return r[0] === '0xFA77' && !r[7]; }));
+    var active = quote.slice();
+    active[0] = 'P8';
+    active[TG_PC.st - 1] = TG_PST.wait;
+    active[TG_PC.tx - 1] = '';
+    TG_MEM['fin:inv'].push(active);
+    var draft = quote.slice();
+    draft[0] = 'P9';
+    draft[TG_PC.st - 1] = TG_PST.choose;
+    draft[TG_PC.addr - 1] = '';
+    draft[TG_PC.clc - 1] = '';
+    TG_MEM['fin:inv'].push(draft);
+    var activeChat = active[TG_PC.clc - 1];
+    var lastQuote = JSON.stringify(active);
+    TG_OUTBOX = []; tgPayCb_(activeChat, 'o:P8');
+    ok('پیش از توقف، نمایش شبکه‌ها فاکتور جاری را بازنویسی نمی‌کند',
+      JSON.stringify(active) === lastQuote && said().indexOf('py:n:P8:BSC') > -1);
+    var pauseCall = TG_MEM.http['eth_blockNumber'];
+    TG_MEM.http['eth_blockNumber'] = function () {
+      tgPayPauseLegacyIssuance();
+      return pauseCall;
+    };
+    TG_OUTBOX = []; tgPayCb_(activeChat, 'n:P8:BSC');
+    ok('توقف هم‌زمان هنگام استعلام شبکه، مبلغ یا مهلت صادرشده را عوض نمی‌کند',
+      JSON.stringify(active) === lastQuote && said().indexOf('py:c:P8') > -1 && said().indexOf('py:o:P8') < 0);
+    TG_MEM.http['eth_blockNumber'] = pauseCall;
+    var nBeforePause = TG_MEM['fin:inv'].length;
+    TG_OUTBOX = []; tgPayNew_('77');
+    tgSetVal_('payn', '77', JSON.stringify({ s: 'name', eur: 30 }));
+    tgPayNewText_('77', 'نام ساختگی');
+    tgPayCreate_('77', { eur: 30 });
+    ok('در توقف، فرمان و پیش‌نویس و مسیر مستقیم فاکتور نمی‌سازند', TG_MEM['fin:inv'].length === nBeforePause &&
+      !tgGetVal_('payn', '77') && said().indexOf(TG_PAY_PAUSE_TEXT) > -1);
+    TG_OUTBOX = []; tgPayOpen_('910', 'P9'); tgPayCb_('910', 'n:P9:TRON'); tgPayCb_('910', 'o:P9');
+    ok('در توقف، فاکتور بدون مبلغ شبکه و حساب نمی‌گیرد', draft[TG_PC.st - 1] === TG_PST.choose &&
+      !draft[TG_PC.clc - 1] && !draft[TG_PC.addr - 1] && said().indexOf('py:n:P9:') < 0);
+    TG_OUTBOX = []; tgPayOpen_('910', 'P8'); tgPayCb_('910', 'c:P8');
+    ok('فاکتور صادرشده فقط برای گفت‌وگوی متصل باز می‌شود',
+      said().indexOf('py:c:P8') < 0 && !tgGetVal_('paytx', '910'));
+    TG_OUTBOX = []; tgPayCb_(activeChat, 'o:P8'); tgPayCb_(activeChat, 'c:P8');
+    ok('در توقف، همان پرداخت قبلی قابل پیگیری و انتخاب شبکه خاموش است', JSON.stringify(active) === lastQuote &&
+      said().indexOf('py:c:P8') > -1 && said().indexOf('py:n:P8:') < 0 && tgGetVal_('paytx', activeChat) === 'P8');
+    var report = tgPayLegacyDrainStatus();
+    ok('گزارش گذار شمارشی است و فاکتور آماده و منقضی و بدون مبلغ را می‌شمارد',
+      report.issuancePaused && report.networks.BSC.payable === 1 && report.networks.TRON.late === 1 &&
+      report.networks.TRON.underpaid === 1 && report.unquoted === 1 && JSON.stringify(report).indexOf('P8') < 0);
+    TG_MEM.http['eth_blockNumber'].result = '0x' + (1001800).toString(16);
+    transfer.transactionHash = '0xFA88';
+    transfer.blockNumber = '0x' + (1001700).toString(16);
+    TG_MEM.http['eth_getLogs'] = actualLogs;
+    ok('توقف صدور اسکن و تأیید فاکتور قبلی را متوقف نمی‌کند', tgPayTick() === 1 &&
+      active[TG_PC.st - 1] === TG_PST.paid && active[TG_PC.tx - 1] === '0xFA88');
+    var legacyBsc = active.slice();
+    legacyBsc[0] = 'P10';
+    legacyBsc[TG_PC.st - 1] = TG_PST.exp;
+    legacyBsc[TG_PC.tx - 1] = '';
+    legacyBsc[TG_PC.end - 1] = String(TG_MEM.now - 60000);
+    TG_MEM['fin:inv'].push(legacyBsc);
+    var oldHash = '0x' + 'ab'.repeat(32);
+    var syntheticReceipt = {
+      status: '0x1', transactionHash: oldHash, blockNumber: '0x' + (1001600).toString(16),
+      blockHash: '0x' + 'cc'.repeat(32),
+      logs: [{ address: TG_PAY_NETS.BSC.token, topics: [TG_PAY_T0, '0x' + 'a'.repeat(64), tgPayTopic_(legacyBsc[TG_PC.addr - 1])], data: '0x' + raw }],
+    };
+    TG_MEM.http['eth_getTransactionReceipt'] = { result: syntheticReceipt };
+    var history = { hash: syntheticReceipt.blockHash };
+    TG_MEM.http['eth_getBlockByHash'] = { result: history };
+    var deadline = Number(legacyBsc[TG_PC.end - 1]) + 86400000;
+    function submitLegacy() {
+      TG_OUTBOX = []; tgPayCb_(activeChat, 'c:P10'); tgPayTxText_(activeChat, oldHash);
+    }
+    submitLegacy();
+    ok('در توقف، ادعای BSC بدون زمان معتبر بلاک ثبت نمی‌شود',
+      legacyBsc[TG_PC.st - 1] === TG_PST.exp && !legacyBsc[TG_PC.tx - 1] && said().indexOf('زمان واریز') > -1);
+    history.timestamp = '0x' + ((deadline + 1000) / 1000).toString(16);
+    submitLegacy();
+    ok('در توقف، واریز پس از پایان پنجرهٔ فاکتور قدیمی ثبت نمی‌شود',
+      legacyBsc[TG_PC.st - 1] === TG_PST.exp && !legacyBsc[TG_PC.tx - 1] && said().indexOf('زمان واریز') > -1);
+    history.timestamp = '0x' + (deadline / 1000).toString(16);
+    submitLegacy();
+    ok('در توقف، کد واریزِ داخل پنجره در همان فاکتور قدیمی ثبت می‌شود',
+      legacyBsc[TG_PC.st - 1] === TG_PST.paid && legacyBsc[TG_PC.tx - 1] === oldHash);
+    var legacyChoose = active.slice();
+    legacyChoose[0] = 'P11';
+    legacyChoose[TG_PC.st - 1] = TG_PST.choose;
+    legacyChoose[TG_PC.tx - 1] = '';
+    TG_MEM['fin:inv'].push(legacyChoose);
+    TG_OUTBOX = []; tgPayCb_(activeChat, 'o:P11');
+    ok('در توقف، فاکتور مبلغ‌دارِ مانده در انتخاب شبکه همان مبلغ قبلی را نشان می‌دهد',
+      legacyChoose[TG_PC.st - 1] === TG_PST.choose && said().indexOf('py:c:P11') > -1 &&
+      said().indexOf('py:n:P11:') < 0 && tgPayLegacyDrainStatus().networks.BSC.payable === 1);
+
+
+
+
   } catch (e) { fail++; out.push('❌ خطا: ' + (e.message || e) + ' ' + (e.stack || '').split('\n')[1]); }
   TG_DRY = was; TG_OUTBOX = []; TG_MEM = {};
   return { pass: pass, fail: fail, text: out.join('\n') };
@@ -19435,23 +20321,36 @@ function tgErrDigest_() {
 
 /* ---------- ثبت همهٔ ارسال‌های بات (تب «ارسال‌های بات» در هاب پیام) ---------- */
 var TG_OUT_TAB = 'ارسال‌های بات';
-var TG_OUT_HEAD = ['شناسه', 'زمان', 'chat گیرنده', 'نوع', 'مرجع', 'متن', 'نتیجه', 'مدت (ms)'];
+var TG_OUT_HEAD = ['شناسه', 'زمان', 'chat گیرنده', 'نوع', 'مرجع', 'متن', 'نتیجه', 'مدت (ms)', 'شناسه پیام تلگرام'];
 var TG_OUT_KIND = '';   /* فرستنده پیش از tgSend_ می‌تواند نوع و مرجع را ست کند (فاز ۲: همه ست می‌کنند) */
 var TG_OUT_REF = '';
+var TG_OUT_SHEET_MEM = null;
 function tgOutSheet_() {
+  if (TG_OUT_SHEET_MEM) return TG_OUT_SHEET_MEM;
   var ss = tgMsgSS_(); if (!ss) return null;
   var sh = ss.getSheetByName(TG_OUT_TAB);
   if (!sh) {
     sh = ss.insertSheet(TG_OUT_TAB); sh.setRightToLeft(true);
     sh.getRange(1, 1, 1, TG_OUT_HEAD.length).setValues([TG_OUT_HEAD]).setFontWeight('bold').setBackground('#f9f2f2');
     sh.setFrozenRows(1); sh.setColumnWidth(6, 520);
+  } else {
+    try {
+      var cache = CacheService.getScriptCache(), key = 'out:receipt:' + ss.getId() + ':' + sh.getSheetId();
+      if (!cache.get(key)) {
+        var cell = sh.getRange(1, 9);
+        if (cell.isBlank()) cell.setValue(TG_OUT_HEAD[8]);
+        cache.put(key, '1', 21600);
+      }
+    } catch (e) {}
   }
-  return sh;
+  return (TG_OUT_SHEET_MEM = sh);
 }
-/* بعد از ارسال صدا زده می‌شود؛ کاربر پیامش را گرفته، این فقط دفتر است */
-function tgOutLog_(chat, text, ok) {
+/* پاسخ API با مشاهدهٔ کاربر در تلگرام متفاوت است. */
+function tgOutLog_(chat, text, ok, messageId, status) {
   if (TG_DRY) { (TG_MEM['outlog'] = TG_MEM['outlog'] || []).push({ chat: String(chat), kind: TG_OUT_KIND || 'نامشخص', ref: TG_OUT_REF || '', ok: !!ok }); return; }
-  if (TG_OUT_BUF) { TG_OUT_BUF.push([new Date(), String(chat), TG_OUT_KIND || 'نامشخص', TG_OUT_REF || '', String(text || '').replace(/<[^>]+>/g, '').slice(0, 300), ok ? 'رفت' : 'خطا', Date.now() - TG_T0]); return; }
+  var row = [new Date(), String(chat), TG_OUT_KIND || 'نامشخص', TG_OUT_REF || '',
+    String(text || '').replace(/<[^>]+>/g, '').slice(0, 300), status || (ok ? 'رفت' : 'خطا'), Date.now() - TG_T0, messageId || ''];
+  if (TG_OUT_BUF) { TG_OUT_BUF.push(row); return; }
   try {
     var sh = tgOutSheet_(); if (!sh) return;
     var id;
@@ -19463,10 +20362,10 @@ function tgOutLog_(chat, text, ok) {
       var last = sh.getLastRow(), seq = 100000;
       if (last >= 2) { var m = String(sh.getRange(last, 1).getValue() || '').match(/M-(\d+)/); if (m) seq = Number(m[1]); }
       id = 'M-' + (seq + 1);
-      sh.appendRow([id, new Date(), String(chat), TG_OUT_KIND || 'نامشخص', TG_OUT_REF || '', String(text || '').replace(/<[^>]+>/g, '').slice(0, 300), ok ? 'رفت' : 'خطا', Date.now() - TG_T0]);
+      sh.appendRow([id].concat(row));
       if (!had) { try { lock.releaseLock(); } catch (eL) {} }
     } catch (e1) {
-      sh.appendRow(['', new Date(), String(chat), TG_OUT_KIND || 'نامشخص', TG_OUT_REF || '', String(text || '').replace(/<[^>]+>/g, '').slice(0, 300), ok ? 'رفت' : 'خطا']);
+      sh.appendRow([''].concat(row));
     }
   } catch (e) {}
 }
@@ -19835,6 +20734,17 @@ function tgQueueFlush_() {
   for (var i = 0; i < v.length && sent < 40; i++) {
     var st = String(v[i][7]).trim(), mt = st.match(/^خطا(?:\s*([0-9۰-۹]))?$/);
     if (st !== 'منتظر' && !mt) continue;
+    try {
+      var nurture = typeof nuQueueDisposition_ === 'function' ? nuQueueDisposition_(v[i][4], v[i][6]) : '';
+      if (nurture === 'hold') continue;
+      if (nurture === 'stop') {
+        sh.getRange(i + 2, 8).setValue('لغو');
+        continue;
+      }
+    } catch (eRead) {
+      tgErr_('tgQueueFlush_ nurture', eRead);
+      continue;
+    }
     var tries = mt ? Number(tgLatinDigits_(mt[1] || '1')) : 0;
     var kb = null; try { kb = v[i][6] ? JSON.parse(v[i][6]) : null; } catch (e0) {}
     var r = tgNotify_(String(v[i][2]), String(v[i][3]), String(v[i][5]), { ref: String(v[i][4] || ''), markup: kb, force: true });
@@ -21579,8 +22489,12 @@ function tgLeadStage_(touched, idleMin, nextIso, today) {
 }
 // chat_id تلگرام مراجع از ستون یادداشت
 function tgLeadChat_(memo) {
-  const m = String(memo || '').match(/chat_id:\s*(\d+)/);
+  const m = tgBoundLeadMemo_(memo).match(/chat_id:\s*(\d+)/);
   return m ? m[1] : '';
+}
+
+function tgBoundLeadMemo_(memo) {
+  return String(memo || '').replace(/همین شماره از یک حساب تلگرام دیگر هم فرستاده شد \(chat_id: \d+\)\. شماره تأییدشده نبود/g, '');
 }
 
 const TG_LEAD_EV_TAB   = 'رویدادهای لید';
@@ -22412,16 +23326,18 @@ function tgLeadBook_(cq, me, row, code, idx) {
   const chat = cq.message.chat.id;
   const raw = tgGetVal_('ldbs', chat);
   var list = []; try { list = JSON.parse(raw || '[]'); } catch (e) {}
-  const s = list[idx];
-  if (!s) return tgSend_(chat, 'این وقت دیگر در دست نیست. دوباره «معارفه» را بزنید.');
-  if (!abTherOkName_(s.therapist)) { tgDel_('ldbs', chat); return tgSend_(chat, '⛔ وضعیت همکاری این درمانگر «فعال» نیست؛ وقتش رزرو نمی‌شود. دوباره «معارفه» را بزنید.'); }   /* v170.23.21 */
+  const requested = list[idx];
+  if (!requested) return tgSend_(chat, 'این وقت دیگر در دست نیست. دوباره «معارفه» را بزنید.');
+  if (!abTherOkName_(requested.therapist)) { tgDel_('ldbs', chat); return tgSend_(chat, '⛔ وضعیت همکاری این درمانگر «فعال» نیست؛ وقتش رزرو نمی‌شود. دوباره «معارفه» را بزنید.'); }   /* v170.23.21 */
   const l = tgLeadRead_(row);
   if (!l) return tgSend_(chat, 'این لید خوانده نشد.');
   const today = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd');
   const lock = tgLock_();
   if (lock && !lock.tryLock(10000)) return tgSend_(chat, 'شیت مشغول است، چند لحظه بعد دوباره بزنید.');
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
-    if (!TG_DRY && (tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm] || !tgSlotBookable_(s, true))) {
+    const s = tgBookableSlot_(requested, true);
+    if (s === null) return tgSend_(chat, T_SLOT_BUSY);
+    if (!s) {
       tgDel_('ldbs', chat);
       return tgSend_(chat, 'این وقت همین الان گرفته شد. دوباره «معارفه» را بزنید.');
     }
@@ -22434,11 +23350,14 @@ function tgLeadBook_(cq, me, row, code, idx) {
     if (!l.ref1) ch['درمانگر پیشنهادی ۱'] = s.therapist;
     if (!l.owner) ch['مسئول'] = me;
     tgLeadSet_(row, ch, me, 'تلگرام', 'رزرو معارفه از کارت · ' + s.therapist + ' ' + s.dateIso + ' ' + s.hhmm);
+    tgCloseBookedNurture_(slotRow, row);
     tgDel_('ldbs', chat);
 
     var notified = false;
-    if (!TG_DRY) try { notified = tgNotifyTherapist_(s, l.name || 'بدون نام', l.phone, l.region || ''); } catch (eN) {}
-    if (!notified && slotRow) tgFlagSlotRow_(slotRow, 'درمانگر به بات وصل نیست، پذیرش هماهنگی و لینک را انجام بدهد');
+    if (!TG_DRY) try {
+      notified = tgDispatchBookedNotice_(slotRow, () => tgNotifyTherapist_(s, l.name || 'بدون نام', l.phone, l.region || '', slotRow));
+    } catch (eN) {}
+    if (!notified && slotRow) tgFlagSlotRow_(slotRow, 'رسید اعلان درمانگر ثبت نشد؛ پذیرش هماهنگ کند');
 
     // مراجع اگر در بات است، همان لحظه خبر و امکان لغو می‌گیرد
     if (l.chatId) {
@@ -22451,7 +23370,7 @@ function tgLeadBook_(cq, me, row, code, idx) {
           (info.meet ? '\n🔗 لینک جلسه:\n' + tgEsc_(info.meet) + '\n' : '\nلینک جلسه را پیش از موعد برایتان می‌فرستیم.\n') +
           '\nاگر نتوانستید بیایید، همین‌جا لغو کنید تا وقت آزاد شود.';
         tgSetVal_('meet', l.chatId, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: slotRow, ev: '' }));
-        tgSend_(l.chatId, msg, { inline_keyboard: [[{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]] });
+        tgSend_(l.chatId, msg, { inline_keyboard: tgClientCancelRows_(l.chatId, slotRow) });
       } catch (eC) {}
     }
 
@@ -23876,19 +24795,22 @@ function tgMtRead_(row, pre, preMap) {
     map = tgMtHeadMap_();
     v = sh.getRange(row, 1, 1, sh.getLastColumn()).getValues()[0];
   }
-  var get = function (h) { return (map[h] === undefined) ? '' : v[map[h]]; };
-  var dRaw = get('تاریخ اسلات');
+  var get = function (h, fallback) { return v[map[h] === undefined ? fallback : map[h]] || ''; };
+  var dRaw = get('تاریخ اسلات', 1);
   var iso = (dRaw instanceof Date) ? Utilities.formatDate(dRaw, TG_TZ, 'yyyy-MM-dd') : String(dRaw).trim();
   return {
     row: row,
-    ther: String(get('نام درمانگر')).trim(),
+    ther: String(get('نام درمانگر', 0)).trim(),
     iso: iso,
-    hhmm: tgHHMM_(get('ساعت دقیق (تهران)')),
-    state: String(get('وضعیت')).trim(),
-    lead: String(get('لید مرتبط')).trim(),
+    hhmm: tgHHMM_(get('ساعت دقیق (تهران)', 3)),
+    state: String(get('وضعیت', 5)).trim(),
+    lead: String(get('لید مرتبط', 7)).trim(),
+    event: String(get('رویداد تقویم')).trim(),
     held: String(get(TG_H_HELD)).trim(),
     next: String(get(TG_H_NEXT)).trim(),
     start: String(get(TG_H_START)).trim(),
+    bookingId: String(get(V168_H_BOOKING_ID)).trim(),
+    notes: String(v[9] || ''),
     /* v168 فاز ۴ */
     ask: typeof V168_H_ASK === 'undefined' ? '' : String(get(V168_H_ASK)).trim(),
     mstate: typeof V168_H_STATE === 'undefined' ? '' : String(get(V168_H_STATE)).trim()
@@ -23909,14 +24831,10 @@ function tgMtAsk_(r) {
   const t = '🗓 <b>جلسهٔ معارفه</b>\n\n' + tgEsc_(nm) +
             '\nروز ' + tgEsc_(r.iso) + ' ساعت ' + tgEsc_(r.hhmm) +
             '\n\nبرگزار شد؟';
-  const kb = { inline_keyboard: [
-    [{ text: '✅ بله، برگزار شد', callback_data: 'mt:y:' + r.row }],
-    [{ text: '🙋 مراجع نیامد', callback_data: 'mt:n:' + r.row }],
-    [{ text: '↩️ لغو شده بود', callback_data: 'mt:c:' + r.row }]
-  ] };
+  const kb = v168MeetKb_(r.row, false, tgMeetCardVersion_(r));
   const th = tgTherChatByName_(r.ther);
-  if (th) { tgSend_(th, t, kb); return 'ther'; }
-  tgDeskSay_('🗓 ' + tgEsc_(r.ther) + ' به بات وصل نیست. معارفهٔ ' + tgEsc_(nm) + ' روز ' + tgEsc_(r.iso) + ' ساعت ' + tgEsc_(r.hhmm) + ' برگزار شد؟ لطفاً خودتان بپرسید و در تب اسلات معارفه ثبت کنید.');
+  if (th && tgIntroNoticeSend_(th, t, kb, 'نتیجه معارفه', r.row)) return 'ther';
+  tgDeskSay_('🗓 رسید پرسش نتیجه برای ' + tgEsc_(r.ther) + ' ثبت نشد. معارفهٔ ' + tgEsc_(nm) + ' روز ' + tgEsc_(r.iso) + ' ساعت ' + tgEsc_(r.hhmm) + ' برگزار شد؟ لطفاً خودتان بپرسید و در تب اسلات معارفه ثبت کنید.');
   return 'desk';
 }
 
@@ -23940,7 +24858,7 @@ function tgMeetTick(e) {
   if (!TG_DRY && !bgMeetDue_()) return 0;   /* v170.38 (سهمیهٔ اجرا): ۹ تا ۲۱ هر ساعت، بیرون از آن هر ۳ ساعت؛ تیک‌های میانی بی خواندن شیت */
   var rs0 = Date.now(); try {   /* v166.18: سنجش زمان اجرا (بدنه بی‌تغییر) */
   if (TG_DRY) return 0;
-  var asked = 0, t0 = Date.now();
+  var asked = 0, attempted = 0, t0 = Date.now();
   try {
     var sh = tgSS_().getSheetByName(TG_SLOTS);
     if (!sh || sh.getLastRow() < 4) return 0;
@@ -23948,7 +24866,7 @@ function tgMeetTick(e) {
     var all = sh.getRange(4, 1, last - 3, lc).getValues();
     var map = tgMtHeadMap_();
     var now = new Date();
-    for (var i = all.length - 1; i >= 0 && asked < TG_MT_MAX; i--) {
+    for (var i = all.length - 1; i >= 0 && attempted < TG_MT_MAX; i--) {
       if (Date.now() - t0 > 200000) { Logger.log('tgMeetTick: بودجهٔ زمانی تمام شد، ادامه در دور بعد'); break; }
       var row = i + 4;
       var r = tgMtRead_(row, all[i], map);
@@ -23960,7 +24878,9 @@ function tgMeetTick(e) {
       if (now.getTime() - end.getTime() > 21 * 86400000) continue;
 
       if (!r.held && typeof v168MeetStep_ === 'function') {   /* v168 فاز ۴: درمانگر ← پذیرش ← مسئول پذیرش، هیچ معارفه‌ای بی‌نتیجه نمی‌ماند */
-        if (v168MeetStep_(r, row, end, now)) asked++;
+        var outcome = v168MeetStep_(r, row, end, now);
+        if (outcome !== null) attempted++;
+        if (outcome) asked++;
         continue;
       }
       if (!r.held) {
@@ -23969,6 +24889,7 @@ function tgMeetTick(e) {
         tgMtAsk_(r);
         tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(now.getTime() + TG_HELD_RETRY * 60000), TG_TZ, 'yyyy-MM-dd HH:mm'));
         asked++;
+        attempted++;
         continue;
       }
       if (r.held === 'بله' && !r.start) {
@@ -23977,6 +24898,7 @@ function tgMeetTick(e) {
         tgMtAskStart_(r);
         tgSlotSet_(row, TG_H_NEXT, Utilities.formatDate(new Date(now.getTime() + 3 * 86400000), TG_TZ, 'yyyy-MM-dd HH:mm'));
         asked++;
+        attempted++;
       }
     }
   } catch (e) { try { tgErr_('tgMeetTick: ' + e); } catch (e2) {} }
@@ -23984,14 +24906,56 @@ function tgMeetTick(e) {
   } finally { tgRunStat_('tgMeetTick', rs0); }
 }
 
+function tgMeetCardVersion_(r) {
+  const key = JSON.stringify([r.row, r.bookingId || '', r.ther, r.iso, r.hhmm, r.lead]);
+  return brHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, key, Utilities.Charset.UTF_8)).slice(0, 16);
+}
+
+function tgMeetCanAnswer_(r, chat) {
+  if (String(chat) === String(TG_OWNER_CHAT) || String(chat) === tgTherChatByName_(r.ther)) return true;
+  const desks = TG_DRY ? (TG_MEM['desk'] || []) : tgDeskRows_();
+  return desks.some(function (desk) { return desk.chat && tgChatIn_(desk.chat, chat); });
+}
+
+/* خواندن آخرین وضعیت و نوشتن نتیجه زیر همان قفل انجام می‌شود. */
+function tgClaimMeetOutcome_(row, value, chat, version) {
+  const lock = TG_DRY || TG_LOCK_HELD ? null : tgLock_();
+  const ownsLock = lock && !lock.hasLock();
+  if (ownsLock && !lock.tryLock(2500)) return { busy: true };
+  try {
+    const r = tgMtRead_(row);
+    if (!r) return { slot: r };
+    if (!tgMeetCanAnswer_(r, chat)) return { denied: true };
+    if ((r.bookingId || version) && version !== tgMeetCardVersion_(r)) return { outdated: true };
+    if (r.state !== 'رزرو شده' || r.held) return { slot: r };
+    tgSlotSet_(row, TG_H_HELD, value, true);
+    if (!TG_DRY) SpreadsheetApp.flush();
+    return { slot: r, recorded: true };
+  } catch (e) {
+    return { busy: true };
+  } finally {
+    if (ownsLock) lock.releaseLock();
+  }
+}
+
 function tgOnMeet_(cq, rest) {
   const chat = cq.message.chat.id;
   const p = String(rest || '').split(':');
   const act = p[0] || '';
   const row = Number(p[1] || 0);
-  if (!row) return null;
-  const r = tgMtRead_(row);
+  if (!Number.isSafeInteger(row) || row < 4) return null;
+  const resultValue = act === 'y' ? 'بله' : act === 'n' ? 'مراجع نیامد'
+    : act === 'c' ? 'لغو شده بود' : act === 't' ? 'درمانگر نیامد' : '';
+  const claim = resultValue ? tgClaimMeetOutcome_(row, resultValue, chat, p[2]) : { slot: tgMtRead_(row) };
+  if (claim.busy) return tgSend_(chat, 'ثبت نتیجه کامل نشد. کمی بعد دوباره امتحان کنید.');
+  if (claim.denied) return tgSend_(chat, 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.');
+  if (claim.outdated) return tgSend_(chat, 'این کارت مربوط به نسخهٔ قبلی وقت است. از پیام تازه استفاده کنید.');
+  const r = claim.slot;
   if (!r) return tgSend_(chat, 'این وقت پیدا نشد.');
+  if (!resultValue && !tgMeetCanAnswer_(r, chat)) return tgSend_(chat, 'امکان ثبت نتیجهٔ این معارفه برای این حساب وجود ندارد.');
+  if (resultValue && !claim.recorded) {
+    return tgSend_(chat, r.held ? 'نتیجهٔ این معارفه قبلاً ثبت شده است.' : 'این وقت دیگر برای ثبت نتیجه فعال نیست.');
+  }
   const me = (typeof v168MeetActor_ === 'function') ? v168MeetActor_(chat, cq, r).name : ((typeof tgTherByChat_ === 'function' && tgTherByChat_(chat)) ? tgTherByChat_(chat).name : r.ther);
   const today = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd');
   const nm = String(r.lead).split('·')[0].trim() || 'مراجع';
@@ -24004,8 +24968,7 @@ function tgOnMeet_(cq, rest) {
   }
 
   if (act === 'y' || act === 'n' || act === 'c') {
-    const val = act === 'y' ? 'بله' : (act === 'n' ? 'مراجع نیامد' : 'لغو شده بود');
-    tgSlotSet_(row, TG_H_HELD, val);
+    const val = resultValue;
     tgSlotSet_(row, TG_H_HANS, today);
     tgSlotSet_(row, TG_H_HWHO, me);
     tgSlotSet_(row, TG_H_NEXT, '');
@@ -24061,7 +25024,7 @@ function tgOnMeet_(cq, rest) {
 const TG_H_REMIND = 'یادآوری';
 function tgMeetRemindTick_() {
   if (TG_DRY) return 0;
-  var sent = 0;
+  var sent = 0, recovered = 0;
   try {
     const sh = tgSS_().getSheetByName(TG_SLOTS);
     if (!sh || sh.getLastRow() < 4) return 0;
@@ -24074,19 +25037,28 @@ function tgMeetRemindTick_() {
     for (var i = 0; i < all.length && sent < 20; i++) {
       const v = all[i];
       if (String(v[5] || '').trim() !== 'رزرو شده') continue;
-      if (!(v[1] instanceof Date)) continue;
       const hhmm = tgHHMM_(v[3]);
       if (!hhmm) continue;
-      const iso = Utilities.formatDate(v[1], TG_TZ, 'yyyy-MM-dd');
+      const iso = v[1] instanceof Date ? Utilities.formatDate(v[1], TG_TZ, 'yyyy-MM-dd') : String(v[1]).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
       const start = tgSlotUtc_({ dateIso: iso, hhmm: hhmm }).getTime();
       const left = start - now;
-      if (left <= 0 || left > 24 * 3600000) continue;
+      const ther = String(v[0] || '').trim();
+      const bookingNotice = String(v[9] || '').match(TG_BOOKED_NOTICE);
+      if (left > 0 && recovered < 5 && bookingNotice && bookingNotice[2] === 'آماده') {
+        try {
+          if (tgRecoverBookedNotice_(i + 4, bookingNotice[1], ther, iso, hhmm)) recovered++;
+        } catch (e) {
+          recovered++;
+          tgErr_('tgRecoverBookedNotice_', e);
+        }
+      }
+      if (!(v[1] instanceof Date) || left <= 0 || left > 24 * 3600000) continue;
       const flag = cR === undefined ? '' : String(v[cR] || '');
       var kind = '';
       if (left <= 2 * 3600000 && flag.indexOf('۲س') < 0) kind = '۲س';
       else if (left > 2 * 3600000 && flag.indexOf('۲۴') < 0) kind = '۲۴';
       if (!kind) continue;
-      const ther = String(v[0] || '').trim();
       const tag = String(v[7] || '');
       const nm = tag.split('·')[0].trim() || 'مراجع';
       const cid = tgMtTgId_(tag);
@@ -24095,13 +25067,13 @@ function tgMeetRemindTick_() {
       const soon = tgSoonWord_(start, kind);
       if (cid) {
         try {
-          tgSend_(cid, '🔔 یادآوری معارفه: ' + soon + '، ' + when + ' با <b>' + tgEsc_(ther) + '</b>.' +
+          tgIntroNoticeSend_(cid, '🔔 یادآوری معارفه: ' + soon + '، ' + when + ' با <b>' + tgEsc_(ther) + '</b>.' +
             (tInfo.meet ? '\n🔗 لینک جلسه:\n' + tgEsc_(tInfo.meet) : '\nلینک جلسه را پذیرش برایتان می‌فرستد.') +
-            '\n\nاگر نمی‌توانید بیایید، از «🗓 وقت معارفهٔ من» لغو کنید تا وقت آزاد شود.');
+            '\n\nاگر نمی‌توانید بیایید، از «🗓 وقت معارفهٔ من» لغو کنید تا وقت آزاد شود.', null, 'یادآوری معارفه مراجع ' + kind, i + 4);
         } catch (eC) {}
       }
-      if (tInfo.chat) {
-        try { tgSend_(tInfo.chat, '🔔 یادآوری: معارفه با ' + tgEsc_(nm) + ' ' + soon + '، ' + when + '.'); } catch (eT) {}
+      if (!tInfo.chat || !tgIntroNoticeSend_(tInfo.chat, '🔔 یادآوری: معارفه با ' + tgEsc_(nm) + ' ' + soon + '، ' + when + '.', null, 'یادآوری معارفه درمانگر ' + kind, i + 4)) {
+        tgFlagSlotRow_(i + 4, 'رسید یادآوری درمانگر ثبت نشد (' + kind + ')');
       }
       tgSlotSet_(i + 4, TG_H_REMIND, (flag ? flag + ' · ' : '') + kind + ' ' + Utilities.formatDate(new Date(), TG_TZ, 'MM-dd HH:mm'));
       sent++;
@@ -24150,6 +25122,10 @@ function tgScTests() {
 
     ok('شناسهٔ تلگرام از لید مرتبط درمی‌آید', tgMtTgId_('Owner  · tg:70000017') === '70000017');
     ok('لید مرتبط بی‌شناسه', tgMtTgId_('بدون') === '');
+    function response(code, body) { return { getResponseCode: function () { return code; }, getContentText: function () { return body; } }; }
+    ok('رسید فقط با شناسهٔ مثبت پیام تلگرام معتبر است', tgTelegramMessageId_(response(200, '{"ok":true,"result":{"message_id":782}}')) === '782');
+    ok('پاسخ ۲۰۰ بی شناسه یا رد تلگرام رسید نیست', !tgTelegramMessageId_(response(200, '{"ok":true}')) &&
+      !tgTelegramMessageId_(response(403, '{"ok":false}')) && !tgTelegramMessageId_(response(200, 'unreadable')));
 
     TG_OUTBOX = [];
     tgDel_('sfh', 77);
@@ -26624,11 +27600,46 @@ function tgPathShow_(chat) {
    مسیریاب متن مدرسه، پیش از مسیریابی نقش (دام ۹)
    ================================================================== */
 
+const TG_SITE_ORG_SOURCE = 'سایت › سازمانی › تلگرام';
+
+function tgSiteText_(chat, name, text) {
+  const source = tgGetVal_('esrc', chat);
+  const org = source === 'site-enterprise' && tgFlag_('siteOrg', chat);
+  const supervision = source === 'site-supervision' && tgFlag_('esup', chat);
+  if (!org && !supervision) return false;
+
+  if (text.charAt(0) === '/' || text === '↩️ بازگشت' || text === 'بازگشت') {
+    tgDel_(org ? 'siteOrg' : 'esup', chat);
+    if (text.charAt(0) === '/') return false;
+    tgSend_(chat, 'به منوی بات برگشتید.', tgMenu_());
+    return true;
+  }
+  if (supervision) {
+    if (TG_APPROACH.indexOf(text) < 0) tgSupAsk_(chat);
+    else tgSupPick_(chat, text);
+    return true;
+  }
+  if (text.length > 1000) {
+    tgSend_(chat, 'درخواستتان را در حداکثر ۱۰۰۰ نویسه بفرستید.');
+    return true;
+  }
+  tgDel_('siteOrg', chat);
+  const row = tgAppendLead_({
+    source: TG_SITE_ORG_SOURCE, name: name, channel: 'تلگرام', firstText: text,
+    // کارت پذیرش با tgLeadChat_ پاسخ می‌دهد. قالب بالینی chat_id:␠ برای همگام‌سازی و رزرو مشتریان است.
+    note: 'chat_id:' + chat
+  });
+  const reply = row ? 'درخواستتان ثبت شد.' : 'ثبت درخواست هنوز تأیید نشده است.';
+  tgSend_(chat, reply, tgMenu_());
+  return true;
+}
+
 function tgSchText_(chat, name, uname, text) {
   var t = String(text || '').trim();
   if (!t) return false;
 
   /* حالت‌های منتظر متن */
+  if (tgSiteText_(chat, name, t)) return true;
   if (typeof scText_ === 'function' && scText_(chat, t)) return true;   /* v166.25: منتورینگ، جلسهٔ بالینی */
   if (typeof tgSlText_ === 'function' && tgSlText_(chat, name, uname, t)) return true;
   if (tgSvTimeText_(chat, uname, t)) return true;
@@ -27906,6 +28917,7 @@ var TG_CAP = [
 { key: 'mag_card', page: 'mag', label: 'کارت مجله و موضوع‌های باز', roles: [], bot: true, api: 'mag', app: true },
 { key: 'mag_req', page: 'mag', label: 'درخواست نویسندگی برای مجله', roles: [], bot: true, api: 'magreq', app: true },
 { key: 'pq_list', page: 'page', label: 'پرسش‌نامهٔ صفحهٔ من در سایت', roles: [], bot: true, api: 'pq', app: true },
+{ key: 'pq_city', page: 'page', label: 'شهر تأییدشده و وضعیت درخواست', roles: [], bot: true, api: 'pqcity', app: true },
 { key: 'pq_save', page: 'page', label: 'ذخیرهٔ پاسخ پرسش‌نامه', roles: [], bot: true, api: 'pqsave', app: true },
 { key: 'pq_done', page: 'page', label: 'فرستادن پروفایل برای بازبینی', roles: [], bot: true, api: 'pqdone', app: true },
 
@@ -28098,12 +29110,21 @@ var TG_CAP = [
 /* پیشوندهای کال‌بک مجاز هر اندپوینت دکمه‌ای */
 var TG_API_CB_CLIENT = ['t:', 'g:', 'nd:', 'pf:', 'ag:', 'md:', 'z:', 'b:', 's:', 'ss:', 'sw:',
   'fu:', 'ct:', 'fd:', 'f:', 'ann:', 'tc:', 'ip:', 'iy:', 'it:', 'py:', 'sj:', 'mz:', 'pq:',
-  'hm', 'go', 'edu', 'em:ask', 'cancelmeet', 'lc:', 'lh:'];
+  'hm', 'go', 'edu', 'em:ask', 'cancelmeet', 'cancelmeet:', 'lc:', 'lh:'];
 var TG_API_CB_THER = ['p:', 'd:', 'h:', 'n:', 'c:', 'rw:', 'iq:', 'ic:', 'ip:', 'iy:', 'it:', 'md:',
-  'pq:', 'py:', 'rf:', 'mt:', 'z:', 'b:', 's:', 'cancelmeet', 'psr:'];
+  'pq:', 'py:', 'rf:', 'mt:', 'z:', 'b:', 's:', 'cancelmeet', 'cancelmeet:', 'psr:'];
 
 function tgApiCb1_(p, role, cb) { return tgApiDo_(p, { role: role, cb: tgCbResolve_(cb) }); }
 function tgApiFn_(p, role, fn) { return tgApiDo_(p, { role: role, fn: fn }); }
+
+function tgApiCancelMeeting_(p) {
+  const w = tgApiWho_(p);
+  if (!w) return { ok: false, error: 'auth' };
+  if (!tgApiQuota_('apiq' + w.chat, 120)) return { ok: false, error: 'rate' };
+  const result = tgCancelMeeting_(w.chat, String(p.cb || ''), true);
+  tgApiCacheDrop_(w.chat);
+  return result;
+}
 
 /* ---------- me: کیستم، چه نقش‌هایی دارم، به کدام سطرها وصلم ---------- */
 
@@ -28158,6 +29179,11 @@ function tgApiMeRaw_(p) {
   var raw = tgGetVal_('meet', chat);
   var meeting = null;
   if (raw) { try { meeting = JSON.parse(raw); } catch (e) {} }
+  if (meeting && !TG_DRY) {
+    const r = tgMtRead_(meeting.row);
+    meeting = tgClientMeetingOwner_(r, chat) ?
+      { t: r.ther, d: r.iso, h: r.hhmm, cancelToken: tgClientCancelToken_(chat, r.row, r) } : null;
+  }
   var info = meeting ? (tgTherapistInfo_()[meeting.t] || {}) : {};
 
   var g = tgApiRoles_(w);
@@ -28198,7 +29224,8 @@ function tgApiMeRaw_(p) {
     role: act,
     roleLabels: g.roles.map(function (x) { return TG_ROLE_BTN[x] || x; }),
     links: links,
-    meeting: meeting ? { therapist: meeting.t, dateIso: meeting.d, hhmm: meeting.h, meet: info.meet || '' } : null
+    meeting: meeting ? { therapist: meeting.t, dateIso: meeting.d, hhmm: meeting.h, meet: info.meet || '',
+      cancelToken: meeting.cancelToken || '' } : null
   };
 }
 
@@ -30700,10 +31727,13 @@ function tgApiSlotsCached_(p) {
   return out;
 }
 /* بعد از هر رزرو یا لغو معارفه: همهٔ پاسخ‌های کش‌شدهٔ slots کنار گذاشته می‌شوند */
-function tgSlotsBust_() {
+function tgSlotsBust_(requireFlush) {
   TG_BOOKED_X = null;
   /* اول نوشتن شیت قطعی شود، بعد نسل عوض شود؛ وگرنه درخواست همزمان شیت قدیمی را ده دقیقه کش می‌کند */
-  if (!TG_DRY) try { SpreadsheetApp.flush(); } catch (e0) {}
+  if (!TG_DRY) {
+    if (requireFlush) SpreadsheetApp.flush();
+    else try { SpreadsheetApp.flush(); } catch (e0) {}
+  }
   try { tgSlotsCache_().put('slgen', String(Date.now()) + String(Math.floor(Math.random() * 1000)), TG_SLOTS_GEN_TTL); } catch (e) {}
 }
 
@@ -30837,18 +31867,21 @@ function tgApiNeed_(p) {
     (p.gender === 'f' ? ' · درمانگر خانم' : (p.gender === 'm' ? ' · درمانگر آقا' : '')) +
     (p.therapist ? ' · فقط با ' + String(p.therapist).slice(0, 40) : '') +
     (p.when ? ' · زمان مناسب: ' + String(p.when).slice(0, 120) : '');
-  if (TG_DRY) { TG_OUTBOX.push({ kind: 'need', note: note }); return { ok: true }; }
-  var lead = tgLeadInfo_(w.chat);
-  if ((!lead || lead.name === 'نامشخص') && !tgGetVal_('needd', w.chat)) {
-    tgSetVal_('needd', w.chat, '1');
-    tgAppendLead_({
+  var leadRow = tgFindLead_(w.chat);
+  if (leadRow < 2) {
+    var saved = tgAppendLead_({
       source: 'Telegram mini app', name: w.name, channel: 'تلگرام',
-      phone: w.uname ? '@' + w.uname : String(w.chat), region: sc.scope,
+      phone: tgGetVal_('lg:ph', w.chat) || (w.uname ? '@' + w.uname : String(w.chat)), region: sc.scope,
       firstText: note, status: 'جدید', kind: tp ? tp.kind : '', topic: tp ? tp.topic : '',
-      note: 'chat_id: ' + w.chat + (w.uname ? ' · @' + w.uname : '')
+      note: 'chat_id: ' + w.chat + (w.uname ? ' · @' + w.uname : ''),
+      reuseByChat: w.chat, verifiedTelegramChatId: w.chat
     });
+    if (!saved) return { ok: false, error: 'busy' };
+    var rows = lgMatchRows_();
+    if (rows.length) tgSend_(w.chat, 'در صورت تمایل، انتخاب درمانگر را در بریج ادامه دهید.', { inline_keyboard: rows });
   } else {
-    try { var row = tgFindLead_(w.chat); if (row) tgLeadNote_(row, note, 'مینی‌اپ'); } catch (e) {}
+    try { tgLeadNote_(leadRow, note, 'مینی‌اپ'); }
+    catch (e) { tgErr_('tgApiNeed_ ثبت یادداشت', e); return { ok: false, error: 'busy' }; }
   }
   tgEv_('app', 'need', tk, w.chat);
   return { ok: true };
@@ -30864,9 +31897,11 @@ function tgApiBook2_(p) {
   try {
     var w = tgApiWho_(p);
     if (r && r.ok && w) {
-      if (tk) tgSetVal_('qt', w.chat, tk);
       tgApiCacheDrop_(w.chat);
-      tgEv_('app', 'booked', tk || '-', w.chat);
+      if (!r.recovered) {
+        if (tk) tgSetVal_('qt', w.chat, tk);
+        tgEv_('app', 'booked', tk || '-', w.chat);
+      }
     }
   } catch (e) {}
   return r;
@@ -32059,14 +33094,14 @@ function tgAppNudgeText_(roles) {
   return '📱 <b>همین کارها، در مینی‌اپ</b>\n' + lines.map(function (x) { return '• ' + x; }).join('\n') +
     '\n\nهرچه اینجا انجام می‌دهید در مینی‌اپ هم هست، با تصویر و سریع‌تر. هر کدام راحت‌تر بود.';
 }
-function tgAppNudgeKb_() { return { inline_keyboard: [[{ text: '📱 باز کردن مینی‌اپ', web_app: { url: TG_APP_URL } }]] }; }
+function tgAppNudgeKb_() { return { inline_keyboard: [[tgMiniAppButton_('📱 باز کردن مینی‌اپ')]] }; }
 function tgAppNudge_(u) {
   var m = u && u.message;
   if (!m || !m.chat || m.chat.type !== 'private' || !m.text) return false;
   var chat = String(m.chat.id);
   /* v166.27 (گزارش ۳.۹): پیش از این برای هر کاربر یک Script Property «ND<chat>» ساخته می‌شد و سقف ۵۰۰ کیلوبایتی
      تنظیمات اسکریپت را پر می‌کرد. حالا فقط اولین پیام کاربر تازه (سطر تازه در «کاربران بات») معرفی مینی‌اپ را می‌گیرد. */
-  if (!TG_USER_NEW) return false;
+  if (!TG_USER_NEW || !tgMiniAppUrl_()) return false;
   TG_USER_NEW = false;
   var roles = [];
   try { var ro = tgRolesOf_(chat, m.from && m.from.username); roles = (ro && ro.roles) || []; } catch (e) {}

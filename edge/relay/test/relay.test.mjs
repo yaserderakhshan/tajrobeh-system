@@ -59,12 +59,72 @@ test('مهلت تحویل: fetch آویزان قطع می‌شود و «نامط
   assert.equal(b.calls[1].body, item.body, 'بدنه همان است که تلگرام فرستاد');
 });
 
-test('ریدایرکت ۳۰۲ اپس‌اسکریپت یعنی رسید؛ ۴۰۴ و خطای شبکه یعنی نرسید', async () => {
-  for (const [st, ok] of [[302, true], [200, true], [404, false], [503, false], ['net', false]]) {
+test('فقط ریدایرکت خروجی اپس‌اسکریپت پذیرفته می‌شود و مقصد دوم دنبال نمی‌شود', async () => {
+  for (const [st, ok] of [[200, true], [302, false], [404, false], [503, false], ['net', false]]) {
     const r = await forward(BOT, SECRET, { body: '{}', tries: 0 }, fakeBot([st]).f, 100);
     assert.equal(r.ok, ok, String(st));
   }
+  for (const [location, ok] of [
+    ['https://script.googleusercontent.com/macros/echo?receipt=test', true],
+    ['https://accounts.google.com/signin', false],
+    ['https://script.googleusercontent.com.example.test/macros/echo', false],
+    ['https://operator@script.googleusercontent.com/macros/echo', false], // pii:ok URL userinfo, not an email address
+    ['http://script.googleusercontent.com/macros/echo', false],
+    ['/macros/echo', false],
+  ]) {
+    let attempts = 0;
+    const result = await forward(BOT, SECRET, { body: '{}', tries: 0 }, async (url, init) => {
+      attempts++;
+      assert.equal(init.redirect, 'manual');
+      return new Response(null, { status: 302, headers: { location } });
+    });
+    assert.equal(result.ok, ok, location);
+    assert.equal(result.unc, !ok);
+    assert.equal(attempts, 1);
+  }
   assert.equal((await forward('', SECRET, { body: '{}' }, fakeBot([200]).f)).ok, false, 'بی نشانی بات، نگه داشته می‌شود');
+});
+
+test('رسید آپدیت از خروجی گوگل بدون ارسال راز یا بدنه به نشانی دوم گرفته می‌شود', async () => {
+  const item = { k: 'tg:901', body: JSON.stringify(upd(901, 7)) };
+  const content = 'https://script.googleusercontent.com/macros/echo?receipt=synthetic';
+  let nonce;
+  const methods = [];
+  const result = await forward(BOT, SECRET, item, async (url, init) => {
+    methods.push(init.method);
+    if (init.method === 'POST') {
+      const request = new URL(url);
+      assert.equal(request.searchParams.get('t'), SECRET);
+      assert.equal(init.body, item.body);
+      nonce = request.searchParams.get('relay_receipt');
+      return new Response(null, { status: 302, headers: { location: content } });
+    }
+    assert.equal(url, content);
+    assert.equal(init.redirect, 'manual');
+    assert.equal(init.headers, undefined);
+    assert.equal(init.body, undefined);
+    return Response.json({ receipt: 'telegram-v1', updateId: 901, nonce });
+  }, 25000, true);
+  assert.equal(result.ok, true);
+  assert.deepEqual(methods, ['POST', 'GET']);
+});
+
+test('پاسخ قدیمی، رسید آپدیت دیگر و رسید تلاش قبلی صف را تأیید نمی‌کنند', async () => {
+  const item = { k: 'tg:901', body: JSON.stringify(upd(901, 7)) };
+  for (const change of [{ receipt: undefined }, { updateId: 902 }, { nonce: 'prior-attempt' }]) {
+    const result = await forward(BOT, SECRET, item, async (url) => Response.json({
+      receipt: 'telegram-v1', updateId: 901, nonce: new URL(url).searchParams.get('relay_receipt'), ...change,
+    }), 25000, true);
+    assert.equal(result.ok, false);
+    assert.equal(result.unc, true);
+  }
+  const large = await forward(BOT, SECRET, item, async () => Response.json({ data: 'x'.repeat(2048) }), 25000, true);
+  assert.equal(large.ok, false);
+  const whatsapp = await forward(BOT, SECRET, { k: 'wa:synthetic', body: '{}' }, async url => {
+    assert.equal(new URL(url).searchParams.get('relay_receipt'), null);
+    return Response.json({ status: 'ok' });
+  }, 25000, true);
+  assert.equal(whatsapp.ok, true);
 });
 
 test('update_id تکراری یک بار ذخیره و یک بار تحویل می‌شود، حتی بعد از تحویل', async () => {
@@ -114,7 +174,7 @@ test('بیش از ۲۴ ساعت: «ناموفق» شمرده می‌شود، ص�
   assert.equal(s.health(c.t + DAY_MS + 1).failed_24h, 0, 'شمار ۲۴ ساعته کهنه می‌شود');
 });
 
-test('قطع‌کن سراسری: در قطعی، هر دور فقط یک تلاش؛ برگشت، همه را فوراً بیدار می‌کند', async () => {
+test('قطع‌کن مقصد: هنگام بازگشت، یک تلاش سلامت مسیر را تأیید می‌کند', async () => {
   const s = new Store(memSql()), c = clock();
   for (let i = 0; i < 5; i++) add(s, upd(60 + i, 100 + i), c.t);
   let down = true;
@@ -124,6 +184,82 @@ test('قطع‌کن سراسری: در قطعی، هر دور فقط یک تلا
   c.t += 1000; await drain(s, f, c, 1); assert.equal(f.seen.length, 1, 'قطع‌کن هنوز باز است');
   down = false; c.t += BACKOFF_CAP_MS; await drain(s, f, c, 1);
   assert.equal(s.health(c.t).pending, 0);
+});
+
+test('قطعی هر مقصد کار مقصد سالم را در چت دیگر متوقف نمی‌کند و ترتیب همان چت حفظ می‌شود', async () => {
+  for (const unavailable of ['bot', 'bridge']) {
+    const sql = memSql(), s = new Store(sql), c = clock();
+    const available = unavailable === 'bot' ? 'bridge' : 'bot';
+    const put = (id, chat, target) => s.add({ ...describeTelegram(JSON.stringify(upd(id, chat)), upd(id, chat)), target }, c.t);
+    put(71, 1, unavailable);
+    put(72, 1, available);
+    put(73, 2, available);
+    const downstream = fwdWith(item => item.target === unavailable ? { ...E500, code: 429, retryAfterMs: 120_000 } : OK);
+    await drain(s, downstream, c, 1);
+    assert.deepEqual([...downstream.seen].sort(), [71, 73]);
+    assert.equal(s.nextWake(c.t), c.t + 120_000);
+    assert.equal(new Store(sql).breaker(unavailable).until, c.t + 120_000);
+
+    put(74, 3, available);
+    c.t += 60_000;
+    await drain(s, downstream, c);
+    assert.deepEqual([...downstream.seen].sort(), [71, 73, 74]);
+    assert.equal(s.breaker(available).fails, 0);
+
+    c.t += 60_000;
+    const recovered = fwdWith(() => OK);
+    await drain(new Store(sql), recovered, c);
+    assert.deepEqual(recovered.seen, [71, 72]);
+    assert.equal(s.health(c.t).pending, 0);
+  }
+});
+
+test('اشغال ظرفیت مقصد کند، ارسال به مقصد سالم را در همان دور معطل نمی‌کند', async () => {
+  const s = new Store(memSql()), c = clock();
+  for (let i = 1; i <= 4; i++) add(s, upd(90 + i, i), c.t);
+  const bridge = upd(95, 10, '/start ' + 'a'.repeat(43));
+  s.add(describeTelegram(JSON.stringify(bridge), bridge, true), c.t);
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const bridgeCalls = [];
+  const run = drain(s, async item => {
+    if (item.target === 'bot') return slow;
+    bridgeCalls.push(item.k);
+    return OK;
+  }, c);
+  assert.deepEqual(bridgeCalls, ['tg:95']);
+  release(E500);
+  assert.deepEqual(await run, { sent: 1, failed: 4, expired: 0 });
+});
+
+test('پس از پایان مکث مقصد فقط یک تلاش هم‌زمان برای سنجش بازگشت شروع می‌شود', async () => {
+  const s = new Store(memSql()), c = clock();
+  for (let i = 1; i <= 4; i++) add(s, upd(80 + i, i), c.t);
+  s.setBreaker(1, c.t);
+  const entered = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const run = drain(s, async item => {
+    entered.push(item.k);
+    if (entered.length === 1) return held;
+    return OK;
+  }, c);
+  assert.deepEqual(entered, ['tg:81']);
+  release(OK);
+  await run;
+  await drain(s, fwdWith(() => OK), c);
+  assert.equal(s.health(c.t).pending, 0);
+});
+
+test('رد یک آپدیت در مقصد، آپدیت چت دیگر را به مکث سراسری نمی‌فرستد', async () => {
+  const s = new Store(memSql()), c = clock();
+  add(s, upd(85, 1), c.t);
+  add(s, upd(86, 2), c.t);
+  const downstream = fwdWith(item => item.k === 'tg:85' ? { ...E500, code: 422 } : OK);
+  await drain(s, downstream, c, 1);
+  assert.deepEqual(downstream.seen, [85, 86]);
+  assert.equal(s.breaker().fails, 0);
+  assert.equal(s.health(c.t).pending, 1);
 });
 
 test('توقف موقت: ذخیره ادامه دارد، تحویل نه', async () => {
@@ -184,9 +320,12 @@ test('ورکر: بات پایین، آپدیت‌ها می‌مانند و /heal
     assert.equal(h.pending, 3); assert.equal(h.recovered_24h, 0); assert.equal(h.failed_24h, 0);
     assert.ok(h.oldest_age_s >= 0);
     assert.ok(E.ctxDo.storage.alarm > Date.now(), 'آلارم برای تلاش بعدی ست شده');
-    assert.deepEqual(Object.keys(h).sort(), ['failed_24h', 'oldest_age_s', 'paused', 'pending', 'recovered_24h']);
+    assert.deepEqual(Object.keys(h).sort(),
+      ['destination_mismatch_24h', 'failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'oldest_age_s', 'paused', 'pending', 'recovered_24h']);
+    assert.equal(h.gas_receipt_required, false);
     down = false;
-    E.obj.store.setBreaker(0, 0); E.obj.store.wakeAll(Date.now());
+    E.obj.store.setBreaker(0, 0);
+    E.obj.store.run('UPDATE q SET next_at = ? WHERE done = 0', Date.now());
     await E.obj.alarm();
     h = await (await worker.fetch(new Request('https://relay.example.com/health', { headers: hdr }), E.env, E.ctx)).json();
     assert.equal(h.pending, 0); assert.equal(h.recovered_24h, 3);
@@ -256,5 +395,227 @@ test('واتس‌اپ با رمز اپ: امضای غلط رد می‌شود', a
     const good = await worker.fetch(new Request('https://relay.example.com/wa-test', { method: 'POST', headers: { 'x-hub-signature-256': 'sha256=' + await hmacHex('app-secret-test', ev) }, body: ev }), E.env, E.ctx);
     assert.equal(good.status, 200);
     await E.settle();
+  });
+});
+
+test('فرمان خصوصی اتصال پس از تحویل مجدد و تغییر تنظیم، همان گیرنده را دارد', async () => {
+  const endpoint = 'https://bridge.example.invalid/api/v2/communication/webhooks/telegram-webhook';
+  const E = makeEnv({ BRIDGE_LINK_ENABLED: '1', BRIDGE_LINK_ENDPOINT: endpoint, BRIDGE_LINK_SECRET: 'receiver-fixture' });
+  const command = upd(405, 8, '/start ' + 'a'.repeat(43));
+  E.obj.store.setPaused(true);
+  const submit = async u => {
+    assert.equal((await worker.fetch(tgReq(u), E.env, E.ctx)).status, 200);
+    await E.settle();
+  };
+  await submit(command);
+  const sameStore = new Store(E.ctxDo.storage.sql);
+  assert.equal(sameStore.head('tg:8').target, 'bridge');
+  E.env.BRIDGE_LINK_ENABLED = '0';
+  await submit(command);
+  E.obj.store.setPaused(false);
+  const deliveries = [];
+  await withBot((i, url, init) => {
+    deliveries.push({url, headers: new Headers(init.headers), redirect: init.redirect, body: init.body});
+    return i === 0 ? 302 : 200;
+  }, async () => {
+    await E.obj.drain();
+    assert.equal(sameStore.health(Date.now()).pending, 1);
+    sameStore.setBreaker(0, 0, 'bridge');
+    sameStore.run('UPDATE q SET next_at = ? WHERE done = 0', Date.now());
+    await E.obj.drain();
+    await submit(command);
+  });
+  assert.equal(sameStore.health(Date.now()).pending, 0);
+  assert.equal(deliveries.length, 2);
+  for (const delivery of deliveries) {
+    assert.equal(delivery.url, endpoint);
+    assert.equal(delivery.headers.get('X-Telegram-Bot-Api-Secret-Token'), 'receiver-fixture');
+    assert.equal(delivery.redirect, 'manual');
+    assert.deepEqual(JSON.parse(delivery.body), command);
+  }
+});
+
+for (const target of ['bridge', 'bot']) {
+  test(`مقصد ذخیره‌شدهٔ ${target} پس از تغییر نشانی و بازپخش ثابت می‌ماند`, async () => {
+    const configKey = target === 'bridge' ? 'BRIDGE_LINK_ENDPOINT' : 'BOT_EXEC_URL';
+    const original = 'https://original.example.invalid/receive';
+    const replacement = 'https://replacement.example.invalid/receive';
+    const E = makeEnv({ BRIDGE_LINK_ENABLED: '1', BRIDGE_LINK_SECRET: 'receiver-fixture', [configKey]: original });
+    const command = target === 'bridge' ? '/start ' + 'a'.repeat(43) : 'hello';
+    const submit = async (id, chat) => {
+      assert.equal((await worker.fetch(tgReq(upd(id, chat, command)), E.env, E.ctx)).status, 200);
+      await E.settle();
+    };
+    await withBot([200], async ({ calls }) => {
+      E.obj.store.setPaused(true);
+      await submit(601, 8);
+      const store = new Store(E.ctxDo.storage.sql);
+      const hash = store.head('tg:8').destination_hash;
+      assert.match(hash, /^[a-f0-9]{64}$/);
+
+      E.env[configKey] = replacement;
+      await submit(601, 8);
+      await submit(602, 8);
+      await submit(603, 9);
+      assert.equal(store.head('tg:8').destination_hash, hash);
+      store.setPaused(false);
+      await E.obj.drain();
+      assert.deepEqual(calls.map(c => [JSON.parse(c.body).update_id, c.url.origin + c.url.pathname]),
+        [[603, replacement]]);
+      assert.equal(store.health(Date.now()).pending, 2);
+      assert.equal(store.health(Date.now()).destination_mismatch_24h, 1);
+      assert.equal(store.breaker(target).fails, 0);
+
+      E.env[configKey] = original;
+      store.run('UPDATE q SET next_at = ? WHERE done = 0', Date.now());
+      await E.obj.drain();
+      assert.deepEqual(calls.map(c => [JSON.parse(c.body).update_id, c.url.origin + c.url.pathname]),
+        [[603, replacement], [601, original]]);
+      assert.equal(store.health(Date.now()).pending, 1);
+
+      E.env[configKey] = replacement;
+      store.run('UPDATE q SET next_at = ? WHERE done = 0', Date.now());
+      await E.obj.drain();
+      assert.deepEqual(calls.map(c => [JSON.parse(c.body).update_id, c.url.origin + c.url.pathname]),
+        [[603, replacement], [601, original], [602, replacement]]);
+      assert.equal(store.health(Date.now()).pending, 0);
+    });
+  });
+}
+
+test('فرمان‌های عادی و پیام‌های خارج از چت خصوصی مسیر پیشین را دارند', () => {
+  const link = '/start ' + 'a'.repeat(43);
+  const group = upd(1, 2, link);
+  group.message.chat.type = 'group';
+  const other = upd(2, 2, link);
+  other.message.from.id = 3;
+  for (const u of [group, other, upd(3, 2, '/start ther'), upd(4, 2, 'hello')]) {
+    assert.equal(describeTelegram(JSON.stringify(u), u, true).target, 'bot');
+  }
+  const off = upd(5, 2, link);
+  assert.equal(describeTelegram(JSON.stringify(off), off).target, 'bot');
+});
+
+test('معارفه فقط از چت خصوصی فرستنده و با کلید مستقل به بریج می‌رود', () => {
+  const id = 'a'.repeat(32);
+  const choice = upd(1, 2, '/start i_n_' + id + '_1');
+  const times = upd(2, 2, '/intro_continue i_c_' + id + '_1 ۲-۱۶:۳۰');
+  const group = upd(3, 2, choice.message.text);
+  group.message.chat.type = 'group';
+  const other = upd(4, 2, choice.message.text);
+  other.message.from.id = 3;
+  const bad = upd(5, 2, '/start i_n_' + id + '_100');
+  const action = (u, on) => describeTelegram(JSON.stringify(u), u, false, on).target;
+  assert.equal(action(choice, true), 'bridge');
+  assert.equal(action(times, true), 'bridge');
+  for (const u of [group, other, bad, upd(6, 2, '/start ther')]) assert.equal(action(u, true), 'bot');
+  assert.equal(action(choice, false), 'bot');
+});
+
+test('تأیید مشاهده فقط برای نسخهٔ مشخص از چت خصوصی به بریج می‌رود', () => {
+  const update = upd(1, 2, '/start is_' + 'c'.repeat(32) + '_2');
+  const route = (enabled) => describeTelegram(JSON.stringify(update), update, false, enabled).target;
+  assert.equal(route(true), 'bridge');
+  assert.equal(route(false), 'bot');
+  update.message.chat.type = 'group';
+  assert.equal(route(true), 'bot');
+  update.message.chat.type = 'private';
+  update.message.text += ' extra';
+  assert.equal(route(true), 'bot');
+});
+
+test('تیکت و پاسخ فقط از گفت‌وگوی خصوصی با مسیر فعال به بریج می‌روند', () => {
+  const token = 'k_' + 'a'.repeat(32);
+  const open = upd(1, 2, '/start ' + token);
+  const reply = upd(2, 2, '/ticket_reply ' + token + ' پاسخ آزمایشی');
+  const group = upd(3, 2, reply.message.text);
+  group.message.chat.type = 'group';
+  assert.equal(describeTelegram(JSON.stringify(open), open, false, true).target, 'bridge');
+  assert.equal(describeTelegram(JSON.stringify(reply), reply, false, true).target, 'bridge');
+  assert.equal(describeTelegram(JSON.stringify(group), group, false, true).target, 'bot');
+  assert.equal(describeTelegram(JSON.stringify(reply), reply, true).target, 'bot');
+});
+
+test('رلهٔ تیکت پاسخ مستقیم به کارت را با متن اصلی به بریج می‌رساند', () => {
+  const u = upd(1, 2, 'پاسخ آزمایشی');
+  u.message.reply_to_message = {
+    chat: { id: 2, type: 'private' },
+    from: { is_bot: true, username: 'sample_bot' },
+    text: 'Ticket messages\n/ticket_reply k_' + 'a'.repeat(32),
+  };
+  const raw = JSON.stringify(u);
+  assert.equal(describeTelegram(raw, u, false, true).target, 'bridge');
+  assert.equal(describeTelegram(raw, u, false, true).body, raw);
+  assert.equal(describeTelegram(raw, u, false, false).target, 'bot');
+  u.message.reply_to_message.chat.id = 3;
+  assert.equal(describeTelegram(JSON.stringify(u), u, false, true).target, 'bot');
+  u.message.reply_to_message.chat.id = 2;
+  u.message.reply_to_message.from.is_bot = false;
+  assert.equal(describeTelegram(JSON.stringify(u), u, false, true).target, 'bot');
+});
+
+test('تیکت مالی به نقش و گفت‌وگوی خصوصی اصلی مقید است', () => {
+  const row = 'b'.repeat(32);
+  for (const audience of ['t', 'c']) {
+    const token = 'h_' + audience + '_' + row;
+    const opened = upd(1, 2, '/start ' + token);
+    assert.equal(describeTelegram(JSON.stringify(opened), opened, false, true).target, 'bridge');
+    const reply = upd(2, 2, 'پیام آزمایشی');
+    reply.message.reply_to_message = {
+      chat: { id: 2, type: 'private' },
+      from: { is_bot: true, username: 'sample_bot' },
+      text: 'Ticket messages\n/ticket_reply ' + token,
+    };
+    const raw = JSON.stringify(reply);
+    assert.equal(describeTelegram(raw, reply, false, true).target, 'bridge');
+    assert.equal(describeTelegram(raw, reply, false, true).body, raw);
+    assert.equal(describeTelegram(raw, reply, false, false).target, 'bot');
+    reply.message.reply_to_message.chat.id = 3;
+    assert.equal(describeTelegram(JSON.stringify(reply), reply, false, true).target, 'bot');
+  }
+  const unknownAudience = upd(3, 2, '/start h_x_' + row);
+  assert.equal(describeTelegram(JSON.stringify(unknownAudience), unknownAudience, false, true).target, 'bot');
+});
+
+test('رسید همان سفارش تتر فقط از چت خصوصی به بریج می‌رود', () => {
+  const update = upd(1, 2, '/start tu_' + 'b'.repeat(32));
+  const route = (enabled) => describeTelegram(JSON.stringify(update), update, false, enabled).target;
+  assert.equal(route(true), 'bridge');
+  assert.equal(route(false), 'bot');
+  update.message.chat.type = 'group';
+  assert.equal(route(true), 'bot');
+  update.message.chat.type = 'private';
+  update.message.from.id = 3;
+  assert.equal(route(true), 'bot');
+  update.message.from.id = 2;
+  update.message.text += ' extra';
+  assert.equal(route(true), 'bot');
+});
+
+test('فرمان خواندن پروفایل فقط از چت خصوصی خود کاربر و با کلید مستقل به بریج می‌رود', () => {
+  const update = upd(1, 2, '/bridge_profile@sample_bot');
+  const route = (u, enabled) => describeTelegram(JSON.stringify(u), u, false, false, enabled).target;
+  assert.equal(route(update, true), 'bridge');
+  assert.equal(route(update, false), 'bot');
+  update.message.text += ' 9371';
+  assert.equal(route(update, true), 'bot');
+  update.message.text = '/bridge_profile';
+  update.message.from.id = 3;
+  assert.equal(route(update, true), 'bot');
+  update.message.from.id = 2;
+  update.message.chat.type = 'group';
+  assert.equal(route(update, true), 'bot');
+});
+
+test('ورکر فرمان پروفایل را پس از ثبت صف با بدنهٔ اصلی به وبهوک بریج تحویل می‌دهد', async () => {
+  const endpoint = 'https://bridge.example.invalid/api/v2/communication/webhooks/telegram-webhook';
+  const E = makeEnv({ BRIDGE_PROFILE_READ_ENABLED: '1', BRIDGE_LINK_ENDPOINT: endpoint, BRIDGE_LINK_SECRET: 'receiver-fixture' });
+  const update = upd(487, 8, '/bridge_profile');
+  await withBot([200], async (app) => {
+    assert.equal((await worker.fetch(tgReq(update), E.env, E.ctx)).status, 200);
+    await E.settle();
+    assert.equal(app.calls.length, 1);
+    assert.equal(app.calls[0].url.href, endpoint);
+    assert.deepEqual(JSON.parse(app.calls[0].body), update);
   });
 });
