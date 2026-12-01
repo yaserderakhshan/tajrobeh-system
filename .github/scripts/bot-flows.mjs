@@ -194,15 +194,28 @@ export function runFlows(botDir) {
     b.run(`var __sent = []; tgSend_ = function (c, t) { __sent.push([String(c), String(t)]); return { ok: true }; }; tgOfferSlots_ = function () {}; tgNotifyTherapist_ = function () { return true; };`);
     const ok = b.run(`tgFreeSlots_('').filter(function (x) { return tgSlotUtc_(x).getTime() - Date.now() > TG_MIN_LEAD_MS; })[0]`);
     const yest = b.run(`Utilities.formatDate(new Date(Date.now() - 86400000), TG_TZ, 'yyyy-MM-dd')`);
-    chk('رزرو: وقت درست قابل رزرو است', b.run(`tgSlotBookable_(${JSON.stringify(ok)})`) === true);
-    chk('رزرو: وقت دیروز رد می‌شود', b.run(`tgSlotBookable_(${JSON.stringify({ ...ok, dateIso: yest })})`) === false);
-    chk('رزرو: ساعتی که در قاعدهٔ هفتگی نیست رد می‌شود', b.run(`tgSlotBookable_(${JSON.stringify({ ...ok, hhmm: '03:17' })})`) === false);
+    chk('رزرو: وقت درست قابل رزرو است', b.run(`tgBookableSlot_(${JSON.stringify(ok)})`)?.weekly === true);
+    chk('رزرو: وقت دیروز رد می‌شود', b.run(`tgBookableSlot_(${JSON.stringify({ ...ok, dateIso: yest })})`) === false);
+    chk('رزرو: ساعتی که در قاعدهٔ هفتگی نیست رد می‌شود', b.run(`tgBookableSlot_(${JSON.stringify({ ...ok, hhmm: '03:17' })})`) === false);
     const sh = b.book(b.run('TG_SHEET_ID')).getSheetByName(b.run('TG_SLOTS'));
     const before = sh.getLastRow();
     b.run(`tgSetVal_('off', 7101, JSON.stringify([${JSON.stringify({ ...ok, hhmm: '03:17' })}])); __sent = []; tgOnBook_(7101, 'مراجع نمونه', 0)`);
     chk('رزرو: بات وقت ساختگی را رزرو نمی‌کند و همان پیام «گرفته شد» می‌رود', sh.getLastRow() === before && /به کس دیگری رسید/.test(b.run('__sent.map(function (x) { return x[1]; }).join(" ")')));
     b.run(`tgSetVal_('off', 7102, JSON.stringify([${JSON.stringify(ok)}])); __sent = []; tgOnBook_(7102, 'مراجع نمونه', 0)`);
     chk('رزرو: وقت درست رزرو می‌شود', sh.getLastRow() === before + 1 && sh.getRange(sh.getLastRow(), 6).getValue() === 'رزرو شده');
+    const oneOff = { therapist: ok.therapist, dateIso: ok.dateIso, hhmm: '23:17' };
+    const availableRow = sh.getLastRow() + 1;
+    b.run(`tgSS_().getSheetByName(TG_SLOTS).getRange(${availableRow}, 1, 1, 10).setValues([[
+      ${JSON.stringify(oneOff.therapist)}, tgSlotUtc_(${JSON.stringify(oneOff)}), 'شب', '23:17', 'آنلاین', 'آزاد',
+      'هر دو', '', 'ثبت پذیرش', 'یادداشت قبلی'
+    ]]); tgVerifyInitData_ = function () { return { id: 7103, first_name: 'مراجع نمونه' }; };`);
+    const booked = b.run(`tgApiBook_(${JSON.stringify(oneOff)})`);
+    const [status, scope, tag, stamp, note] = sh.getRange(availableRow, 6, 1, 5).getValues()[0];
+    chk('رزرو مینی‌اپ: وقت یک‌باره روی همان ردیف همراه با مراجع و یادداشت ثبت می‌شود',
+      booked.ok && sh.getLastRow() === availableRow && status === 'رزرو شده' && scope === 'هر دو' &&
+      String(tag).endsWith('tg:7103') && stamp === 'ثبت پذیرش' && String(note).startsWith('یادداشت قبلی'));
+    chk('رزرو مینی‌اپ: تکرار همان درخواست سطر دوم نمی‌سازد',
+      b.run(`tgApiBook_(${JSON.stringify(oneOff)})`).error === 'taken' && sh.getLastRow() === availableRow);
   }
   // ۹) کارت و شبای ساختمان از نقش «روان‌پزشکی» در تب «افراد» (v166.19)؛ همه ساختگی
   {

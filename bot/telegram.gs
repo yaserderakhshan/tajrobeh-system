@@ -4872,32 +4872,31 @@ function tgSaneHour_(utc, z) {
 /* v166.16: وقتی که از فهرست کش‌شده (تا ۶ ساعت، یا ۱۰ دقیقه در مینی‌اپ) انتخاب شده، زیر قفل دوباره با شیت سنجیده می‌شود:
    هنوز در قاعدهٔ هفتگی یا سطر آزاد هست، درمانگر در مرخصی یا «پایان» نیست، و از حداقل فاصلهٔ رزرو (پذیرش: از اکنون) نگذشته.
    پیش از این فقط «گرفته نشده» سنجیده می‌شد و وقت گذشته، وقت مرخصی یا درخواست ساختگی مینی‌اپ هم رزرو می‌شد. */
-function tgSlotBookable_(s, desk) {
-  if (TG_DRY) return true;
+function tgBookableSlot_(s, desk) {
+  if (TG_DRY) return s;
   try {
     var now = Date.now(), utc = tgSlotUtc_(s);
     if (utc.getTime() - now < (desk ? 0 : TG_MIN_LEAD_MS)) return false;
     var th = tgTherapistInfo_()[s.therapist];
     if (th && th.status && th.status.indexOf('پایان') > -1) return false;
-    var hit = tgFreeSlots_('', true).some(function (x) { return x.therapist === s.therapist && x.dateIso === s.dateIso && x.hhmm === s.hhmm; });
-    return hit;
-  } catch (e) { tgErr_('tgSlotBookable_', e); return null; }
+    return tgFreeSlots_('', true).find(function (x) { return x.therapist === s.therapist && x.dateIso === s.dateIso && x.hhmm === s.hhmm; }) || false;
+  } catch (e) { tgErr_('tgBookableSlot_', e); return null; }
 }
 
 function tgOnBook_(chat, name, idx) {
   const raw = tgGetVal_('off', chat);
   if (!raw) return tgSend_(chat, T_SLOT_OLD);
   let list; try { list = JSON.parse(raw); } catch (e) { return; }
-  const s = list[idx];
-  if (!s) return tgSend_(chat, T_SLOT_OLD);
+  const requested = list[idx];
+  if (!requested) return tgSend_(chat, T_SLOT_OLD);
   const z = tgZoneOf_(tgGetVal_('tz', chat) || 'de');
 
   const lock = tgLock_();
   if (lock && !lock.tryLock(10000)) return tgSend_(chat, T_SLOT_BUSY);
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
-    const bookable = tgSlotBookable_(s);
-    if (bookable === null) return tgSend_(chat, T_SLOT_BUSY);
-    if (!bookable || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) {
+    const s = tgBookableSlot_(requested);
+    if (s === null) return tgSend_(chat, T_SLOT_BUSY);
+    if (!s || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) {
       tgSend_(chat, T_SLOT_TAKEN);
       return tgOfferSlots_(chat, z, tgBandOf_(tgGetVal_('bd', chat) || 'x'), tgScopeOf_(chat));
     }
@@ -4965,7 +4964,7 @@ function tgOnBook_(chat, name, idx) {
     } catch (eCal) { tgErr_('meetCal: ' + eCal); }
   } catch (err) {
     tgErr_('tgOnBook_: ' + err);
-    try { if (typeof stkOnBookErr_ === 'function') stkOnBookErr_(chat, err, s); } catch (eS) {}   /* v170.2: هشدار درخواست متوقف */
+    try { if (typeof stkOnBookErr_ === 'function') stkOnBookErr_(chat, err, requested); } catch (eS) {}   /* v170.2: هشدار درخواست متوقف */
     tgSend_(chat, 'در ثبت این وقت مشکلی پیش آمد. پذیرش پیگیری می‌کند.', tgMenu_());
   } finally { TG_LOCK_HELD = false;
     if (lock) lock.releaseLock();
@@ -5203,15 +5202,15 @@ function bookFixTests() {
     TG_MEM['offrows'] = [{ name: 'درمانگر آزمون', from: '2026-10-24', to: '2026-10-26' }];
     ok('ردیف آزاد یک‌باره در روز مرخصی پیشنهاد نمی‌شود (روی کد قبلی مردود)', key(tgFreeSlots_('')).length === 0);
 
-    var verify = tgVerifyInitData_, availability = tgSlotBookable_, append = tgAppendLead_;
+    var verify = tgVerifyInitData_, availability = tgBookableSlot_, append = tgAppendLead_;
     var notify = tgNotifyTherapist_, therapists = tgTherapistInfo_, free = tgFreeSlots_, logError = tgErr_;
     try {
       var booking = { therapist: 'درمانگر آزمون', dateIso: '2026-10-25', hhmm: '18:00' };
       tgVerifyInitData_ = function () { return { id: 7001, first_name: 'مراجع نمونه' }; };
       TG_MEM = { slotrows: [] }; TG_OUTBOX = [];
-      tgSlotBookable_ = function () { return null; };
+      tgBookableSlot_ = function () { return null; };
       ok('رزرو مینی‌اپ با خطای خواندن نوبت متوقف می‌شود', tgApiBook_(booking).error === 'busy' && !TG_OUTBOX.length);
-      tgSlotBookable_ = function () { return true; };
+      tgBookableSlot_ = function (requested) { return Object.assign({}, requested, { weekly: false, row: 21 }); };
       tgAppendLead_ = function () { return false; };
       ok('رزرو مینی‌اپ پیش از ثبت پرونده، نوبت یا پیام تأیید نمی‌سازد', tgApiBook_(booking).error === 'busy' && !TG_OUTBOX.length);
       tgAppendLead_ = append;
@@ -5220,15 +5219,21 @@ function bookFixTests() {
       ok('رزرو مینی‌اپ پرونده، نوبت و اعلان را به ترتیب ثبت می‌کند', tgApiBook_(booking).ok &&
         TG_OUTBOX.filter(function (item) { return ['lead', 'booking', 'slot', 'therapist-notice', 'msg'].indexOf(item.kind) >= 0; })
           .map(function (item) { return item.kind; }).join() === 'lead,booking,slot,therapist-notice,msg');
+      ok('مینی‌اپ همان ردیف آزاد فعلی را می‌نویسد',
+        TG_OUTBOX.some(function (item) { return item.kind === 'slot' && !item.s.weekly && item.s.row === 21; }));
       TG_DRY = false;
+      var future = Utilities.formatDate(new Date(Date.now() + 2 * 86400000), TG_TZ, 'yyyy-MM-dd');
+      var current = { therapist: 'درمانگر آزمون', dateIso: future, hhmm: '18:00', weekly: false, row: 21 };
+      tgFreeSlots_ = function () { return [current]; };
+      ok('شناسهٔ قدیمی ردیف در پیشنهاد، جای ردیف فعلی را نمی‌گیرد',
+        availability(Object.assign({}, current, { row: 5 })) === current);
       tgFreeSlots_ = function () { throw new Error('Synthetic spreadsheet read failure.'); };
       tgErr_ = function () {};
-      var future = Utilities.formatDate(new Date(Date.now() + 2 * 86400000), TG_TZ, 'yyyy-MM-dd');
       ok('شکست خواندن اسلات از مسیر واقعیِ اعتبارسنجی، وضعیت نامعلوم می‌دهد',
         availability({ therapist: 'درمانگر آزمون', dateIso: future, hhmm: '18:00' }) === null);
     } finally {
       TG_DRY = true;
-      tgVerifyInitData_ = verify; tgSlotBookable_ = availability; tgAppendLead_ = append;
+      tgVerifyInitData_ = verify; tgBookableSlot_ = availability; tgAppendLead_ = append;
       tgNotifyTherapist_ = notify; tgTherapistInfo_ = therapists; tgFreeSlots_ = free; tgErr_ = logError;
     }
 
@@ -5295,10 +5300,14 @@ function tgWriteSlot_(s, chat, clientName, note, leadRow) {
     if (typeof v168SlotFresh_ === 'function') v168SlotFresh_(row);   /* v168: حالت معارفه از نو */
     return row;
   }
-  sh.getRange(s.row, 6).setValue('رزرو شده');
-  sh.getRange(s.row, 8).setValue(tag);
-  const prev = String(sh.getRange(s.row, 10).getValue() || '');
-  sh.getRange(s.row, 10).setValue((prev ? prev + ' · ' : '') + note);
+  const [values] = sh.getRange(s.row, 1, 1, 10).getValues();
+  const date = values[1] instanceof Date ? Utilities.formatDate(values[1], TG_TZ, 'yyyy-MM-dd') : '';
+  if (String(values[0]).trim() !== s.therapist || date !== s.dateIso || tgHHMM_(values[3]) !== s.hhmm ||
+      String(values[5]).trim() !== 'آزاد') throw new Error('The intro slot changed before booking.');
+  const cells = sh.getRange(s.row, 6, 1, 5);
+  const [formulas] = cells.getFormulas();
+  const prev = String(values[9] || '');
+  cells.setValues([['رزرو شده', formulas[1] || values[6], tag, formulas[3] || values[8], (prev ? prev + ' · ' : '') + note]]);
   tgSlotsBust_(true);   /* v166.7 */
   if (typeof v168SlotFresh_ === 'function') v168SlotFresh_(s.row);   /* v168: حالت معارفه از نو */
   return s.row;
@@ -8112,15 +8121,15 @@ function tgApiBook_(p) {
   const chat  = user.id;
   const scope = (String(p.scope || 'ir') === 'ir') ? 'داخل ایران' : 'خارج از ایران';
   const zone  = tgZoneOf_(String(p.zone || (scope === 'داخل ایران' ? 'ir' : 'de')));
-  const s = { therapist: String(p.therapist || ''), dateIso: String(p.dateIso || ''), hhmm: String(p.hhmm || ''), weekly: true };
-  if (!s.therapist || !s.dateIso || !s.hhmm) return { ok: false, error: 'bad' };
+  const requested = { therapist: String(p.therapist || ''), dateIso: String(p.dateIso || ''), hhmm: String(p.hhmm || ''), weekly: true };
+  if (!requested.therapist || !requested.dateIso || !requested.hhmm) return { ok: false, error: 'bad' };
 
   const lock = TG_DRY ? null : LockService.getScriptLock();   /* v166.24: تست خشک منتظر قفل بات زنده نمی‌ماند */
   if (lock && !lock.tryLock(10000)) return { ok: false, error: 'busy' };
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
-    const bookable = tgSlotBookable_(s);
-    if (bookable === null) return { ok: false, error: 'busy' };
-    if (!bookable || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) return { ok: false, error: 'taken' };
+    const s = tgBookableSlot_(requested);
+    if (s === null) return { ok: false, error: 'busy' };
+    if (!s || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) return { ok: false, error: 'taken' };
     tgSetVal_('tz', chat, zone.key);
     const name = [user.first_name, user.last_name].filter(String).join(' ').trim() || 'بدون نام';
 
@@ -23074,18 +23083,18 @@ function tgLeadBook_(cq, me, row, code, idx) {
   const chat = cq.message.chat.id;
   const raw = tgGetVal_('ldbs', chat);
   var list = []; try { list = JSON.parse(raw || '[]'); } catch (e) {}
-  const s = list[idx];
-  if (!s) return tgSend_(chat, 'این وقت دیگر در دست نیست. دوباره «معارفه» را بزنید.');
-  if (!abTherOkName_(s.therapist)) { tgDel_('ldbs', chat); return tgSend_(chat, '⛔ وضعیت همکاری این درمانگر «فعال» نیست؛ وقتش رزرو نمی‌شود. دوباره «معارفه» را بزنید.'); }   /* v170.23.21 */
+  const requested = list[idx];
+  if (!requested) return tgSend_(chat, 'این وقت دیگر در دست نیست. دوباره «معارفه» را بزنید.');
+  if (!abTherOkName_(requested.therapist)) { tgDel_('ldbs', chat); return tgSend_(chat, '⛔ وضعیت همکاری این درمانگر «فعال» نیست؛ وقتش رزرو نمی‌شود. دوباره «معارفه» را بزنید.'); }   /* v170.23.21 */
   const l = tgLeadRead_(row);
   if (!l) return tgSend_(chat, 'این لید خوانده نشد.');
   const today = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd');
   const lock = tgLock_();
   if (lock && !lock.tryLock(10000)) return tgSend_(chat, 'شیت مشغول است، چند لحظه بعد دوباره بزنید.');
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
-    const bookable = tgSlotBookable_(s, true);
-    if (bookable === null) return tgSend_(chat, T_SLOT_BUSY);
-    if (!TG_DRY && (!bookable || tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) {
+    const s = tgBookableSlot_(requested, true);
+    if (s === null) return tgSend_(chat, T_SLOT_BUSY);
+    if (!s) {
       tgDel_('ldbs', chat);
       return tgSend_(chat, 'این وقت همین الان گرفته شد. دوباره «معارفه» را بزنید.');
     }
