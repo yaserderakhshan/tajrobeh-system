@@ -411,6 +411,25 @@ function lgTests() {
     ok('فرمان کیف پول هر دو روش ورود را به همان کیف پول می‌برد', lgCmd_('5550060', '/wallet') &&
       TG_OUTBOX[0].markup.inline_keyboard[0][0].callback_data === 'lgn:continue:wallet' &&
       TG_OUTBOX[0].markup.inline_keyboard[1][0].url === LG_BRIDGE_ROOT + 'auth/identify?returnTo=%2Fwallet');
+    var append = tgAppendLead_, find = tgFindLead_;
+    try {
+      TG_MEM.apiwho = { chat: '5550060', name: 'مراجع نمونه', uname: '' };
+      TG_OUTBOX = [];
+      tgAppendLead_ = function () { return false; };
+      ok('درخواست مینی‌اپ بدون ثبت محلی، رسید یا پیشنهاد ادامه صادر نمی‌کند', !tgApiNeed_({}).ok && !TG_OUTBOX.length);
+      tgAppendLead_ = append;
+      var intake = tgApiNeed_({ when: 'شنبه عصر' });
+      var savedLead = TG_OUTBOX.filter(function (message) { return message.kind === 'lead'; })[0];
+      ok('تلاش دوبارهٔ مینی‌اپ پس از ثبت، شمارهٔ تأییدشدهٔ همان چت و پیشنهاد اختیاری را دارد',
+        intake.ok && savedLead && savedLead.o.phone === lgPhone_(mine.contact.phone_number) &&
+        savedLead.o.reuseByChat === '5550060' &&
+        TG_OUTBOX.some(function (message) { return message.kind === 'msg' && /lgn:continue:match/.test(JSON.stringify(message.markup)); }));
+      tgFindLead_ = function () { return 12; };
+      TG_OUTBOX = [];
+      ok('درخواست دوبارهٔ مینی‌اپ روی همان پرونده ثبت می‌شود', tgApiNeed_({}).ok &&
+        TG_OUTBOX.some(function (message) { return message.kind === 'leadnote' && message.row === 12; }) &&
+        !TG_OUTBOX.some(function (message) { return message.kind === 'lead'; }));
+    } finally { tgAppendLead_ = append; tgFindLead_ = find; delete TG_MEM.apiwho; }
     delete TG_CFG_.BRIDGE_CONTINUE;
 
     /* لید به پل (E40: شکل دقیق camelCase) */

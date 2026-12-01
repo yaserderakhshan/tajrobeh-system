@@ -5409,10 +5409,18 @@ function tgAppendLead_(o, isRetry) {
       miss.forEach(function (k) { if (!have[k]) { tgLeadCol_(k); made = true; } });
       if (made) { TG_SCALE_COLS_ = null; try { CacheService.getScriptCache().remove('scols'); } catch (eC) {} }
     }
-    var row = 0;
+    var row = 0, reused = false;
     /* v166.13: نوشتن سطر و ستون‌های اسکیل زیر یک قفل؛ پیش از این getLastRow() جدا گرفته می‌شد و اگر فرم سایت یا
        واتس‌اپ همان لحظه سطری می‌افزود، پاسخ‌های بالینی این مراجع روی سطر آدم دیگری می‌نشست. */
     tgLeadRowLock_(function () {
+      if (o.reuseByChat) {
+        row = tgFindLead_(o.reuseByChat);
+        if (row >= 2) {
+          reused = true;
+          if (!isRetry) tgLeadNote_(row, o.firstText, 'مینی‌اپ');
+          return;
+        }
+      }
       var cells = [
         Utilities.formatDate(now, TG_TZ, 'yyyy-MM-dd'),
         Utilities.formatDate(now, TG_TZ, 'H:mm'),
@@ -5432,6 +5440,7 @@ function tgAppendLead_(o, isRetry) {
       try { if (typeof lmOnAppend_ === 'function') lmOnAppend_(sh, row, o); } catch (eLm) {}   /* v170.2: نوع لید و مهلت ۲۴ ساعت */
       try { tgLeadCode_(row); } catch (eCode) { tgErr_('tgAppendLead_ کد لید', eCode); }
     });
+    if (reused) return row;
     const mm = String(o.note || '').match(/chat_id: (\d+)/);
     if (mm) CacheService.getScriptCache().remove('lr' + mm[1]);
     try { bgLeadMark_(); } catch (eBg) {}   /* v170.23.12.5: نشانگر سبک برای tgDutyTick */
@@ -5469,7 +5478,7 @@ function tgLeadRetry_() {
   var left = [], done = 0;
   for (var i = 0; i < q.length; i++) {
     var ph = q[i].o && q[i].o.phone;
-    if (ph && tgLeadByPhone_(ph) >= 2) { done++; continue; }   /* در این فاصله از راه دیگری ثبت شد */
+    if (ph && !q[i].o.reuseByChat && tgLeadByPhone_(ph) >= 2) { done++; continue; }   /* در این فاصله از راه دیگری ثبت شد */
     if (tgAppendLead_(q[i].o, true)) { done++; continue; }
     q[i].n = (q[i].n || 0) + 1;
     left.push(q[i]);
@@ -8073,7 +8082,7 @@ function tgApiBook_(p) {
     if (!lead || lead.name === 'نامشخص') {
       tgAppendLead_({
         source: 'Telegram mini app', name: name, channel: 'تلگرام',
-        phone: p.phone ? String(p.phone) : (user.username ? '@' + user.username : String(chat)),
+        phone: tgGetVal_('lg:ph', chat) || (p.phone ? String(p.phone) : (user.username ? '@' + user.username : String(chat))),
         region: scope,
         firstText: 'رزرو معارفه از مینی‌اپ' + (p.topic ? ' · موضوع: ' + p.topic : ''),
         status: 'جدید', kind: p.kind || '', topic: p.topic || '',
@@ -31036,20 +31045,21 @@ function tgApiNeed_(p) {
     (p.gender === 'f' ? ' · درمانگر خانم' : (p.gender === 'm' ? ' · درمانگر آقا' : '')) +
     (p.therapist ? ' · فقط با ' + String(p.therapist).slice(0, 40) : '') +
     (p.when ? ' · زمان مناسب: ' + String(p.when).slice(0, 120) : '');
-  if (TG_DRY) { TG_OUTBOX.push({ kind: 'need', note: note }); return { ok: true }; }
-  var lead = tgLeadInfo_(w.chat);
-  if ((!lead || lead.name === 'نامشخص') && !tgGetVal_('needd', w.chat)) {
-    tgSetVal_('needd', w.chat, '1');
+  var leadRow = tgFindLead_(w.chat);
+  if (leadRow < 2) {
     var saved = tgAppendLead_({
       source: 'Telegram mini app', name: w.name, channel: 'تلگرام',
-      phone: w.uname ? '@' + w.uname : String(w.chat), region: sc.scope,
+      phone: tgGetVal_('lg:ph', w.chat) || (w.uname ? '@' + w.uname : String(w.chat)), region: sc.scope,
       firstText: note, status: 'جدید', kind: tp ? tp.kind : '', topic: tp ? tp.topic : '',
-      note: 'chat_id: ' + w.chat + (w.uname ? ' · @' + w.uname : '')
+      note: 'chat_id: ' + w.chat + (w.uname ? ' · @' + w.uname : ''),
+      reuseByChat: w.chat
     });
+    if (!saved) return { ok: false, error: 'busy' };
     var rows = lgContinueRows_('match');
-    if (saved && rows.length) tgSend_(w.chat, 'در صورت تمایل، انتخاب درمانگر را در بریج ادامه دهید.', { inline_keyboard: rows });
+    if (rows.length) tgSend_(w.chat, 'در صورت تمایل، انتخاب درمانگر را در بریج ادامه دهید.', { inline_keyboard: rows });
   } else {
-    try { var row = tgFindLead_(w.chat); if (row) tgLeadNote_(row, note, 'مینی‌اپ'); } catch (e) {}
+    try { tgLeadNote_(leadRow, note, 'مینی‌اپ'); }
+    catch (e) { tgErr_('tgApiNeed_ ثبت یادداشت', e); return { ok: false, error: 'busy' }; }
   }
   tgEv_('app', 'need', tk, w.chat);
   return { ok: true };
