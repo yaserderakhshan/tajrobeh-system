@@ -375,6 +375,15 @@ function lgTests() {
     var miniLead = brLeadBody_({ name: 'آزمون', phone: '@synthetic_user', note: 'chat_id: 123 · @synthetic_user' }, 'L-123', '123');
     ok('لید مینی‌اپ یوزرنیم را در فیلد موبایل تکرار نمی‌کند', !miniLead.mobile && miniLead.telegramUsername === 'synthetic_user' && miniLead.sourceLeadCode === 'L-123');
     ok('شناسهٔ عددی چت جای موبایل ارسال نمی‌شود', !brLeadBody_({ phone: '123' }, '', '123').mobile);
+    TG_CFG_.BRIDGE_LEAD_RECEIPTS = 'بله';
+    TG_MEM['nu:bridge'] = function () { return 'unknown'; };
+    var withReceipt = brLeadPush_(o, 2);
+    ok('پاسخ ۲۰۰ بی شاهد ثبت، کد لید را در صف نگه می‌دارد', withReceipt === 'later' && brLeadState_().q[0].code === tgLeadCode_(2));
+    var postsBeforeReceipt = TG_MEM['br:leads'].length;
+    TG_MEM['nu:bridge'] = function () { return 'unbooked'; };
+    ok('رسید ثبت پس از قطع پاسخ بدون ارسال دوباره صف لید را می‌بندد',
+      brLeadRetryTick_() === 1 && brLeadState_().confirmed === 1 && TG_MEM['br:leads'].length === postsBeforeReceipt);
+    delete TG_CFG_.BRIDGE_LEAD_RECEIPTS;
     ok('صف ۴۲۹ در tgTick5', /brLeadRetryTick_/.test(String(tgTick5)));
     TG_CFG_ = { BRIDGE_LEAD_URL: 'off' };
     ok('BRIDGE_LEAD_URL = off خاموش می‌کند', brLeadPush_(o, 0) === 'skip');

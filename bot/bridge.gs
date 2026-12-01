@@ -219,9 +219,14 @@ function brLeadBody_(o, code, chat) {
   return body;
 }
 cfg_('BRIDGE_NURTURE_SYNC', '');
+cfg_('BRIDGE_LEAD_RECEIPTS', '');
 
 function brNurtureBooking_(code) {
   if (String(cfg_('BRIDGE_NURTURE_SYNC', '') || '').trim() !== 'بله') return 'unbooked';
+  return brLeadBookingState_(code);
+}
+
+function brLeadBookingState_(code) {
   if (!/^L-\d{1,16}$/.test(String(code || ''))) return 'unknown';
   if (TG_DRY) return TG_MEM['nu:bridge'] ? TG_MEM['nu:bridge'](code) : 'unknown';
   var secret = brHandoffSecret_();
@@ -254,18 +259,38 @@ function brLeadState_(v) {
   if (v !== undefined) { lgProp_('BRL', JSON.stringify(v)); return v; }
   var day = Utilities.formatDate(new Date(lgNow_()), TG_TZ, 'yyyy-MM-dd'), c = {};
   try { c = JSON.parse(lgProp_('BRL') || '{}') || {}; } catch (e) {}
-  if (c.day !== day) c = { day: day, ok: 0, fail: 0, ln: 0, q: c.q || [] };
+  if (c.day !== day) c = { day: day, ok: 0, confirmed: 0, fail: 0, ln: 0, q: c.q || [] };
   c.q = c.q || []; return c;
 }
 var BR_LEAD_Q_MAX = 8;
-/** صف مشترک پل (لید ۴۲۹ و رونوشت آپدیت ناموفق): رشته = بدنهٔ لید؛ {t:'tg', b} = آپدیت خام. پر شود، قدیمی‌ترین شکست شمرده می‌شود */
+/** صف مشترک پل. مدخل لید دارای کد تا تعیین تکلیف با مدخل قدیمی یا رونوشت جایگزین نمی‌شود. */
 function brOutQueue_(it) {
   try {
     if (it && it.t === 'tg' && String(it.b || '').length > BR_MIRROR_Q_MAX_LEN) return false;
-    var st = brLeadState_(); st.q.push(it);
-    if (st.q.length > BR_LEAD_Q_MAX) { st.q.shift(); st.fail++; }
+    var st = brLeadState_();
+    if (it && it.t === 'lead' && st.q.some(function (entry) { return entry && entry.t === 'lead' && entry.code === it.code; })) return true;
+    if (st.q.length >= BR_LEAD_Q_MAX) {
+      var replace = st.q.findIndex(function (entry) { return !entry || entry.t !== 'lead'; });
+      if (replace < 0) return false;
+      st.q.splice(replace, 1);
+      st.fail++;
+    }
+    st.q.push(it);
     brLeadState_(st); return true;
   } catch (e) { return false; }
+}
+function brLeadReceiptEnabled_() {
+  return String(cfg_('BRIDGE_LEAD_RECEIPTS', '') || '').trim() === 'بله';
+}
+
+/** بستن تلاش فقط پس از دیدن مرجع پایدار؛ 2xx فرم عمومی به‌تنهایی این شاهد را ندارد. */
+function brLeadAttempt_(url, body, sec, code, verify) {
+  var track = code && brLeadReceiptEnabled_();
+  var status;
+  try { status = brLeadPost_(url, body, sec); } catch (e) { status = 0; }
+  if (!track) return status >= 200 && status < 300 ? 'ok' : status === 429 ? 'later' : 'fail';
+  if (verify && brLeadBookingState_(code) !== 'unknown') return 'confirmed';
+  return status === 429 || status === 0 || status >= 500 || (status >= 200 && status < 300) ? 'later' : 'fail';
 }
 /** خروجی: 'ok' | 'skip' | 'fail' | 'later' (۴۲۹: در صف، تیک بعدی دوباره). هرگز خطا بالا نمی‌دهد. */
 function brLeadPush_(o, row) {
@@ -277,22 +302,42 @@ function brLeadPush_(o, row) {
     if (!url || !sec) return 'skip';
     var code = ''; try { code = row && typeof row === 'number' && typeof tgLeadCode_ === 'function' ? tgLeadCode_(row) : ''; } catch (eC) {}
     var b = brLeadBody_(o, code, mm ? mm[1] : '');
-    if (web) { b.source = 'Website'; b.telegramUsername = ''; if (!b.mobile) return 'skip'; }   /* فرم سایت: موبایل اجباری */
+    if (web) { b.source = 'Website'; b.telegramUsername = ''; delete b.sourceLeadCode; if (!b.mobile) return 'skip'; }   /* فرم سایت: موبایل اجباری */
     if (!b.mobile && !b.telegramUsername) return 'skip';   /* پل بی موبایل و یوزرنیم ۴۰۰ می‌دهد */
-    var body = JSON.stringify(b), okc = brLeadPost_(url, body, sec), st = brLeadState_();
-    var res = okc >= 200 && okc < 300 ? 'ok' : okc === 429 ? 'later' : 'fail';
-    if (res !== 'ok') { try { Logger.log('brLeadPush_: پل HTTP ' + okc); } catch (eL) {} }
-    if (res === 'later') brOutQueue_(body); else { st[res]++; brLeadState_(st); }
+    var body = JSON.stringify(b), res = brLeadAttempt_(url, body, sec, b.sourceLeadCode);
+    if (res === 'later') {
+      if (brOutQueue_(b.sourceLeadCode && brLeadReceiptEnabled_() ? { t: 'lead', b: body, code: b.sourceLeadCode } : body)) return res;
+      res = 'fail';
+    }
+    var st = brLeadState_();
+    st[res] = (st[res] || 0) + 1;
+    brLeadState_(st);
     return res;
   } catch (e) { try { Logger.log('brLeadPush_: ' + String(e.message || e).slice(0, 120)); } catch (e2) {} try { var s2 = brLeadState_(); s2.fail++; brLeadState_(s2); } catch (e3) {} return 'fail'; }
 }
-/** از tgTick5 (هر ۳۰ دقیقه): صف مشترک پل را به ترتیب دوباره می‌فرستد؛ با ۴۲۹ یا ۵xx تازه می‌ایستد. خروجی: شمار لیدهای رسیده */
+/** از tgTick5: در هر دور هر مدخل را حداکثر یک بار بررسی می‌کند. */
 function brLeadRetryTick_() {
   var st = brLeadState_(); if (!st.q.length) return 0;
   var n = 0;
-  while (st.q.length) {
+  for (var remaining = st.q.length; remaining > 0 && st.q.length; remaining--) {
     var it = st.q[0], tg = it && typeof it === 'object' && it.t === 'tg', sch = it && typeof it === 'object' && it.t === 'sch', c;
     var url = tg ? brTgUrl_() : sch ? brSchUrl_() : brLeadUrl_(), sec = tg ? brSecret_() : sch ? brSchSecret_() : brHandoffSecret_();
+    if (it && it.t === 'lead') {
+      if (!url || !sec || !brLeadReceiptEnabled_()) {
+        st.q.push(st.q.shift());
+        continue;
+      }
+      var res = brLeadBookingState_(it.code) !== 'unknown'
+        ? 'confirmed' : brLeadAttempt_(url, it.b, sec, it.code, true);
+      if (res === 'later') {
+        st.q.push(st.q.shift());
+        continue;
+      }
+      st.q.shift();
+      st[res] = (st[res] || 0) + 1;
+      if (res === 'confirmed') n++;
+      continue;
+    }
     if (!url || !sec) { st.q.shift(); continue; }   /* خاموش شد: دور ریخته می‌شود */
     try { c = tg ? brMirrorPost_(url, it.b, sec) : sch ? brSchPost_(url, it.b, sec) : brLeadPost_(url, it, sec); } catch (e) { c = 0; }
     if (sch && (c === 429 || c === 0 || c >= 500)) break;
@@ -494,7 +539,7 @@ function brLinkCount_() { var st = brLeadState_(); st.ln = (st.ln || 0) + 1; brL
 function brLeadNightLine_() {
   var c = brLeadState_();
   var inv = 0; try { inv = Object.keys(JSON.parse(lgProp_('LG_INV') || '{}')).length; } catch (e2) {}
-  return '🌉 پل امروز: ' + tgFa_(c.ok || 0) + ' پاسخ موفق API لید' + (c.fail ? '، ' + tgFa_(c.fail) + ' شکست' : '') + (c.q.length ? '، ' + tgFa_(c.q.length) + ' در صف تلاش مجدد' : '') + ' · پیوند «ورود به تجربه» امروز: ' + tgFa_(c.ln || 0) + ' · دعوت تا امروز: ' + tgFa_(inv) + ' درمانگر' + (c.sch ? ' · پاسخ موفق API مدرسه: ' + tgFa_(c.sch.ok || 0) + (c.sch.fail ? '، ' + tgFa_(c.sch.fail) + ' شکست' : '') : '');
+  return '🌉 پل امروز: ' + tgFa_(c.ok || 0) + ' پاسخ موفق API لید' + (c.confirmed ? '، ' + tgFa_(c.confirmed) + ' لید تأییدشده با کد' : '') + (c.fail ? '، ' + tgFa_(c.fail) + ' شکست' : '') + (c.q.length ? '، ' + tgFa_(c.q.length) + ' در صف تلاش مجدد' : '') + ' · پیوند «ورود به تجربه» امروز: ' + tgFa_(c.ln || 0) + ' · دعوت تا امروز: ' + tgFa_(inv) + ' درمانگر' + (c.sch ? ' · پاسخ موفق API مدرسه: ' + tgFa_(c.sch.ok || 0) + (c.sch.fail ? '، ' + tgFa_(c.sch.fail) + ' شکست' : '') : '');
 }
 function brTests() {
   var log = [], fail = 0;
