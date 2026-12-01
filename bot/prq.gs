@@ -2,10 +2,10 @@
  * prq.gs · v170.124 · ۲۱ آبان ۱۴۰۵ · سمت بات صف بازبینی پروفایل در پل (K404.6، K406، E10/E11، K423)
  *
  * با BRIDGE_PROFILE_QUEUE=1 (پیش‌فرض خاموش) بات پروفایل را خودش منتشر نمی‌کند و فقط هر فیلد عوض‌شده را به پل می‌دهد؛ گارد، انتشار و دوباره‌تلاش با پل است (D6).
- * قرارداد پذیرفته‌شدهٔ A (E11): POST /v2/bot/profile-changes؛ امضا: «legacy-profile-changes.v1:<ts>:<بدنه>» با سرآیندهای Tajrobeh-Timestamp و Tajrobeh-Signature
+ * قرارداد صف: POST /api/v2/legacy/bot-profile-changes؛ امضا: «legacy-profile-changes.v1:<ts>:<بدنه>» با سرآیندهای Tajrobeh-Timestamp و Tajrobeh-Signature
  * (همان طرح خوراک اسلات)؛ بدنه {items:[{key, telegramChatId, fieldKey, oldValue, newValue, at}]}؛ key = هش chat|field|at (ایدمپوتنت)؛ پل درمانگر را از چت تلگرام می‌یابد.
- * موفق (۲xx): عکس‌فوری و ستون‌های «بازبینی شد» مثل انتشار به‌روز می‌شود تا دوباره نرود؛ شکست: هیچ‌چیز عوض نمی‌شود و تیک بعد با همان key دوباره می‌فرستد.
- * خوانش وضعیت (GET ?since=) و پیام ردشدن به خود درمانگر: وقتی پل فرمت پاسخ را نوشت (⛔ منتظر D6).
+ * رسید باید برای تک‌تک کلیدهای همان دسته نتیجهٔ معتبر داشته باشد. Created و Existing در صف خواندن وضعیت دنبال می‌شوند.
+ * خواندن وضعیت کلید از GET جداگانه است و انتشار را از دریافت اولیه متمایز می‌کند.
  */
 var PRQ_URL_DEF = 'https://bridge.tajrobeh.life/api/v2/legacy/bot-profile-changes';   /* قرارداد نهایی D6 ۰۴:۵۵: مسیرهای Legacy (نه /v2/bot) */
 function prqDry_() { return typeof TG_DRY !== 'undefined' && TG_DRY; }
@@ -57,8 +57,15 @@ function prqPost_(items) {
     if (r.code === 401) { try { tgErr_('prqPost_', 'امضا یا ساعت رد شد (۴۰۱)'); } catch (e0) {} return { state: 'fail', by: by }; }
     if (r.code !== 200) return { state: 'fail', by: by };
     var rec; try { rec = JSON.parse(r.text); } catch (e) { return { state: 'fail', by: by }; }
-    (rec.items || []).forEach(function (x) { by[x.key] = { result: String(x.result || ''), reason: String(x.reason || '') }; });
-    for (var k = 0; k < chunks[i].length; k++) if (!by[chunks[i][k].key]) return { state: 'fail', by: by };
+    var expected = new Set(chunks[i].map(function (item) { return item.key; }));
+    var results = ['Created', 'Existing', 'Unmatched', 'Ambiguous', 'Rejected'];
+    if (!rec || !Array.isArray(rec.items)) return { state: 'fail', by: by };
+    for (var k = 0; k < rec.items.length; k++) {
+      var item = rec.items[k];
+      if (!item || results.indexOf(item.result) < 0 || !expected.delete(item.key)) return { state: 'fail', by: by };
+      by[item.key] = { result: item.result, reason: String(item.reason || '') };
+    }
+    if (expected.size) return { state: 'fail', by: by };
   }
   return { state: 'ok', by: by };
 }
@@ -83,7 +90,10 @@ function prqOne_(r) {
     else if (x.result === 'Rejected') notes.push(praLabel_(f) + ': پل ردش کرد (' + (x.reason || '-') + ')');
     else if (x.result === 'Unmatched') notes.push('چت به درمانگری وصل نیست');
     else if (x.result === 'Ambiguous') notes.push('چت به بیش از یک درمانگر وصل است');
-    else if (x.result === 'Created') { pend[it.key] = { c: String(chat), f: f, t: now }; keep = true; }
+    else if ((x.result === 'Created' || x.result === 'Existing') && !pend[it.key]) {
+      pend[it.key] = { c: String(chat), f: f, t: now };
+      keep = true;
+    }
   });
   if (keep) prqPendPut_(pend);
   put.pub_snap = JSON.stringify(praSnapOf_(Object.assign({}, v, put), now));
@@ -139,6 +149,23 @@ function prqTests() {
     ok('صف پل: ۵xx، ۴۰۱ یا ۴۰۴ (مسیر بسته تا روشن شدن کلید پل) یعنی fail و تیک بعد دوباره', prqPost_(it).state === 'fail' && (TG_MEM['prq:resp'] = { code: 401, text: '' }) && prqPost_(it).state === 'fail');
     TG_MEM['prq:resp'] = function (body) { var its = JSON.parse(body).items.slice(1); return { code: 200, text: JSON.stringify({ items: its.map(function (x) { return { key: x.key, result: 'Created' }; }) }) }; };
     ok('صف پل: رسیدی که یک key را ندارد یعنی fail', prqPost_(it).state === 'fail');
+    function receipt(items) { return { code: 200, text: JSON.stringify({ items: items }) }; }
+    var accepted = it.map(function (item) { return { key: item.key, result: 'Created' }; });
+    ok('صف پل: پاسخ بدشکل، نتیجهٔ ناشناخته و کلید تکراری یا بی‌ربط معتبر نیست',
+      [receipt({}), receipt([accepted[0], { key: it[1].key, result: 'Other' }]),
+        receipt([accepted[0], accepted[0], accepted[1]]), receipt(accepted.concat([{ key: 'other', result: 'Created' }]))]
+        .every(function (response) { TG_MEM['prq:resp'] = response; return prqPost_(it).state === 'fail'; }));
+    var oldProfile = { id: 'ther:sample', chat: '901', title: 'عنوان قبلی', stamp: String(TG_MEM['prq:now']) };
+    var edited = Object.assign({}, oldProfile, { title: 'عنوان تازه', pub_snap: JSON.stringify(praSnapOf_(oldProfile, TG_MEM['prq:now'])) });
+    TG_MEM.pqrows = { 'ther:sample': edited };
+    var recoveredKey = prqItems_(edited, praJ_(edited.pub_snap), ['title'], '901', TG_MEM['prq:now'])[0].key;
+    var attempt = 0;
+    TG_MEM['prq:resp'] = function () {
+      return attempt++ === 0 ? { code: 0, text: '' } : receipt([{ key: recoveredKey, result: 'Existing' }]);
+    };
+    var lost = prqOne_({ v: edited }), recovered = prqOne_({ v: edited });
+    ok('صف پل: رسید ازدست‌رفته و پاسخ Existing همان ویرایش را وارد پیگیری وضعیت می‌کند',
+      lost.state === 'fail' && recovered.ok && prqPendGet_()[recoveredKey].c === '901');
     TG_MEM['prq:resp'] = rec({}); TG_MEM['prq:reqs'] = [];
     var many = []; for (var i = 0; i < 250; i++) many.push({ key: 'k' + i, telegramChatId: '1', fieldKey: 'f', oldValue: '', newValue: 'x', at: 'a' });
     ok('صف پل: ۲۵۰ آیتم در ۳ فراخوانی (سقف ۲۰۰)', prqPost_(many).state === 'ok' && TG_MEM['prq:reqs'].length === 3);
