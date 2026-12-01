@@ -97,9 +97,13 @@ async function forwardTelegram(method, body, env, fetchTelegram) {
       method: method === SEND ? 'POST' : 'GET',
       body,
       headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(8000),
     });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      await upstream.body?.cancel();
+      return unknown();
+    }
     if (upstream.status === 429) return reply({ ok: false, error_code: 429 }, 429);
     const result = await upstream.json();
     if (result?.ok === false && Number.isInteger(result.error_code)) {

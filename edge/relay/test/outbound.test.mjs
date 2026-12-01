@@ -15,7 +15,7 @@ const request = (data = payload) => new Request('https://relay.example' + path, 
 test('only returns a receipt when Telegram returns a message identifier', async () => {
   const response = await outboundTelegram(request(), env, path, async (url, options) => {
     assert.equal(url, 'https://api.telegram.org/bot123:synthetic/sendMessage');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.deepEqual(JSON.parse(options.body), payload);
     return Response.json({ ok: true, result: { message_id: 18, text: payload.text, chat: { id: 123 } } });
   });
@@ -29,6 +29,7 @@ test('ambiguous upstream failures carry no receipt and are not resent by the rel
     () => { throw new Error('timeout'); },
     () => new Response('unavailable', { status: 502 }),
     () => Response.json({ ok: true, result: {} }),
+    () => new Response(null, { status: 302, headers: { location: 'https://other.example.test/' } }),
   ]) {
     const response = await outboundTelegram(request(), env, path, async () => {
       calls++;
@@ -37,7 +38,7 @@ test('ambiguous upstream failures carry no receipt and are not resent by the rel
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {});
   }
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
 });
 
 test('authentication, method allowlist and byte limit prevent upstream calls', async () => {
