@@ -67,7 +67,12 @@ export async function outboundTelegram(request, env, pathname, fetchTelegram = f
   }
 
   if (method === SEND) {
-    const id = request.headers.get('x-tajrobeh-message-id');
+    const preferredId = request.headers.get('tajrobeh-message-id');
+    const legacyId = request.headers.get('x-tajrobeh-message-id');
+    if (preferredId !== null && legacyId !== null && preferredId !== legacyId) {
+      return reply({ ok: false, error_code: 400 }, 400);
+    }
+    const id = preferredId ?? legacyId;
     if (id !== null) {
       if (!MESSAGE_ID.test(id)) return reply({ ok: false, error_code: 400 }, 400);
       if (!env.RELAY) return reply({}, 200);
