@@ -4711,7 +4711,16 @@ function tgOnCallback_(cq) {
   if (data.indexOf('z:') === 0) return tgOnZone_(chat, data.slice(2));
   if (data.indexOf('b:') === 0) return tgOnBand_(chat, data.slice(2));
   if (data.indexOf('s:') === 0) return tgOnBook_(chat, name, Number(data.slice(2)));
-  if (data === 'cancelmeet')    return tgCancelMeeting_(chat);
+  if (data === 'cancelmeet' || data.indexOf('cancelmeet:') === 0) {
+    if (!TG_DRY && (cq.message.chat.type !== 'private' || String(cq.from.id) !== String(chat))) return;
+    if (data === 'cancelmeet' && !TG_DRY) return tgMyMeeting_(chat);
+    const result = tgCancelMeeting_(chat, data);
+    if (!result.ok) {
+      if (result.error === 'busy') return tgSend_(chat, T_SLOT_BUSY, tgMenu_());
+      return tgMyMeeting_(chat);
+    }
+    return;
+  }
   if (data === 'ig:style' && typeof tgStyleStart_ === 'function') return tgStyleStart_(chat);   /* v168: «تست» اینستاگرام */
 }
 
@@ -4940,7 +4949,7 @@ function tgOnBook_(chat, name, idx) {
     var haveEmail = tgGetVal_('em', chat);
     var kb0 = [];
     if (!haveEmail) kb0.push([{ text: '📧 ایمیلم را می‌دهم', callback_data: 'em:ask' }]);
-    kb0.push([{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]);
+    kb0.push(...tgClientCancelRows_(chat, bookedRow));
     var sessionRows = lgContinueRows_('sessions');
     kb0.push(...(sessionRows.length ? sessionRows : [[{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]]));
     tgSend_(chat, msg, { inline_keyboard: kb0 });
@@ -4985,17 +4994,17 @@ function tgMeetGet_(chat) {
     if (!sh || sh.getLastRow() < 4) return null;
     if (mt && mt.row >= 4 && mt.row <= sh.getLastRow()) {
       var one = sh.getRange(mt.row, 1, 1, 8).getValues()[0];
-      if (String(one[5] || '').trim() === 'رزرو شده' && tgMtTgId_(one[7]) === c) return mt;
+      if (String(one[5] || '').trim() === 'رزرو شده' && tgIntroSlotBelongs_(one[7], c)) return mt;
     }
     var map = tgMtHeadMap_(), cEv = map['رویداد تقویم'];
     var v = sh.getRange(4, 1, sh.getLastRow() - 3, sh.getLastColumn()).getValues();
     var nowIso = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd HH:mm'), best = null;
     for (var i = 0; i < v.length; i++) {
       if (String(v[i][5] || '').trim() !== 'رزرو شده') continue;
-      if (tgMtTgId_(v[i][7]) !== c) continue;
-      if (!(v[i][1] instanceof Date)) continue;
-      var d = Utilities.formatDate(v[i][1], TG_TZ, 'yyyy-MM-dd'), h = tgHHMM_(v[i][3]);
-      if (!h || d + ' ' + h < nowIso) continue;
+      if (!tgIntroSlotBelongs_(v[i][7], c)) continue;
+      var d = v[i][1] instanceof Date ? Utilities.formatDate(v[i][1], TG_TZ, 'yyyy-MM-dd') : String(v[i][1]).trim();
+      var h = tgHHMM_(v[i][3]);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !h || d + ' ' + h < nowIso) continue;
       if (!best || d + ' ' + h < best.d + ' ' + best.h) best = { t: String(v[i][0] || '').trim(), d: d, h: h, row: i + 4, ev: cEv === undefined ? '' : String(v[i][cEv] || '').trim() };
     }
     if (best) tgSetVal_('meet', chat, JSON.stringify(best)); else if (raw) tgDel_('meet', chat);
@@ -5004,26 +5013,81 @@ function tgMeetGet_(chat) {
 }
 
 function tgMyMeeting_(chat) {
-  const mt = tgMeetGet_(chat);
+  let mt = tgMeetGet_(chat);
   if (!mt) return tgSend_(chat, T_NO_MEET, tgMenu_());
+  let cancelRows;
+  if (!TG_DRY) {
+    const r = tgMtRead_(mt.row);
+    if (!tgClientMeetingOwner_(r, chat)) return tgSend_(chat, T_NO_MEET, tgMenu_());
+    mt = { t: r.ther, d: r.iso, h: r.hhmm };
+    cancelRows = tgClientCancelRows_(chat, r.row, r);
+  } else cancelRows = tgClientCancelRows_(chat, mt.row);
   const info = tgTherapistInfo_()[mt.t] || {};
   const msg = 'وقت معارفهٔ شما:\n\n👤 ' + tgEsc_(mt.t) + '\n🗓 ' + mt.d + '\n🕐 ' + mt.h + ' به وقت تهران\n' +
               (info.meet ? '🔗 ' + tgEsc_(info.meet) : 'لینک جلسه را پذیرش می‌فرستد.');
-  tgSend_(chat, msg, { inline_keyboard: [
-    [{ text: '🩺 رزرو جلسهٔ درمان', callback_data: 'ss:go' }],
-    [{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]
-  ] });
+  tgSend_(chat, msg, { inline_keyboard: [[{ text: '🩺 رزرو جلسهٔ درمان', callback_data: 'ss:go' }]]
+    .concat(cancelRows) });
 }
 
-function tgCancelMeeting_(chat) {
-  const mt = tgMeetGet_(chat);   /* v166.15: از شیت، و فقط سطری که هنوز مال همین مراجع است آزاد می‌شود */
-  if (!mt) return tgSend_(chat, T_NO_MEET, tgMenu_());
-  tgFreeSlotRow_(mt.row);
+function tgIntroSlotBelongs_(lead, chat) {
+  return String(lead || '').trim().endsWith(' · tg:' + String(chat));
+}
+
+function tgClientMeetingOwner_(r, chat) {
+  return r && r.state === 'رزرو شده' && tgIntroSlotBelongs_(r.lead, chat);
+}
+
+function tgClientCancelable_(r, chat) {
+  return tgClientMeetingOwner_(r, chat) && !r.held &&
+    tgSlotUtc_({ dateIso: r.iso, hhmm: r.hhmm }).getTime() > Date.now();
+}
+
+function tgClientCancelVersion_(r) {
+  const marker = r.notes.match(TG_BOOKED_NOTICE);
+  return tgMeetCardVersion_(marker ? Object.assign({}, r, { bookingId: marker[1] }) : r);
+}
+
+function tgClientCancelToken_(chat, row, snapshot) {
+  if (TG_DRY) return 'cancelmeet';
+  const r = snapshot || tgMtRead_(row);
+  return tgClientCancelable_(r, chat) ? 'cancelmeet:' + row + ':' + tgClientCancelVersion_(r) : '';
+}
+
+function tgClientCancelRows_(chat, row, snapshot) {
+  const token = tgClientCancelToken_(chat, row, snapshot);
+  return token ? [[{ text: '❌ لغو این وقت', callback_data: token }]] : [];
+}
+
+function tgCancelMeeting_(chat, token, silent) {
+  const match = /^cancelmeet:([1-9]\d{0,8}):([a-f0-9]{16})$/.exec(String(token || ''));
+  if (!TG_DRY && !match) return { ok: false, error: 'bad' };
+  const lock = TG_DRY || TG_LOCK_HELD ? null : tgLock_();
+  const ownsLock = lock && !lock.hasLock();
+  if (ownsLock && !lock.tryLock(2500)) return { ok: false, error: 'busy' };
+  let mt;
+  try {
+    if (ownsLock) TG_LOCK_HELD = true;
+    if (TG_DRY) mt = tgMeetGet_(chat);
+    else {
+      const r = tgMtRead_(Number(match[1]));
+      if (tgClientCancelable_(r, chat) && tgClientCancelVersion_(r) === match[2]) {
+        mt = { row: r.row, t: r.ther, d: r.iso, h: r.hhmm, ev: r.event };
+      }
+    }
+    if (!mt) return { ok: false, error: 'taken' };
+    tgFreeSlotRow_(mt.row);
+    if (!TG_DRY) SpreadsheetApp.flush();
+    tgDel_('meet', chat);
+    try { if (TG_DRY || !tgMeetGet_(chat)) tgClearBooking_(chat); }
+    catch (e) { tgErr_('tgCancelMeeting_ lead', e); }
+  } finally {
+    if (ownsLock) { TG_LOCK_HELD = false; lock.releaseLock(); }
+  }
   try { if (mt.ev) tgCalDrop_(mt.ev); } catch (e) {}
-  tgClearBooking_(chat);
-  tgDel_('meet', chat);
-  tgNotifyTherapistCancel_(mt);
-  tgSend_(chat, T_CANCELLED, tgMenu_());
+  if (!TG_DRY) tgApiCacheDrop_(chat);
+  try { tgNotifyTherapistCancel_(mt); } catch (e) { tgErr_('tgCancelMeeting_ notice', e); }
+  if (!silent) tgSend_(chat, T_CANCELLED, tgMenu_());
+  return { ok: true };
 }
 
 function tgSaveAvail_(chat, text) {
@@ -5306,7 +5370,7 @@ function tgWriteSlot_(s, chat, clientName, note, leadRow) {
     return row;
   }
   const [values] = sh.getRange(s.row, 1, 1, 10).getValues();
-  const date = values[1] instanceof Date ? Utilities.formatDate(values[1], TG_TZ, 'yyyy-MM-dd') : '';
+  const date = values[1] instanceof Date ? Utilities.formatDate(values[1], TG_TZ, 'yyyy-MM-dd') : String(values[1]).trim();
   if (String(values[0]).trim() !== s.therapist || date !== s.dateIso || tgHHMM_(values[3]) !== s.hhmm ||
       String(values[5]).trim() !== 'آزاد') throw new Error('The intro slot changed before booking.');
   const cells = sh.getRange(s.row, 6, 1, 5);
@@ -7907,7 +7971,7 @@ function tgApiRoute_(p) {
     else if (api === 'bc.act')   out = tgApiGuard_(p, 'راهبر') || tgApiC_(p, '', ['bc:']);
     /* ---------- مراجع ---------- */
     else if (api === 'client.meet') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/mymeet');
-    else if (api === 'client.meetcancel') out = tgApiGuard_(p, 'مراجع') || tgApiCb1_(p, 'مراجع', 'cancelmeet');
+    else if (api === 'client.meetcancel') out = tgApiGuard_(p, 'مراجع') || tgApiCancelMeeting_(p);
     else if (api === 'client.intake') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/therapy');
     else if (api === 'client.session') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/first');
     else if (api === 'client.faq') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/faq');
@@ -8187,22 +8251,23 @@ function tgOwnFutureIntro_(chat, requested) {
   if (!sh) throw new Error('Booking slots sheet is unavailable.');
   const last = sh.getLastRow();
   if (last < 4) return false;
-  return sh.getRange(4, 1, last - 3, 8).getValues().some(function (row) {
-    if (String(row[5]).trim() !== 'رزرو شده' || !String(row[7]).trim().endsWith(' · tg:' + String(chat)) ||
+  const index = sh.getRange(4, 1, last - 3, 8).getValues().findIndex(function (row) {
+    if (String(row[5]).trim() !== 'رزرو شده' || !tgIntroSlotBelongs_(row[7], chat) ||
         String(row[0]).trim() !== requested.therapist || tgHHMM_(row[3]) !== requested.hhmm) return false;
     const iso = row[1] instanceof Date ? Utilities.formatDate(row[1], TG_TZ, 'yyyy-MM-dd') : String(row[1]).trim();
     return iso === requested.dateIso;
   });
+  return index < 0 ? 0 : index + 4;
 }
 
-function tgApiBookReceipt_(s, zone, info, recovered) {
+function tgApiBookReceipt_(s, zone, info, recovered, cancelToken) {
   const utc = tgSlotUtc_(s);
   return { ok: true, therapist: s.therapist, about: tgAbout_(info), meet: info.meet || '',
            dateIso: s.dateIso, hhmm: s.hhmm,
            day: tgDay_(Utilities.formatDate(utc, zone.tz, 'EEE')),
            date: tgDateFor_(utc, zone),
            time: Utilities.formatDate(utc, zone.tz, 'HH:mm'),
-           recovered: recovered };
+           recovered: recovered, cancelToken: cancelToken };
 }
 
 function tgApiBook_(p) {
@@ -8221,8 +8286,9 @@ function tgApiBook_(p) {
     if (s === null) return { ok: false, error: 'busy' };
     if (!s || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) {
       try {
-        if (!TG_DRY && tgOwnFutureIntro_(chat, requested)) {
-          return tgApiBookReceipt_(requested, zone, tgTherapistInfo_()[requested.therapist] || {}, true);
+        const row = !TG_DRY && tgOwnFutureIntro_(chat, requested);
+        if (row >= 4) {
+          return tgApiBookReceipt_(requested, zone, tgTherapistInfo_()[requested.therapist] || {}, true, tgClientCancelToken_(chat, row));
         }
       } catch (e) {
         tgErr_('tgApiBook_ receipt', e);
@@ -8263,6 +8329,7 @@ function tgApiBook_(p) {
 
     const info = tgTherapistInfo_()[s.therapist] || {};
     const utc = tgSlotUtc_(s);
+    const cancelToken = tgClientCancelToken_(chat, row);
     tgSend_(chat,
       'رزرو شد ✅\n\n👤 درمانگر شما: <b>' + tgEsc_(s.therapist) + '</b>\n' +
       (tgAbout_(info) ? tgEsc_(tgAbout_(info)) + '\n' : '') +
@@ -8271,9 +8338,9 @@ function tgApiBook_(p) {
       '🕐 ساعت ' + tgFa_(Utilities.formatDate(utc, zone.tz, 'HH:mm')) + ' به وقت شما\n' +
       '⏱ حدود ' + TG_MEET_MIN + ' دقیقه، آنلاین\n\n' +
       (info.meet ? '🔗 لینک جلسه:\n' + tgEsc_(info.meet) : 'لینک جلسه را پیش از موعد پذیرش برایتان می‌فرستد.'),
-      { inline_keyboard: [[{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]].concat(lgContinueRows_('sessions')) });
+      { inline_keyboard: (cancelToken ? [[{ text: '❌ لغو این وقت', callback_data: cancelToken }]] : []).concat(lgContinueRows_('sessions')) });
 
-    return tgApiBookReceipt_(s, zone, info, false);
+    return tgApiBookReceipt_(s, zone, info, false, cancelToken);
   } finally { TG_LOCK_HELD = false;
     if (lock) lock.releaseLock();
   }
@@ -23222,7 +23289,7 @@ function tgLeadBook_(cq, me, row, code, idx) {
           (info.meet ? '\n🔗 لینک جلسه:\n' + tgEsc_(info.meet) + '\n' : '\nلینک جلسه را پیش از موعد برایتان می‌فرستیم.\n') +
           '\nاگر نتوانستید بیایید، همین‌جا لغو کنید تا وقت آزاد شود.';
         tgSetVal_('meet', l.chatId, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: slotRow, ev: '' }));
-        tgSend_(l.chatId, msg, { inline_keyboard: [[{ text: '❌ لغو این وقت', callback_data: 'cancelmeet' }]] });
+        tgSend_(l.chatId, msg, { inline_keyboard: tgClientCancelRows_(l.chatId, slotRow) });
       } catch (eC) {}
     }
 
@@ -24647,16 +24714,17 @@ function tgMtRead_(row, pre, preMap) {
     map = tgMtHeadMap_();
     v = sh.getRange(row, 1, 1, sh.getLastColumn()).getValues()[0];
   }
-  var get = function (h) { return (map[h] === undefined) ? '' : v[map[h]]; };
-  var dRaw = get('تاریخ اسلات');
+  var get = function (h, fallback) { return v[map[h] === undefined ? fallback : map[h]] || ''; };
+  var dRaw = get('تاریخ اسلات', 1);
   var iso = (dRaw instanceof Date) ? Utilities.formatDate(dRaw, TG_TZ, 'yyyy-MM-dd') : String(dRaw).trim();
   return {
     row: row,
-    ther: String(get('نام درمانگر')).trim(),
+    ther: String(get('نام درمانگر', 0)).trim(),
     iso: iso,
-    hhmm: tgHHMM_(get('ساعت دقیق (تهران)')),
-    state: String(get('وضعیت')).trim(),
-    lead: String(get('لید مرتبط')).trim(),
+    hhmm: tgHHMM_(get('ساعت دقیق (تهران)', 3)),
+    state: String(get('وضعیت', 5)).trim(),
+    lead: String(get('لید مرتبط', 7)).trim(),
+    event: String(get('رویداد تقویم')).trim(),
     held: String(get(TG_H_HELD)).trim(),
     next: String(get(TG_H_NEXT)).trim(),
     start: String(get(TG_H_START)).trim(),
@@ -28961,12 +29029,21 @@ var TG_CAP = [
 /* پیشوندهای کال‌بک مجاز هر اندپوینت دکمه‌ای */
 var TG_API_CB_CLIENT = ['t:', 'g:', 'nd:', 'pf:', 'ag:', 'md:', 'z:', 'b:', 's:', 'ss:', 'sw:',
   'fu:', 'ct:', 'fd:', 'f:', 'ann:', 'tc:', 'ip:', 'iy:', 'it:', 'py:', 'sj:', 'mz:', 'pq:',
-  'hm', 'go', 'edu', 'em:ask', 'cancelmeet', 'lc:', 'lh:'];
+  'hm', 'go', 'edu', 'em:ask', 'cancelmeet', 'cancelmeet:', 'lc:', 'lh:'];
 var TG_API_CB_THER = ['p:', 'd:', 'h:', 'n:', 'c:', 'rw:', 'iq:', 'ic:', 'ip:', 'iy:', 'it:', 'md:',
-  'pq:', 'py:', 'rf:', 'mt:', 'z:', 'b:', 's:', 'cancelmeet', 'psr:'];
+  'pq:', 'py:', 'rf:', 'mt:', 'z:', 'b:', 's:', 'cancelmeet', 'cancelmeet:', 'psr:'];
 
 function tgApiCb1_(p, role, cb) { return tgApiDo_(p, { role: role, cb: tgCbResolve_(cb) }); }
 function tgApiFn_(p, role, fn) { return tgApiDo_(p, { role: role, fn: fn }); }
+
+function tgApiCancelMeeting_(p) {
+  const w = tgApiWho_(p);
+  if (!w) return { ok: false, error: 'auth' };
+  if (!tgApiQuota_('apiq' + w.chat, 120)) return { ok: false, error: 'rate' };
+  const result = tgCancelMeeting_(w.chat, String(p.cb || ''), true);
+  tgApiCacheDrop_(w.chat);
+  return result;
+}
 
 /* ---------- me: کیستم، چه نقش‌هایی دارم، به کدام سطرها وصلم ---------- */
 
@@ -29021,6 +29098,11 @@ function tgApiMeRaw_(p) {
   var raw = tgGetVal_('meet', chat);
   var meeting = null;
   if (raw) { try { meeting = JSON.parse(raw); } catch (e) {} }
+  if (meeting && !TG_DRY) {
+    const r = tgMtRead_(meeting.row);
+    meeting = tgClientMeetingOwner_(r, chat) ?
+      { t: r.ther, d: r.iso, h: r.hhmm, cancelToken: tgClientCancelToken_(chat, r.row, r) } : null;
+  }
   var info = meeting ? (tgTherapistInfo_()[meeting.t] || {}) : {};
 
   var g = tgApiRoles_(w);
@@ -29061,7 +29143,8 @@ function tgApiMeRaw_(p) {
     role: act,
     roleLabels: g.roles.map(function (x) { return TG_ROLE_BTN[x] || x; }),
     links: links,
-    meeting: meeting ? { therapist: meeting.t, dateIso: meeting.d, hhmm: meeting.h, meet: info.meet || '' } : null
+    meeting: meeting ? { therapist: meeting.t, dateIso: meeting.d, hhmm: meeting.h, meet: info.meet || '',
+      cancelToken: meeting.cancelToken || '' } : null
   };
 }
 

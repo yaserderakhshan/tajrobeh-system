@@ -180,12 +180,25 @@ export function runFlows(botDir) {
     const t1 = b.run('__sent.map(function (x) { return x[1]; }).join(" | ")');
     chk('معارفه: بعد از پاک شدن کش هم «وقت معارفهٔ شما» از شیت می‌آید', /وقت معارفهٔ شما/.test(t1) && t1.indexOf(slot.therapist) > -1, t1.slice(0, 80));
     b.run(`CacheService.getScriptCache().remove('meet7001')`);
-    b.run('__sent = []; tgCancelMeeting_(7001)');
+    const tokenA = b.run(`tgClientCancelToken_(7001, ${rowA})`);
+    b.run(`__sent = []; tgCancelMeeting_(7001, ${JSON.stringify(tokenA)})`);
     chk('معارفه: لغو بعد از ۶ ساعت وقت را آزاد می‌کند', sh.getRange(rowA, 6).getValue() === 'آزاد');
+    b.run(`tgWriteSlot_(${JSON.stringify({ ...slot, weekly: false, row: rowA })}, 7001, 'مراجع نمونه الف', 'رزرو دوباره', 0)`);
+    chk('معارفه: دکمهٔ رزرو قبلی زمان دوباره‌رزروشدهٔ همان حساب را آزاد نمی‌کند',
+      b.run(`tgCancelMeeting_(7001, ${JSON.stringify(tokenA)}).error === 'taken'`) &&
+      sh.getRange(rowA, 6).getValue() === 'رزرو شده');
+    const freshTokenA = b.run(`tgClientCancelToken_(7001, ${rowA})`);
+    b.run(`tgVerifyInitData_ = function () { return { id: 7001, first_name: 'مراجع نمونه' }; };`);
+    chk('معارفه: درخواست مینی‌اپ بدون نسخه یا با نسخهٔ قدیمی تأیید لغو نمی‌گیرد',
+      b.run(`tgApiCancelMeeting_({}).error === 'bad' && tgApiCancelMeeting_({ cb: ${JSON.stringify(tokenA)} }).error === 'taken'`));
+    chk('معارفه: نسخهٔ فعلی از مینی‌اپ لغو می‌شود و تکرار آن اثری ندارد',
+      b.run(`tgApiCancelMeeting_({ cb: ${JSON.stringify(freshTokenA)} }).ok &&
+        tgApiCancelMeeting_({ cb: ${JSON.stringify(freshTokenA)} }).error === 'taken'`) &&
+      sh.getRange(rowA, 6).getValue() === 'آزاد');
     // دکمهٔ لغو کهنه: کش مراجع ب به سطری اشاره می‌کند که حالا مال مراجع پ است
     const rowC = b.run(`tgWriteSlot_(${JSON.stringify(slot)}, 7003, 'مراجع نمونه پ', 'آزمون', 0)`);
     b.run(`tgSetVal_('meet', 7002, JSON.stringify({ t: 'x', d: '2026-01-01', h: '10:00', row: ${rowC} }))`);
-    b.run('__sent = []; tgCancelMeeting_(7002)');
+    b.run(`__sent = []; tgCancelMeeting_(7002, tgClientCancelToken_(7003, ${rowC}))`);
     chk('معارفه: دکمهٔ لغو کهنه وقت مراجع دیگری را آزاد نمی‌کند', sh.getRange(rowC, 6).getValue() === 'رزرو شده');
   }
   // ۸) رزرو دوباره با شیت سنجیده می‌شود (۲.۱۰): وقت گذشته، وقت ساختگی، وقت درست
