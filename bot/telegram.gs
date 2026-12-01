@@ -5413,14 +5413,20 @@ function tgAppendLead_(o, isRetry) {
     /* v166.13: نوشتن سطر و ستون‌های اسکیل زیر یک قفل؛ پیش از این getLastRow() جدا گرفته می‌شد و اگر فرم سایت یا
        واتس‌اپ همان لحظه سطری می‌افزود، پاسخ‌های بالینی این مراجع روی سطر آدم دیگری می‌نشست. */
     tgLeadRowLock_(function () {
-      sh.appendRow(tgCellRow_([
+      var cells = [
         Utilities.formatDate(now, TG_TZ, 'yyyy-MM-dd'),
         Utilities.formatDate(now, TG_TZ, 'H:mm'),
         o.source || 'Telegram bot',
         o.name || '', o.channel || 'تلگرام', ph, o.region || '',
         o.firstText || '', o.status || 'جدید', o.owner || '', '', '', o.note || '',
         o.kind || '', o.topic || ''
-      ]));
+      ];
+      if (typeof brLeadTracked_ === 'function' && brLeadTracked_(o.note)) {
+        var bridgeCol = tgLeadCol_(BR_LEAD_DELIVERY_HEAD);
+        while (cells.length < bridgeCol) cells.push('');
+        cells[bridgeCol - 1] = BR_LEAD_PENDING;
+      }
+      sh.appendRow(tgCellRow_(cells));
       row = sh.getLastRow();
       if (o.extra) tgWriteExtras_(sh, row, o.extra);
       try { if (typeof lmOnAppend_ === 'function') lmOnAppend_(sh, row, o); } catch (eLm) {}   /* v170.2: نوع لید و مهلت ۲۴ ساعت */
@@ -12285,6 +12291,7 @@ function tgLeadCol_(name) {
     try { tgErr_('tgLeadCol_: هدر ستون ' + TG_LEAD_FIXED[name] + ' باید «' + name + '» باشد، الان «' + String(head[TG_LEAD_FIXED[name] - 1]) + '» است'); } catch (e) {}
     return TG_LEAD_FIXED[name];
   }
+  if (lc >= sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), 1);
   sh.getRange(1, lc + 1).setValue(name).setFontWeight('bold');
   TG_LEAD_HM_ = null; TG_LEAD_HEAD_X = null;
   return lc + 1;

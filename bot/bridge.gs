@@ -227,6 +227,11 @@ function brNurtureBooking_(code) {
 }
 
 function brLeadBookingState_(code) {
+  var status = brLeadReceiptState_(code);
+  return status === 'missing' ? 'unknown' : status;
+}
+
+function brLeadReceiptState_(code) {
   if (!/^L-\d{1,16}$/.test(String(code || ''))) return 'unknown';
   if (TG_DRY) return TG_MEM['nu:bridge'] ? TG_MEM['nu:bridge'](code) : 'unknown';
   var secret = brHandoffSecret_();
@@ -242,7 +247,8 @@ function brLeadBookingState_(code) {
       { method: 'get', headers: headers, muteHttpExceptions: true, followRedirects: false });
     if (response.getResponseCode() !== 200) return 'unknown';
     var outcome = JSON.parse(response.getContentText());
-    return outcome.known !== true || typeof outcome.booked !== 'boolean' ? 'unknown' : outcome.booked === true ? 'booked' : 'unbooked';
+    if (outcome.known === false && outcome.booked === false) return 'missing';
+    return outcome.known !== true || typeof outcome.booked !== 'boolean' ? 'unknown' : outcome.booked ? 'booked' : 'unbooked';
   } catch (e) { return 'unknown'; }
 }
 
@@ -283,6 +289,80 @@ function brLeadReceiptEnabled_() {
   return String(cfg_('BRIDGE_LEAD_RECEIPTS', '') || '').trim() === 'بله';
 }
 
+var BR_LEAD_DELIVERY_HEAD = 'وضعیت ارسال به بریج';
+var BR_LEAD_PENDING = 'منتظر بریج|0|0';
+var BR_LEAD_SHEET_BATCH = 4;
+
+function brLeadTracked_(note) {
+  return brLeadReceiptEnabled_() && /chat_id: (\d+)/.test(String(note || ''));
+}
+
+function brLeadDeliveryState_(value) {
+  var parts = /^منتظر بریج\|(\d+)\|(\d+)(?:\|[a-zA-Z0-9-]+)?$/.exec(String(value || ''));
+  return parts ? { due: Number(parts[1]), attempts: Number(parts[2]) } : null;
+}
+
+function brLeadSheetRetry_(job, url, secret) {
+  var lookup = brLeadReceiptState_(job.code);
+  if (lookup === 'booked' || lookup === 'unbooked') return 'تأیید در بریج';
+
+  var delay = Math.min(60, 5 * Math.pow(2, Math.min(4, job.attempts))) * 60000;
+  var pending = 'منتظر بریج|' + (lgNow_() + delay) + '|' + (job.attempts + 1);
+  if (lookup !== 'missing') return pending;
+
+  var body = brLeadBody_(job.lead, job.code, job.chat);
+  if (!body.mobile && !body.telegramUsername) return 'نیاز به بررسی|اطلاعات تماس';
+  var status;
+  try { status = brLeadPost_(url, JSON.stringify(body), secret); } catch (e) { return pending; }
+  if (status === 400 || status === 422) return 'نیاز به بررسی|HTTP ' + status;
+  return pending;
+}
+
+/* صف روی خود سطر لید است. قفل فقط برای برداشتن کار و ثبت وضعیت گرفته می‌شود. */
+function brLeadSheetTick_() {
+  if (TG_DRY || !brLeadReceiptEnabled_()) return 0;
+  var url = brLeadUrl_(), secret = brHandoffSecret_();
+  if (!url || !secret) return 0;
+  var lock = tgLock_();
+  if (!lock.tryLock(1000)) return 0;
+  var jobs = [];
+  try {
+    var sh = tgSS_().getSheetByName(TG_LEADS), last = sh.getLastRow();
+    if (last < 2) return 0;
+    var column = tgLeadCol_(BR_LEAD_DELIVERY_HEAD);
+    var now = lgNow_();
+    var pending = sh.getRange(2, column, last - 1, 1).getValues();
+    for (var i = 0; i < pending.length && jobs.length < BR_LEAD_SHEET_BATCH; i++) {
+      var state = brLeadDeliveryState_(pending[i][0]);
+      if (!state || state.due > now) continue;
+      var row = i + 2, cell = sh.getRange(row, column);
+      var values = sh.getRange(row, 1, 1, 13).getValues()[0];
+      var code = tgLeadCode_(row);
+      if (!/^L-\d{1,16}$/.test(code)) continue;
+      var lease = 'منتظر بریج|' + (now + 10 * 60000) + '|' + state.attempts + '|' + Utilities.getUuid();
+      cell.setValue(lease);
+      jobs.push({ cell: cell, lease: lease, code: code, attempts: state.attempts, chat: tgLeadChat_(values[12]),
+        lead: { name: values[3], phone: values[5], firstText: values[7], note: values[12] } });
+    }
+    if (jobs.length) SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+
+  var confirmed = 0;
+  jobs.forEach(function (job) {
+    var next = brLeadSheetRetry_(job, url, secret);
+    if (!lock.tryLock(1000)) return;
+    try {
+      if (String(job.cell.getValue()) !== job.lease) return;
+      job.cell.setValue(next);
+      SpreadsheetApp.flush();
+      if (next === 'تأیید در بریج') confirmed++;
+    } finally { lock.releaseLock(); }
+  });
+  return confirmed;
+}
+
 /** بستن تلاش فقط پس از دیدن مرجع پایدار؛ 2xx فرم عمومی به‌تنهایی این شاهد را ندارد. */
 function brLeadAttempt_(url, body, sec, code, verify) {
   var track = code && brLeadReceiptEnabled_();
@@ -298,6 +378,7 @@ function brLeadPush_(o, row) {
     var mm = String(o && o.note || '').match(/chat_id: (\d+)/);
     var web = !mm && String(o && o.channel || '') === 'فرم سایت';   /* v170.113 (E42، E53): لید فرم سایت هم به پل */
     if (!mm && !web) return 'skip';   /* واتس‌اپ و بقیه: هنوز نه */
+    if (row && brLeadTracked_(o.note)) return 'later';
     var url = brLeadUrl_(), sec = brHandoffSecret_();
     if (!url || !sec) return 'skip';
     var code = ''; try { code = row && typeof row === 'number' && typeof tgLeadCode_ === 'function' ? tgLeadCode_(row) : ''; } catch (eC) {}

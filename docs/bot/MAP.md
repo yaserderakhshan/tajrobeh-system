@@ -62,7 +62,7 @@
 | فرم سایت | فرم وردپرس ← `doPost` ← لید (زیر قفل، تکراری حذف) | `Code.gs` |
 | پذیرش | کارت لید، تماس اول، پیگیری دوساعته، واگذاری، گزارش روزانه | `tgLeadCardText_`، `tgSlaTick_` |
 | نتیجهٔ معارفه | نبود رسید درمانگر همان دور به پذیرش می‌رسد. نخستین پاسخ معتبر همان رزرو ثبت می‌شود. در رزرو دوباره، نسخهٔ کارت عوض و نشانهٔ یادآوری قبلی پاک می‌شود. | `v168MeetStep_`، `tgIntroNoticeSend_`، `tgClaimMeetOutcome_` |
-| لید بات و مینی‌اپ | در حالت `BRIDGE_LEAD_RECEIPTS`، ثبت کد لید از مسیر امضاشدهٔ بریج بررسی می‌شود. در راه‌اندازی آزمایشی، ابتدا `RECEPTION_BOT_NURTURE_SYNC_ENABLED` را در بریج فعال کنید. | `brLeadPush_`، `brLeadRetryTick_` |
+| لید بات و مینی‌اپ | با `BRIDGE_LEAD_RECEIPTS`، لید تلگرامی همراه وضعیت «منتظر بریج» در همان سطر ذخیره می‌شود. کار زمان‌دار حداکثر چهار سطر را در هر نوبت زیر بودجهٔ اجرا برمی‌دارد. استعلام امضاشدهٔ کد لید وضعیت را به «تأیید در بریج» می‌رساند. اطلاعات تماس ناقص یا پاسخ ۴۰۰/۴۲۲ با «نیاز به بررسی» مشخص می‌شود و پس از اصلاح، پذیرش می‌تواند وضعیت سطر را به مقدار `منتظر بریج\|0\|0` برگرداند. برای راه‌اندازی آزمایشی ابتدا `RECEPTION_BOT_NURTURE_SYNC_ENABLED` در بریج فعال شود. | `tgAppendLead_`، `brLeadSheetTick_` |
 | ادامهٔ اختیاری در بریج | با `BRIDGE_CONTINUE`، کاربر می‌تواند بعد از درخواست به انتخاب درمانگر، بعد از رزرو به جلسه‌های من و با `/wallet` به کیف پول بریج برود. ورود تلگرام یا شماره مقصد یکسان دارد. | `lgContinueRows_`، `lgStart_` |
 | درمانگر | اتصال خودسرویس: نام و شماره ← درخواست ← تأیید پذیرش یا یاسر با یک لمس (v166.21) ← منوی درمانگر، وقت‌ها، جلسه‌ها | `tgTherSignup_`، `tgTqRequest_`، `tgOnTq_` |
 | همکار | «🪪 نقش دیگری دارم»: نام ← درخواست ← تأیید پذیرش یا یاسر (v166.21) | `tgRoleClaimName_`، `tgTqRequest_` |
@@ -92,7 +92,7 @@
 | فایل | خط | تابع |
 |---|---|---|
 | `Code.gs` | ۳۹۰ | ۳۱ |
-| `telegram.gs` | ۳۸۰۷۱ | ۲۰۵۷ |
+| `telegram.gs` | ۳۸۰۷۸ | ۲۰۵۷ |
 | `building.gs` | ۲۰۵۰ | ۱۶۹ |
 | `social.gs` | ۴۸۹ | ۳۳ |
 | `partners.gs` | ۱۹۱۹ | ۱۶۱ |
@@ -107,14 +107,14 @@
 | `gemini_setup.gs` | ۵۷۹ | ۴۰ |
 | `mig.gs` | ۴۲۲ | ۲۵ |
 | `publish.gs` | ۱۸۳۵ | ۱۳۳ |
-| `v168.gs` | ۲۵۸۶ | ۱۵۷ |
+| `v168.gs` | ۲۵۸۷ | ۱۵۷ |
 | `wppage.gs` | ۱۹۳ | ۱۵ |
 | `cover.gs` | ۳۸۷ | ۲۷ |
 | `magseo.gs` | ۶۱۶ | ۴۴ |
 | `panel.gs` | ۲۰۹ | ۱۹ |
 | `secrets.gs` | ۱۹۵ | ۱۱ |
-| `bridge.gs` | ۱۰۰۲ | ۷۵ |
-| `login.gs` | ۶۰۹ | ۳۹ |
+| `bridge.gs` | ۱۰۸۳ | ۸۰ |
+| `login.gs` | ۶۲۳ | ۳۹ |
 | `wink.gs` | ۱۷۹ | ۱۱ |
 | `stuck.gs` | ۵۰۹ | ۳۳ |
 | `leadmodel.gs` | ۸۲۱ | ۴۴ |
@@ -256,7 +256,7 @@
 | `TG_INP_PLACES` | «مکان‌های حضوری» | `telegram.gs` `v168.gs` |
 | `TG_INP_ROOMS` | «اتاق‌های حضوری» | `telegram.gs` |
 | `TG_INP_RULES` | «قوانین حضوری» | `telegram.gs` |
-| `TG_LEADS` | «لیدها» | `Code.gs` `telegram.gs` `partners.gs` `voice.gs` `v168.gs` `leadmodel.gs` `comments.gs` `v17013.gs` `ebi.gs` `leadfix.gs` `specialty.gs` `leadspeed.gs` `leadclaim.gs` `agents.gs` |
+| `TG_LEADS` | «لیدها» | `Code.gs` `telegram.gs` `partners.gs` `voice.gs` `v168.gs` `bridge.gs` `leadmodel.gs` `comments.gs` `v17013.gs` `ebi.gs` `leadfix.gs` `specialty.gs` `leadspeed.gs` `leadclaim.gs` `agents.gs` |
 | `TG_LEAD_EV_TAB` | «رویدادهای لید» | `telegram.gs` `comments.gs` `leadspeed.gs` |
 | `TG_MAG_TOPICS_TAB` | «موضوعات مجله» | `telegram.gs` |
 | `TG_MIG_TAB` | «تست مهاجرت» | `mig.gs` |

@@ -439,11 +439,25 @@ function lgTests() {
     ok('لید مینی‌اپ یوزرنیم را در فیلد موبایل تکرار نمی‌کند', !miniLead.mobile && miniLead.telegramUsername === 'synthetic_user' && miniLead.sourceLeadCode === 'L-123');
     ok('شناسهٔ عددی چت جای موبایل ارسال نمی‌شود', !brLeadBody_({ phone: '123' }, '', '123').mobile);
     TG_CFG_.BRIDGE_LEAD_RECEIPTS = 'بله';
-    TG_MEM['nu:bridge'] = function () { return 'unknown'; };
     var withReceipt = brLeadPush_(o, 2);
-    ok('پاسخ ۲۰۰ بی شاهد ثبت، کد لید را در صف نگه می‌دارد', withReceipt === 'later' && brLeadState_().q[0].code === tgLeadCode_(2));
+    ok('صف لید تلگرام به صف هشت‌تایی مشترک دست نمی‌زند', withReceipt === 'later' && !brLeadState_().q.length && brLeadTracked_(o.note));
+    var job = { code: 'L-9999', lead: o, chat: '123', attempts: 0 };
+    var beforeSheetPost = TG_MEM['br:leads'].length;
+    TG_MEM['nu:bridge'] = function () { return 'unknown'; };
+    var waitForEndpoint = brLeadSheetRetry_(job, BR_LEAD_URL_DEF, brHandoffSecret_());
+    ok('اگر وضعیت بریج نامعلوم است، مدخل برای بعد می‌ماند و درخواست تکراری نمی‌رود',
+      brLeadDeliveryState_(waitForEndpoint).attempts === 1 && TG_MEM['br:leads'].length === beforeSheetPost);
+    TG_MEM['nu:bridge'] = function () { return 'missing'; };
+    var waitForReceipt = brLeadSheetRetry_(job, BR_LEAD_URL_DEF, brHandoffSecret_());
+    ok('پاسخ ۲۰۰ بدون رسید، وضعیت را منتظر نگه می‌دارد', brLeadDeliveryState_(waitForReceipt).due > lgNow_() &&
+      TG_MEM['br:leads'].length === beforeSheetPost + 1);
+    var badContact = { code: job.code, lead: { note: 'chat_id: 123' }, chat: '123', attempts: 0 };
+    ok('لید فاقد راه تماس برای بررسی باقی می‌ماند', brLeadSheetRetry_(badContact, BR_LEAD_URL_DEF, brHandoffSecret_()) === 'نیاز به بررسی|اطلاعات تماس');
+    brOutQueue_({ t: 'lead', b: JSON.stringify(brLeadBody_(o, job.code, job.chat)), code: job.code });
     var postsBeforeReceipt = TG_MEM['br:leads'].length;
     TG_MEM['nu:bridge'] = function () { return 'unbooked'; };
+    ok('رسید شیت لید را بدون POST دیگر تأیید می‌کند', brLeadSheetRetry_(job, BR_LEAD_URL_DEF, brHandoffSecret_()) === 'تأیید در بریج' &&
+      TG_MEM['br:leads'].length === postsBeforeReceipt);
     ok('رسید ثبت پس از قطع پاسخ بدون ارسال دوباره صف لید را می‌بندد',
       brLeadRetryTick_() === 1 && brLeadState_().confirmed === 1 && TG_MEM['br:leads'].length === postsBeforeReceipt);
     delete TG_CFG_.BRIDGE_LEAD_RECEIPTS;
