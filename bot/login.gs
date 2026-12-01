@@ -546,7 +546,7 @@ function lgTests() {
     ok('رسید ثبت پس از قطع پاسخ بدون ارسال دوباره صف لید را می‌بندد',
       brLeadRetryTick_() === 1 && brLeadState_().confirmed === 1 && TG_MEM['br:leads'].length === postsBeforeReceipt);
     var verifiedLead = { source: 'Telegram mini app', name: 'Sample Person', firstText: 'Synthetic request', note: 'chat_id: 5550061', // pii:ok شناسهٔ ساختگی آزمون
-      phone: '6700000001', verifiedTelegramChatId: 6700000001 };
+      phone: '6700000001', verifiedTelegramChatId: 6700000001 }; // pii:ok شناسهٔ ساختگی آزمون
     ok('پذیرش تأییدشدهٔ مینی‌اپ پیش‌فرض خاموش است', !brVerifiedLeadSnapshot_(verifiedLead));
     TG_CFG_.BRIDGE_VERIFIED_TELEGRAM_INTAKE = 'بله';
     var verified = brVerifiedLeadSnapshot_(verifiedLead);
