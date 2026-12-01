@@ -8,9 +8,9 @@ name: رلهٔ وبهوک · ورکر لبه
 on:
   push:
     branches: [main]
-    paths: ['edge/relay/**', '.github/workflows/relay-edge.yml']
+    paths: ['edge/relay/**', '.github/workflows/relay-edge.yml', 'site/pages/503886-app.html']
   pull_request:
-    paths: ['edge/relay/**', '.github/workflows/relay-edge.yml']
+    paths: ['edge/relay/**', '.github/workflows/relay-edge.yml', 'site/pages/503886-app.html']
   workflow_dispatch:
     inputs:
       target:
@@ -185,6 +185,8 @@ jobs:
           PILOT_RELAY_OUTBOUND_KEY: ${{ secrets.PILOT_RELAY_OUTBOUND_KEY }}
           PILOT_RELAY_OUTBOUND_BOT_TOKEN: ${{ secrets.PILOT_RELAY_OUTBOUND_BOT_TOKEN }}
           PILOT_RELAY_OUTBOUND_REQUIRE_MESSAGE_ID: ${{ vars.PILOT_RELAY_OUTBOUND_REQUIRE_MESSAGE_ID || '0' }}
+          PILOT_MINI_APP_ENABLED: ${{ vars.PILOT_MINI_APP_ENABLED || '0' }}
+          PILOT_MINI_APP_BOT_USERNAME: ${{ vars.PILOT_MINI_APP_BOT_USERNAME }}
         run: |
           set -euo pipefail
           if [ "$SET_WEBHOOK" = true ]; then
@@ -201,7 +203,7 @@ jobs:
           npx -y "$WRANGLER" deploy --env pilot
           npx -y "$WRANGLER" secret bulk "$file" --env pilot
           existing=$(npx -y "$WRANGLER" secret list --env pilot)
-          for name in BRIDGE_LINK_ENDPOINT BRIDGE_LINK_SECRET RELAY_OUTBOUND_KEY RELAY_OUTBOUND_BOT_TOKEN; do
+          for name in BRIDGE_LINK_ENDPOINT BRIDGE_LINK_SECRET RELAY_OUTBOUND_KEY RELAY_OUTBOUND_BOT_TOKEN MINI_APP_BOT_USERNAME; do
             if ! jq -e --arg key "$name" 'has($key)' "$file" >/dev/null &&
               jq -e --arg key "$name" 'any(.[]; .name == $key)' <<< "$existing" >/dev/null; then
               echo y | npx -y "$WRANGLER" secret delete "$name" --env pilot

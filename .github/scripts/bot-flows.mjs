@@ -175,6 +175,21 @@ export function runFlows(botDir) {
       missing.status === 'ok' && __post('synthetic-hook', __nonce, { update_id: 9103 }).receipt === 'telegram-v1' && __handled === 2
     `));
   }
+  // رزرو در چت تا زمانی که مینی‌اپ مستقل در پایلوت آماده است
+  {
+    const b = loadBot(botDir); seedFixtures(b);
+    chk('مینی‌اپ: مقصد تولید تا وقتی پایلوت انتخاب نشده در منو می‌ماند', b.run('tgMiniAppUrl_() === TG_APP_URL'));
+    chk('مینی‌اپ پایلوت: مقصد تولید یا تنظیم خالی به رزرو در چت می‌رسد', b.run(
+      "TG_CFG_ = { BRIDGE_PILOT_ORIGIN: 'https://bridge-preview.example.test', TG_PILOT_MINI_APP_URL: TG_APP_URL };" +
+      "var __zones = 0; tgAskZone_ = function () { __zones++; };" +
+      "tgPrivate_({ chat: { id: 7401, type: 'private' }, from: { id: 7401 }, text: '🗓 رزرو سریع وقت' });" +
+      "var __button = tgMiniAppButton_('رزرو'); __zones === 1 && __button.callback_data === 'intro:zone' && !__button.web_app"
+    ));
+    chk('مینی‌اپ پایلوت: نشانی Worker اختصاصی روی دکمهٔ منو قرار می‌گیرد', b.run(
+      "TG_CFG_.TG_PILOT_MINI_APP_URL = 'https://tajrobeh-relay-pilot.sample.workers.dev/mini-app';" +  // pii:ok synthetic account
+      "tgMenu_().keyboard[0][1].web_app.url === TG_CFG_.TG_PILOT_MINI_APP_URL"
+    ));
+  }
   // درخواست بدون شماره از پیام خصوصی تلگرام و ثبت روی شیت
   {
     const b = loadBot(botDir); seedFixtures(b);

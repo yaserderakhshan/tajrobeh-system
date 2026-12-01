@@ -2093,6 +2093,7 @@ function dec(s) { var t = document.createElement('textarea'); t.innerHTML = Stri
 function first(n) { return String(n || '').replace(/\s+/g, ' ').trim(); }
 var PPL = null;
 function people() {
+if (typeof PILOT_MINI_APP !== 'undefined') return Promise.resolve({ bySlug: {}, byName: {}, list: [] });
 if (PPL) return Promise.resolve(PPL);
 try {
 var o = JSON.parse(localStorage.getItem('tjapp.ppl') || 'null');
@@ -2187,6 +2188,7 @@ b.onclick = function () { tap(); var sl = b.getAttribute('data-sl'); go(function
 /* ─────────── درمانگرها: فهرست، کارت، وقت ─────────── */
 var EDGE = 'https://tajrobeh-edge.yaserderakhshan.workers.dev';
 function edgeThers() {
+if (!EDGE) return call('thers', {});
 return fetch(EDGE + '/thers', { credentials: 'omit' }).then(function (r) { return r.json(); })
 .then(function (d) { return (d ? d.ok : false) ? d : call('thers', {}); })['catch'](function () { return call('thers', {}); });
 }

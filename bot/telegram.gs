@@ -1840,6 +1840,19 @@ const TG_LINK_OUTSIDE = 'https://tajrobeh.life/persian-therapy/';
 const TG_LINK_SCHOOL  = 'https://tajrobeh.life/course/';
 const TG_LINK_CHANNEL = 'https://t.me/tajrobeh_life';
 const TG_APP_URL      = 'https://tajrobeh.life/app/';   // مینی‌اپ داخل تلگرام
+cfg_('TG_PILOT_MINI_APP_URL', '');
+
+function tgMiniAppUrl_() {
+  const origin = brPilotOrigin_();
+  if (origin === null) return TG_APP_URL;
+  const url = String(cfg_('TG_PILOT_MINI_APP_URL', '') || '').trim();
+  return origin && /^https:\/\/tajrobeh-relay-pilot\.[a-z0-9-]+\.workers\.dev\/mini-app$/.test(url) ? url : '';
+}
+
+function tgMiniAppButton_(text) {
+  const url = tgMiniAppUrl_();
+  return url ? { text: text, web_app: { url: url } } : { text: text, callback_data: 'intro:zone' };
+}
 
 const TG_SLOTS  = 'اسلات معارفه';
 const TG_THER   = 'درمانگران';
@@ -2368,6 +2381,7 @@ function tgPrivate_(m) {
   const chat  = m.chat.id;
   const name  = [m.from.first_name, m.from.last_name].filter(String).join(' ').trim() || 'بدون نام';
   const uname = m.from.username ? '@' + m.from.username : '';
+  if (String(m.text || '').trim() === '🗓 رزرو سریع وقت' && !tgMiniAppUrl_()) return tgAskZone_(chat);
   if (String(m.text || '').trim() === TG_INTAKE_NO_PHONE) {
     if (m.chat.type === 'private' && String(m.from.id) === String(chat)) return tgIntakeWithoutPhone_(chat, name);
     return;
@@ -4211,7 +4225,7 @@ function tgStyleResult_(chat) {
             '\n\n' + T_STYLE_TAIL;
   tgSend_(chat, t, { inline_keyboard: [
     [{ text: '🍓 با همین نتیجه شروع کنیم', callback_data: 'go' }],
-    [{ text: '🗓 دیدن وقت‌های آزاد معارفه', web_app: { url: TG_APP_URL } }],
+    [tgMiniAppButton_('🗓 دیدن وقت‌های آزاد معارفه')],
     [{ text: '✏️ دوباره جواب می‌دهم', callback_data: 'pf:redo' }]
   ] });
 }
@@ -4443,13 +4457,6 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   // منوی اصلی همین‌جا جای کیبورد شماره را می‌گیرد؛ پیام جدا برای remove_keyboard لازم نیست
   tgSend_(chat, known > 0 ? T_PHONE_KNOWN : (sc.answered ? T_AFTER_PHONE_Q : T_AFTER_PHONE), tgMenu_());
   tgSetFlag_('ft', chat, 3600);
-  const nudgeKb = {
-    inline_keyboard: [
-      [{ text: '🗓 دیدن وقت‌های آزاد معارفه', web_app: { url: TG_APP_URL } }],
-      [{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]
-    ]
-  };
-
   var leadOk = true;
   if (known > 0 && !bindOk) {
     try { tgLeadNote_(known, 'همین شماره از یک حساب تلگرام دیگر هم فرستاده شد (شناسهٔ پیام‌دهنده: ' + chat + '). شماره تأییدشده نبود، پس خودکار وصل نشد؛ اگر همین مراجع است، پذیرش وصل کند.', 'بات'); } catch (eNb) { tgErr_('tgOnPhone_ bind', eNb); }
@@ -4469,10 +4476,13 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   /* v166.12: «seen» فقط بعد از ثبت موفق؛ اگر نوشتن شکست خورد، لید در صف تکرار (TG_LEAD_RETRY) می‌ماند و مراجع هم می‌تواند دوباره بفرستد */
   if (leadOk) tgSetFlag_('seen', chat, 21600);
   const bridgeRows = leadOk && bindOk ? lgMatchRows_() : [];
-  if (bridgeRows.length) nudgeKb.inline_keyboard.splice(1, 1, ...bridgeRows);
+  const pilot = brPilotOrigin_() !== null;
+  const legacyRows = pilot ? [] : [[{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]];
+  const nudgeKb = { inline_keyboard: [[tgMiniAppButton_('🗓 دیدن وقت‌های آزاد معارفه')],
+    ...(bridgeRows.length ? bridgeRows : legacyRows)] };
   const signupNudge = bridgeRows.length
     ? 'در صورت تمایل، می‌توانید مسیر انتخاب درمانگر را در بریج ادامه دهید. پیگیری پذیرش ادامه دارد.'
-    : T_SIGNUP_NUDGE;
+    : pilot ? 'می‌توانید وقت معارفه را همین‌جا در تلگرام انتخاب کنید.' : T_SIGNUP_NUDGE;
   try { if (typeof vxcAfterPhone_ === 'function') vxcAfterPhone_(chat); } catch (eVx) {}   /* v166: برداشت مچ‌میکینگ صوتی در یادداشت لید */
 
   if (region === 'خارج از ایران') {
@@ -4735,6 +4745,7 @@ function tgOnCallback_(cq) {
   if (data === 'sw:n') return tgOnSessWeekly_(chat, false);
   if (data === 'em:ask') { tgSetFlag_('emask', chat, 3600); return tgSend_(chat, 'ایمیلتان را بنویسید.\nدعوت این جلسه به همان آدرس می‌رسد و ساعتش را به وقت خودتان نشان می‌دهد.'); }
   if (data === 'go') return tgQuizTopic_(chat);
+  if (data === 'intro:zone') return tgAskZone_(chat);
   if (data.indexOf('t:') === 0) return tgQuizNeeds_(chat, data.slice(2));
   if (data.indexOf('g:') === 0) return tgQuizDone_(chat, data.slice(2));
   if (data.indexOf('ann:') === 0) return tgAnnOpen_(chat, Number(data.slice(4)));
@@ -5011,7 +5022,8 @@ function tgOnBook_(chat, name, idx) {
     if (!haveEmail) kb0.push([{ text: '📧 ایمیلم را می‌دهم', callback_data: 'em:ask' }]);
     kb0.push(...tgClientCancelRows_(chat, bookedRow));
     var sessionRows = lgContinueRows_('sessions');
-    kb0.push(...(sessionRows.length ? sessionRows : [[{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]]));
+    if (sessionRows.length) kb0.push(...sessionRows);
+    else if (brPilotOrigin_() === null) kb0.push([{ text: '🔐 ثبت‌نام در پلتفرم تجربه', url: TG_LINK_SIGNUP }]);
     tgSend_(chat, msg, { inline_keyboard: kb0 });
     tgDel_('off', chat);
 
@@ -6840,9 +6852,12 @@ function tgCooldown_(key, sec) {
 }
 
 function tgMenu_() {
+  const app = tgMiniAppUrl_();
+  const book = { text: '🗓 رزرو سریع وقت' };
+  if (app) book.web_app = { url: app };
   return {
     keyboard: [
-      [{ text: '🍓 شروع درمان' }, { text: '🗓 رزرو سریع وقت', web_app: { url: TG_APP_URL } }],
+      [{ text: '🍓 شروع درمان' }, book],
       [{ text: '🩺 رزرو جلسهٔ درمان' }],
       [{ text: '🧭 تست سبک درمانی من' }, { text: '📚 محتوای تجربه' }],
       [{ text: (typeof asOn_ === 'function' && asOn_()) ? AS_BTN : '❓ سؤال‌های متداول' }, { text: '🧑‍⚕️ خدمات ما' }],
@@ -7347,8 +7362,9 @@ function tgSetup() {
   tgApi_('setMyDescription', {
     description: 'مرکز تجربه زندگی 🍓 اینجا شماره‌تان را می‌گیریم تا تیم پذیرش تماس بگیرد و مناسب‌ترین درمانگر را پیشنهاد بدهد. برای شروع دکمهٔ Start را بزنید.'
   });
+  const app = tgMiniAppUrl_();
   tgApi_('setChatMenuButton', {
-    menu_button: { type: 'web_app', text: '🍓 اپ تجربه', web_app: { url: TG_APP_URL } }
+    menu_button: app ? { type: 'web_app', text: '🍓 اپ تجربه', web_app: { url: app } } : { type: 'default' }
   });
   tgEnsureMeetColumn_();
   tgWriteBotName_();
@@ -33078,14 +33094,14 @@ function tgAppNudgeText_(roles) {
   return '📱 <b>همین کارها، در مینی‌اپ</b>\n' + lines.map(function (x) { return '• ' + x; }).join('\n') +
     '\n\nهرچه اینجا انجام می‌دهید در مینی‌اپ هم هست، با تصویر و سریع‌تر. هر کدام راحت‌تر بود.';
 }
-function tgAppNudgeKb_() { return { inline_keyboard: [[{ text: '📱 باز کردن مینی‌اپ', web_app: { url: TG_APP_URL } }]] }; }
+function tgAppNudgeKb_() { return { inline_keyboard: [[tgMiniAppButton_('📱 باز کردن مینی‌اپ')]] }; }
 function tgAppNudge_(u) {
   var m = u && u.message;
   if (!m || !m.chat || m.chat.type !== 'private' || !m.text) return false;
   var chat = String(m.chat.id);
   /* v166.27 (گزارش ۳.۹): پیش از این برای هر کاربر یک Script Property «ND<chat>» ساخته می‌شد و سقف ۵۰۰ کیلوبایتی
      تنظیمات اسکریپت را پر می‌کرد. حالا فقط اولین پیام کاربر تازه (سطر تازه در «کاربران بات») معرفی مینی‌اپ را می‌گیرد. */
-  if (!TG_USER_NEW) return false;
+  if (!TG_USER_NEW || !tgMiniAppUrl_()) return false;
   TG_USER_NEW = false;
   var roles = [];
   try { var ro = tgRolesOf_(chat, m.from && m.from.username); roles = (ro && ro.roles) || []; } catch (e) {}
