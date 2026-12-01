@@ -1,8 +1,9 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { pilotMiniAppSettings } from '../src/pilot-mini-app.js';
 
 const bridgeFlags = ['BRIDGE_LINK_ENABLED', 'BRIDGE_CHAT_ACTIONS_ENABLED', 'BRIDGE_PROFILE_READ_ENABLED'];
-const switches = [...bridgeFlags, 'RELAY_GAS_REQUIRE_RECEIPT', 'RELAY_OUTBOUND_REQUIRE_MESSAGE_ID'];
+const switches = [...bridgeFlags, 'RELAY_GAS_REQUIRE_RECEIPT', 'RELAY_OUTBOUND_REQUIRE_MESSAGE_ID', 'MINI_APP_ENABLED'];
 
 function httpsEndpoint(value, name) {
   if (!URL.canParse(value)) throw new Error(`Missing or invalid ${name}`);
@@ -26,6 +27,12 @@ export function pilotBindings(env) {
   if (!/^[A-Za-z0-9_-]{1,256}$/.test(inbound)) throw new Error('Missing or invalid PILOT_RELAY_TG_SECRET');
   bindings.RELAY_TG_SECRET = inbound;
   bindings.BOT_EXEC_URL = httpsEndpoint(input('BOT_EXEC_URL'), 'PILOT_BOT_EXEC_URL').href;
+  if (bindings.MINI_APP_ENABLED === '1') {
+    const template = readFileSync(new URL('../../../site/pages/503886-app.html', import.meta.url), 'utf8');
+    const username = input('MINI_APP_BOT_USERNAME');
+    pilotMiniAppSettings(template, bindings.BOT_EXEC_URL, username);
+    bindings.MINI_APP_BOT_USERNAME = username;
+  }
 
   const bridgeEndpoint = input('BRIDGE_LINK_ENDPOINT');
   const bridgeSecret = input('BRIDGE_LINK_SECRET');

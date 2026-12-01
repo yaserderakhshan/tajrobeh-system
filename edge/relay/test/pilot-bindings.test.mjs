@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { pilotBindings } from '../scripts/pilot-bindings.mjs';
+import { renderPilotMiniApp } from '../src/pilot-mini-app.js';
 
 const pilot = {
   PILOT_RELAY_TG_SECRET: 'synthetic-only',
@@ -35,4 +37,22 @@ test('pilot validates flags and outbound credentials independently', () => {
   const bindings = pilotBindings({ ...pilot, PILOT_RELAY_OUTBOUND_REQUIRE_MESSAGE_ID: '1', PILOT_RELAY_OUTBOUND_KEY: 'test-key', PILOT_RELAY_OUTBOUND_BOT_TOKEN: 'test-token' });
   assert.equal(bindings.RELAY_OUTBOUND_REQUIRE_MESSAGE_ID, '1');
   assert.equal(bindings.RELAY_OUTBOUND_BOT_TOKEN, 'test-token');
+});
+
+test('pilot Mini App uses only its test Apps Script and bot for client actions', () => {
+  const template = readFileSync(new URL('../../../site/pages/503886-app.html', import.meta.url), 'utf8');
+  const liveExec = template.match(/var API = '(https:[^']+)';/)[1];
+  const enabled = { ...pilot, PILOT_MINI_APP_ENABLED: '1', PILOT_MINI_APP_BOT_USERNAME: 'example_test_bot' };
+  assert.throws(() => pilotBindings({ ...enabled, PILOT_BOT_EXEC_URL: liveExec }), /separate Apps Script/);
+  assert.throws(() => pilotBindings({ ...enabled, PILOT_BOT_EXEC_URL: 'https://other.example.test/exec' }), /separate Apps Script/);
+  assert.throws(() => pilotBindings({ ...enabled, PILOT_MINI_APP_BOT_USERNAME: 'Tajrobehlife_bot' }), /separate Telegram/);
+  const bindings = pilotBindings(enabled);
+  const html = renderPilotMiniApp(template, bindings.BOT_EXEC_URL, bindings.MINI_APP_BOT_USERNAME);
+  assert.ok(html.includes('var PILOT_MINI_APP = true;'));
+  assert.ok(html.includes("var EDGE = '';"));
+  assert.ok(html.includes(bindings.BOT_EXEC_URL));
+  assert.ok(html.includes('https://t.me/example_test_bot?start=off'));
+  assert.ok(!html.includes(liveExec));
+  assert.ok(!html.includes('https://t.me/tajrobehlife_bot'));
+  assert.equal(pilotBindings(pilot).MINI_APP_ENABLED, '0');
 });

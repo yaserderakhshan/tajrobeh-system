@@ -19,7 +19,13 @@ crons = ["*/10 * * * *"]   # تور ایمنی کنار آلارم دیوریب�
 
 [env.pilot]
 name = "tajrobeh-relay-pilot"
+main = "src/pilot.js"
 workers_dev = true
+
+[[env.pilot.rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = true
 
 [[env.pilot.durable_objects.bindings]]
 name = "RELAY"
