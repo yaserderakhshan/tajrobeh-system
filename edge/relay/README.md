@@ -77,6 +77,19 @@
 | `RELAY_WA_APP_SECRET` | اختیاری: رمز اپ متا برای سنجش امضا |
 | `TELEGRAM_TOKEN` | اختیاری: فقط برای گزینهٔ `set_webhook` در اجرای دستی |
 
+## رلهٔ پایلوت مستقل
+
+در اجرای دستی `relay-edge.yml`، گزینهٔ `target=pilot` از محیط GitHub به نام `telegram-pilot` و محیط Wrangler به نام `pilot` استفاده می‌کند. Worker با نام `tajrobeh-relay-pilot` و Durable Object نسخهٔ `v1` خودش ساخته می‌شود. در Wrangler، اتصال Durable Object جداگانه برای هر محیط تعریف می‌شود. [مستند محیط‌های Cloudflare Durable Objects](https://developers.cloudflare.com/durable-objects/reference/environments/)
+
+اول بریج، Apps Script، شیت و بات اختصاصی آزمون را آماده کنید. در محیط `telegram-pilot`، `PILOT_CLOUDFLARE_API_TOKEN`، `PILOT_CLOUDFLARE_ACCOUNT_ID`، `PILOT_RELAY_TG_SECRET` و `PILOT_BOT_EXEC_URL` را با مقادیر همان محیط تنظیم کنید. برای ارسال به بریج، `PILOT_BRIDGE_LINK_ENDPOINT` و `PILOT_BRIDGE_LINK_SECRET` همراه با پرچم‌های `PILOT_BRIDGE_LINK_ENABLED`، `PILOT_BRIDGE_CHAT_ACTIONS_ENABLED` یا `PILOT_BRIDGE_PROFILE_READ_ENABLED` لازم‌اند. برای مسیر خروجی، `PILOT_RELAY_OUTBOUND_KEY` و `PILOT_RELAY_OUTBOUND_BOT_TOKEN` از بات مخصوص آزمون می‌آیند. پذیرش رسیدهای اجباری با `PILOT_RELAY_GAS_REQUIRE_RECEIPT` و `PILOT_RELAY_OUTBOUND_REQUIRE_MESSAGE_ID` در پایلوت کنترل می‌شود.
+
+در کار استقرار پایلوت، `set_webhook=false` بماند. پس از سبز شدن `/health`، وبهوک **بات اختصاصی آزمون** به نشانی Worker گزارش‌شده وصل می‌شود. سلامت صف شاهد دریافت پیام روی گوشی نیست. اثبات تحویل به پیام واقعی و بازخوانی پاسخ بریج نیاز دارد.
+
+```bash
+cd edge/relay
+npx -y wrangler@4.20.0 deploy --env pilot --dry-run
+```
+
 ## تعویض رمز وبهوک، بی گم شدن پیام
 
 **آیا بات باید رمز را بداند؟** بله، به دو دلیل:

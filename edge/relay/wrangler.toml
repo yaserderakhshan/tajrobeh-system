@@ -16,3 +16,18 @@ new_sqlite_classes = ["RelayQueue"]
 
 [triggers]
 crons = ["*/10 * * * *"]   # تور ایمنی کنار آلارم دیوریبل آبجکت
+
+[env.pilot]
+name = "tajrobeh-relay-pilot"
+workers_dev = true
+
+[[env.pilot.durable_objects.bindings]]
+name = "RELAY"
+class_name = "RelayQueue"
+
+[[env.pilot.migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayQueue"]
+
+[env.pilot.triggers]
+crons = ["*/10 * * * *"]
