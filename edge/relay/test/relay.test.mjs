@@ -324,6 +324,18 @@ test('معارفه فقط از چت خصوصی فرستنده و با کلید �
   assert.equal(action(choice, false), 'bot');
 });
 
+test('تأیید مشاهده فقط برای نسخهٔ مشخص از چت خصوصی به بریج می‌رود', () => {
+  const update = upd(1, 2, '/start is_' + 'c'.repeat(32) + '_2');
+  const route = (enabled) => describeTelegram(JSON.stringify(update), update, false, enabled).target;
+  assert.equal(route(true), 'bridge');
+  assert.equal(route(false), 'bot');
+  update.message.chat.type = 'group';
+  assert.equal(route(true), 'bot');
+  update.message.chat.type = 'private';
+  update.message.text += ' extra';
+  assert.equal(route(true), 'bot');
+});
+
 test('تیکت و پاسخ فقط از گفت‌وگوی خصوصی با مسیر فعال به بریج می‌روند', () => {
   const token = 'k_' + 'a'.repeat(32);
   const open = upd(1, 2, '/start ' + token);
