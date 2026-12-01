@@ -335,3 +335,21 @@ test('تیکت و پاسخ فقط از گفت‌وگوی خصوصی با مسی�
   assert.equal(describeTelegram(JSON.stringify(group), group, false, true).target, 'bot');
   assert.equal(describeTelegram(JSON.stringify(reply), reply, true).target, 'bot');
 });
+
+test('رلهٔ تیکت پاسخ مستقیم به کارت را با متن اصلی به بریج می‌رساند', () => {
+  const u = upd(1, 2, 'پاسخ آزمایشی');
+  u.message.reply_to_message = {
+    chat: { id: 2, type: 'private' },
+    from: { is_bot: true, username: 'sample_bot' },
+    text: 'Ticket messages\n/ticket_reply k_' + 'a'.repeat(32),
+  };
+  const raw = JSON.stringify(u);
+  assert.equal(describeTelegram(raw, u, false, true).target, 'bridge');
+  assert.equal(describeTelegram(raw, u, false, true).body, raw);
+  assert.equal(describeTelegram(raw, u, false, false).target, 'bot');
+  u.message.reply_to_message.chat.id = 3;
+  assert.equal(describeTelegram(JSON.stringify(u), u, false, true).target, 'bot');
+  u.message.reply_to_message.chat.id = 2;
+  u.message.reply_to_message.from.is_bot = false;
+  assert.equal(describeTelegram(JSON.stringify(u), u, false, true).target, 'bot');
+});

@@ -39,8 +39,12 @@ export function describeTelegram(raw, u, routePrivateLinks = false, routeChatAct
     m.chat.id === m.from.id && !m.from.is_bot && typeof m.text === 'string';
   const actions = /^\/(?:start i_[cton]_[a-f0-9]{32}_\d{1,2}|intro_continue i_c_[a-f0-9]{32}_\d{1,2}(?:\s[^]*)?)$/;
   const tickets = /^\/(?:start k_[a-f0-9]{32}|ticket_reply k_[a-f0-9]{32}(?:\s[^]*)?)$/;
+  const quoted = m?.reply_to_message;
+  const ticketResponse = privateText && m.text.trim() && !m.text.trimStart().startsWith('/') &&
+    quoted?.from?.is_bot === true && quoted.chat?.type === 'private' && quoted.chat.id === m.chat.id &&
+    typeof quoted.text === 'string' && /^\/ticket_reply k_[a-f0-9]{32}$/.test(quoted.text.slice(quoted.text.lastIndexOf('\n') + 1));
   const bridge = privateText && ((routePrivateLinks && /^\/start [A-Za-z0-9_-]{43}$/.test(m.text)) ||
-    (routeChatActions && (actions.test(m.text) || tickets.test(m.text))));
+    (routeChatActions && (actions.test(m.text) || tickets.test(m.text) || ticketResponse)));
   return { target: bridge ? 'bridge' : 'bot', k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
 }
 
