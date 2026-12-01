@@ -46,9 +46,10 @@ export function describeTelegram(raw, u, routePrivateLinks = false, routeChatAct
   const ticketResponse = privateText && m.text.trim() && !m.text.trimStart().startsWith('/') &&
     quoted?.from?.is_bot === true && quoted.chat?.type === 'private' && quoted.chat.id === m.chat.id &&
     typeof quoted.text === 'string' && TICKET_CARD_MARKER.test(quoted.text.slice(quoted.text.lastIndexOf('\n') + 1));
+  const tetherReceipt = /^\/start tu_[a-f0-9]{32}$/;
   const profile = /^\/bridge_profile(?:@[A-Za-z0-9_]{5,32})?$/i;
   const bridge = privateText && ((routeProfileRead && profile.test(m.text.trim())) || (routePrivateLinks && /^\/start [A-Za-z0-9_-]{43}$/.test(m.text)) ||
-    (routeChatActions && (actions.test(m.text) || TICKET_COMMAND.test(m.text) || ticketResponse)));
+    (routeChatActions && (actions.test(m.text) || TICKET_COMMAND.test(m.text) || ticketResponse || tetherReceipt.test(m.text))));
   return { target: bridge ? 'bridge' : 'bot', k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
 }
 

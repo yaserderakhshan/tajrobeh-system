@@ -377,6 +377,21 @@ test('تیکت مالی به نقش و گفت‌وگوی خصوصی اصلی م�
   assert.equal(describeTelegram(JSON.stringify(unknownAudience), unknownAudience, false, true).target, 'bot');
 });
 
+test('رسید همان سفارش تتر فقط از چت خصوصی به بریج می‌رود', () => {
+  const update = upd(1, 2, '/start tu_' + 'b'.repeat(32));
+  const route = (enabled) => describeTelegram(JSON.stringify(update), update, false, enabled).target;
+  assert.equal(route(true), 'bridge');
+  assert.equal(route(false), 'bot');
+  update.message.chat.type = 'group';
+  assert.equal(route(true), 'bot');
+  update.message.chat.type = 'private';
+  update.message.from.id = 3;
+  assert.equal(route(true), 'bot');
+  update.message.from.id = 2;
+  update.message.text += ' extra';
+  assert.equal(route(true), 'bot');
+});
+
 test('فرمان خواندن پروفایل فقط از چت خصوصی خود کاربر و با کلید مستقل به بریج می‌رود', () => {
   const update = upd(1, 2, '/bridge_profile@sample_bot');
   const route = (u, enabled) => describeTelegram(JSON.stringify(u), u, false, false, enabled).target;
