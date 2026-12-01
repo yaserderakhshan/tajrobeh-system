@@ -189,7 +189,27 @@ export function runFlows(botDir) {
       tgPrivate_({ ...__m, chat: { id: 7401, type: 'group' } });`);
     chk('پذیرش بدون شماره: پیام غیرخصوصی یا فرستندهٔ دیگر پرونده ایجاد نمی‌کند',
       b.run('tgFindLead_(7401)') < 2);
-    b.run('tgPrivate_(__m)');
+    chk('پذیرش بدون شماره: قطع موقت ثبت، رسید رله و علامت تکراری نمی‌سازد', b.run(`
+      var __appendLead = tgAppendLead_, __appendCalls = 0;
+      tgHookSecret_ = function () { return 'synthetic-hook'; };
+      logError_ = function () {};
+      tgAppendLead_ = function (lead) {
+        if (++__appendCalls === 1) throw new Error('synthetic sheet interruption');
+        return __appendLead(lead);
+      };
+      function __postIntake() {
+        return JSON.parse(doPost({
+          parameter: { t: 'synthetic-hook', relay_receipt: 'abcdef01-2345-4678-aaaa-000000000002' },
+          postData: { contents: JSON.stringify({ update_id: 9104, message: __m }) }
+        }).getContent());
+      }
+      __postIntake().status === 'ok' && !CacheService.getScriptCache().get('u9104') && tgFindLead_(7401) < 2
+    `));
+    chk('پذیرش بدون شماره: بازپخش پس از رفع خطا ثبت می‌شود و تکرار بعدی فقط رسید می‌گیرد', b.run(`
+      var accepted = __postIntake(), replay = __postIntake();
+      accepted.receipt === 'telegram-v1' && accepted.updateId === 9104 &&
+      replay.receipt === 'telegram-v1' && replay.nonce === accepted.nonce && __appendCalls === 2
+    `));
     const row = b.run('tgFindLead_(7401)');
     const sh = b.book(b.run('TG_SHEET_ID')).getSheetByName(b.run('TG_LEADS'));
     const verifiedCol = b.run('tgLeadCol_(BR_VERIFIED_LEAD_HEAD)');

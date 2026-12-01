@@ -2295,11 +2295,14 @@ var TG_MEM = {};
 
 /* ---------- ورودی اصلی ---------- */
 
-function tgHandle(update) {
+function tgHandle(update, requireReceipt) {
   const t0 = Date.now();
+  const id = update.update_id;
+  const receiptCache = requireReceipt && !TG_DRY ? CacheService.getScriptCache() : null;
+  if (receiptCache && receiptCache.get('u' + id)) return;
+  let failed = false;
   try {
-    const id = update.update_id;
-    if (id && !TG_DRY) {
+    if (id && !TG_DRY && !requireReceipt) {
       const c = CacheService.getScriptCache();
       if (c.get('u' + id)) return;
       c.put('u' + id, '1', 21600);   /* v170.99 (E19): رلهٔ پایدار تا ۲۴ ساعت دوباره می‌فرستد؛ بیشترین عمر کش، ۶ ساعت */
@@ -2344,9 +2347,15 @@ function tgHandle(update) {
     if (type !== 'private') return;
     return tgPrivate_(m);
   } catch (err) {
+    failed = true;
+    if (requireReceipt) throw err;
     tgErr_('tgHandle: ' + err);
   } finally {
     try { tgOutFlush_(); } catch (eOf) {}
+    // The relay retries when the handler fails. Cache only completed updates in receipt mode.
+    if (receiptCache && !failed) {
+      try { receiptCache.put('u' + id, '1', 21600); } catch (eRc) {}
+    }
     if (!TG_DRY) console.log('tgHandle ' + (Date.now() - t0) + 'ms');
     if (!TG_DRY && !vkOnly_) { try { tgEvBot_(update); } catch (eEv) {} }
     if (!TG_DRY && !vkOnly_) { try { tgAppNudge_(update); } catch (eNd) {} }

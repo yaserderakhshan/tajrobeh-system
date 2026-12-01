@@ -83,7 +83,7 @@ function doPost(e) {
       var receiptRequested = /^[a-f0-9-]{36}$/.test(receiptNonce) && Number.isSafeInteger(body.update_id) && body.update_id >= 0;
       /* v170.103 (E36): «BRIDGE_TEST_MUTE» برای چت‌های آزمایشی پاسخ را به پل می‌سپارد */
       var muted = typeof brMuted_ === 'function' && brMuted_(body);
-      if (!muted) tgHandle(body);
+      if (!muted) tgHandle(body, receiptRequested);
       /* v170.99 (E29): رونوشت آپدیت چت‌های آزمایشی به پل؛ بعد از پاسخ بات و هرگز مانع آن نیست */
       var mirrorAccepted = false;
       try { if (typeof brMirror_ === 'function') mirrorAccepted = brMirror_(raw, body, muted && receiptRequested); } catch (eBr) {}
@@ -115,7 +115,7 @@ function doPost(e) {
       handleWebForm_(body);
     }
   } catch (err) {
-    logError_(err, e);
+    logError_(err, receiptRequested ? undefined : e);
   }
   return okJson_();
 }
