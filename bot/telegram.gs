@@ -4388,7 +4388,7 @@ function tgIntakeWithoutPhone_(chat, name) {
     }
   } finally { if (ownsLock) { TG_LOCK_HELD = false; lock.releaseLock(); } }
   if (!saved || (!TG_DRY && !(saved >= 2))) return tgSend_(chat, 'ثبت درخواست هنوز تأیید نشده است. دوباره امتحان کنید.');
-  const bridgeRows = lgContinueRows_('match');
+  const bridgeRows = lgMatchRows_();
   tgSend_(chat, 'درخواستتان ثبت شد. می‌توانید همین‌جا وقت معارفه بگیرید.',
     bridgeRows.length ? { inline_keyboard: bridgeRows } : tgMenu_());
   return tgAskZone_(chat);
@@ -4459,7 +4459,7 @@ function tgOnPhone_(chat, name, uname, phone, verified) {
   }
   /* v166.12: «seen» فقط بعد از ثبت موفق؛ اگر نوشتن شکست خورد، لید در صف تکرار (TG_LEAD_RETRY) می‌ماند و مراجع هم می‌تواند دوباره بفرستد */
   if (leadOk) tgSetFlag_('seen', chat, 21600);
-  const bridgeRows = leadOk && bindOk ? lgContinueRows_('match') : [];
+  const bridgeRows = leadOk && bindOk ? lgMatchRows_() : [];
   if (bridgeRows.length) nudgeKb.inline_keyboard.splice(1, 1, ...bridgeRows);
   const signupNudge = bridgeRows.length
     ? 'در صورت تمایل، می‌توانید مسیر انتخاب درمانگر را در بریج ادامه دهید. پیگیری پذیرش ادامه دارد.'
@@ -31852,7 +31852,7 @@ function tgApiNeed_(p) {
       reuseByChat: w.chat, verifiedTelegramChatId: w.chat
     });
     if (!saved) return { ok: false, error: 'busy' };
-    var rows = lgContinueRows_('match');
+    var rows = lgMatchRows_();
     if (rows.length) tgSend_(w.chat, 'در صورت تمایل، انتخاب درمانگر را در بریج ادامه دهید.', { inline_keyboard: rows });
   } else {
     try { tgLeadNote_(leadRow, note, 'مینی‌اپ'); }

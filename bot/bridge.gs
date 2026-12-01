@@ -295,7 +295,22 @@ var BR_VERIFIED_LEAD_HEAD = 'درخواست تأییدشدهٔ تلگرام بر
 var BR_VERIFIED_LEAD_URL = 'https://bridge.tajrobeh.life/api/v2/reception/bot/verified-telegram-leads';
 var BR_VERIFIED_LEAD_PURPOSE = 'reception-verified-telegram-lead.v1:';
 var BR_LEAD_PENDING = 'منتظر بریج|0|0';
+var BR_LEAD_CONFIRMED = 'تأیید در بریج';
 var BR_LEAD_SHEET_BATCH = 4;
+
+function brLeadHandoffReady_(chat) {
+  try {
+    var row = tgFindLead_(chat);
+    if (row < 2) return false;
+    var sheet = tgSS_().getSheetByName(TG_LEADS);
+    var noteIndex = 12;
+    var deliveryIndex = tgLeadHeadMap_(sheet)[BR_LEAD_DELIVERY_HEAD];
+    if (deliveryIndex === undefined || deliveryIndex <= noteIndex) return false;
+    var width = deliveryIndex - noteIndex + 1;
+    var fields = sheet.getRange(row, noteIndex + 1, 1, width).getValues()[0];
+    return tgLeadChat_(fields[0]) === String(chat) && fields[width - 1] === BR_LEAD_CONFIRMED;
+  } catch (e) { return false; }
+}
 
 function brLeadTracked_(note) {
   return brLeadReceiptEnabled_() && /chat_id: (\d+)/.test(String(note || ''));
@@ -345,7 +360,7 @@ function brVerifiedLeadSend_(job, secret, pending) {
     var receipt = JSON.parse(content);
     if (receipt && receipt.sourceLeadCode === job.code && typeof receipt.leadId === 'string' &&
         /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receipt.leadId) &&
-        receipt.leadId !== '00000000-0000-0000-0000-000000000000') return 'تأیید در بریج';
+        receipt.leadId !== '00000000-0000-0000-0000-000000000000') return BR_LEAD_CONFIRMED;
   } catch (e) {}
   return pending;
 }
@@ -360,7 +375,7 @@ function brLeadSheetRetry_(job, url, secret) {
   var pending = 'منتظر بریج|' + (lgNow_() + delay) + '|' + (job.attempts + 1);
   if (job.verified) return brVerifiedLeadSend_(job, secret, pending);
   var lookup = brLeadReceiptState_(job.code);
-  if (lookup === 'booked' || lookup === 'unbooked') return 'تأیید در بریج';
+  if (lookup === 'booked' || lookup === 'unbooked') return BR_LEAD_CONFIRMED;
   if (lookup !== 'missing') return pending;
 
   var body = brLeadBody_(job.lead, job.code, job.chat);
@@ -412,7 +427,7 @@ function brLeadSheetTick_() {
       if (String(job.cell.getValue()) !== job.lease) return;
       job.cell.setValue(next);
       SpreadsheetApp.flush();
-      if (next === 'تأیید در بریج') confirmed++;
+      if (next === BR_LEAD_CONFIRMED) confirmed++;
     } finally { lock.releaseLock(); }
   });
   return confirmed;

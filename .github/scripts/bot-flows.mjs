@@ -200,9 +200,33 @@ export function runFlows(botDir) {
       sh.getRange(row, statusCol).getValue() === 'منتظر بریج|0|0' &&
       JSON.parse(sh.getRange(row, verifiedCol).getValue()).telegramChatId === 7401 &&
       JSON.parse(sh.getRange(row, verifiedCol).getValue()).origin === 'Bot');
-    chk('پذیرش بدون شماره: زمان معارفه در چت و ورود اختیاری به بریج هر دو در دسترس‌اند', b.run(`
-      __out.some(x => JSON.stringify(x[2] || {}).includes('lgn:continue:match')) &&
+    chk('پذیرش بدون شماره: زمان معارفه و بررسی ادامهٔ اختیاری در چت در دسترس‌اند', b.run(`
+      __out.some(x => JSON.stringify(x[2] || {}).includes('"lgn:match"')) &&
+      !__out.some(x => JSON.stringify(x[2] || {}).includes('lgn:continue:match')) &&
       __out.some(x => JSON.stringify(x[2] || {}).includes('z:ir'))
+    `));
+    b.run(`var __receiptMatches = false;
+      brHandoffSecret_ = function () { return 'synthetic-only-receipt-secret'; };
+      UrlFetchApp.fetch = function (url, opts) {
+        if (url !== BR_VERIFIED_LEAD_URL) throw new Error('unexpected intake endpoint');
+        var lead = JSON.parse(opts.payload);
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify({
+          sourceLeadCode: __receiptMatches ? lead.sourceLeadCode : 'L-999999',
+          leadId: '00000000-0000-7000-8000-000000000001'
+        }) };
+      };`);
+    chk('پذیرش بدون شماره: پاسخ موفق با رسید پروندهٔ دیگر پیوند ورود باز نمی‌کند', b.run(`
+      var wrong = brLeadSheetTick_();
+      __out = []; lgOnCb_(7401, 'lgn:match');
+      wrong === 0 && __out.length === 1 && !JSON.stringify(__out[0][2]).includes('"url"')
+    `));
+    sh.getRange(row, statusCol).setValue(b.run('BR_LEAD_PENDING'));
+    chk('پذیرش بدون شماره: رسید قطعی همان پرونده روش‌های ورود اختیاری را باز می‌کند', b.run(`
+      __receiptMatches = true;
+      var accepted = brLeadSheetTick_();
+      __out = []; lgOnCb_(7401, 'lgn:match');
+      accepted === 1 && __out.length === 1 && JSON.stringify(__out[0][2]).includes('lgn:continue:match') &&
+      JSON.stringify(__out[0][2]).includes('returnTo=%2Fmatch')
     `));
     b.run('tgPrivate_(__m)');
     chk('پذیرش بدون شماره: تکرار پیام همان پرونده را برمی‌گرداند', sh.getLastRow() === before);

@@ -47,6 +47,18 @@ function lgContinueRows_(intent) {
   ];
 }
 
+function lgMatchRows_() {
+  if (!lgContinuePath_('match')) return [];
+  if (!brLeadReceiptEnabled_()) return lgContinueRows_('match');
+  return [[{ text: 'ادامه در بریج', callback_data: 'lgn:match' }]];
+}
+
+function lgLeadWaiting_(chat) {
+  tgSend_(chat, 'ثبت درخواست در بریج هنوز تأیید نشده است. می‌توانید همین‌جا ادامه دهید یا بعداً دوباره بررسی کنید.',
+    { inline_keyboard: lgMatchRows_() });
+  return true;
+}
+
 /* ───── ۱) ورود به تجربه ───── */
 function lgCmd_(chat, t) {
   t = String(t || '').trim();
@@ -62,6 +74,7 @@ function lgCmd_(chat, t) {
 function lgStart_(chat, intent) {
   if (intent) {
     if (!lgContinuePath_(intent)) return false;
+    if (intent === 'match' && brLeadReceiptEnabled_() && !brLeadHandoffReady_(chat)) return lgLeadWaiting_(chat);
     // هویت چت در ورودی خصوصی بات احراز شده است. بریج در صورت نیاز ورود پیامکی و تأیید پیوند را انجام می‌دهد.
     return lgSend_(chat, '', intent);
   }
@@ -105,6 +118,12 @@ function lgSend_(chat, ph, intent) {
 /* دکمه‌ها: lgn:go برای هر کاربر (sec:public، پیوند فقط برای همان چت و همان شمارهٔ اشتراک‌شده ساخته می‌شود)؛ lgn:all فقط مالک */
 function lgOnCb_(chat, data) {   // sec:public
   if (data === 'lgn:go') return lgStart_(chat);
+  if (data === 'lgn:match') {
+    var rows = lgContinueRows_('match');
+    if (!rows.length) return false;
+    if (brLeadReceiptEnabled_() && !brLeadHandoffReady_(chat)) return lgLeadWaiting_(chat);
+    return tgSend_(chat, 'می‌توانید انتخاب درمانگر را در بریج ادامه دهید.', { inline_keyboard: rows });
+  }
   if (data.indexOf('lgn:continue:') === 0) return lgStart_(chat, data.slice('lgn:continue:'.length));
   if (data === 'lgn:all2') {
     if (String(chat) !== String(TG_OWNER_CHAT)) return tgSend_(chat, T_PNL_NO);
@@ -442,6 +461,37 @@ function lgTests() {
         TG_OUTBOX.some(function (message) { return message.kind === 'leadnote' && message.row === 12; }) &&
         !TG_OUTBOX.some(function (message) { return message.kind === 'lead'; }));
     } finally { tgAppendLead_ = append; tgFindLead_ = find; delete TG_MEM.apiwho; }
+    var leadSheet = tgSS_, leadHeaders = tgLeadHeadMap_;
+    TG_CFG_.BRIDGE_LEAD_RECEIPTS = 'بله';
+    try {
+      var state = BR_LEAD_PENDING, memo = 'chat_id: 5550060';
+      tgFindLead_ = function () { return 12; };
+      tgSS_ = function () { return { getSheetByName: function () { return {
+        getRange: function (row, column, height, width) {
+          if (row !== 12 || column !== 13 || height !== 1 || width !== 2) throw new Error('unexpected handoff range');
+          return { getValues: function () { return [[memo, state]]; } };
+        }
+      }; } }; };
+      tgLeadHeadMap_ = function () { var headers = {}; headers[BR_LEAD_DELIVERY_HEAD] = 13; return headers; };
+      var queued = lgMatchRows_();
+      ok('پیشنهاد اولیهٔ ادامه فقط بررسی رسید است و لینک ورود ندارد', queued.length === 1 && queued[0][0].callback_data === 'lgn:match' && !queued[0][0].url);
+      TG_OUTBOX = [];
+      lgOnCb_('5550060', queued[0][0].callback_data);
+      lgOnCb_('5550060', 'lgn:continue:match');
+      ok('در صف، دکمهٔ جدید و دکمهٔ قدیمی پیوند ورود صادر نمی‌کنند', TG_OUTBOX.length === 2 &&
+        TG_OUTBOX.every(function (entry) { return entry.text.indexOf('هنوز تأیید نشده') >= 0 && !/"url"/.test(JSON.stringify(entry.markup)); }));
+      state = BR_LEAD_CONFIRMED;
+      memo = 'chat_id: 5550061';
+      ok('رسید سطرِ چت دیگر قابل استفاده نیست', !brLeadHandoffReady_('5550060'));
+      memo = 'chat_id: 5550060';
+      TG_OUTBOX = [];
+      lgOnCb_('5550060', queued[0][0].callback_data);
+      var options = TG_OUTBOX[0].markup.inline_keyboard;
+      lgOnCb_('5550060', options[0][0].callback_data);
+      ok('بعد از رسید همان چت، هر دو روش ورود به مقصد انتخاب درمانگر بازند', options.length === 2 &&
+        options[1][0].url === LG_BRIDGE_ROOT + 'auth/identify?returnTo=%2Fmatch' &&
+        TG_OUTBOX[1].markup.inline_keyboard[0][0].url.indexOf('?returnTo=%2Fmatch#t=') > 0);
+    } finally { tgSS_ = leadSheet; tgLeadHeadMap_ = leadHeaders; tgFindLead_ = find; delete TG_CFG_.BRIDGE_LEAD_RECEIPTS; }
     delete TG_CFG_.BRIDGE_CONTINUE;
 
     /* لید به پل (E40: شکل دقیق camelCase) */
