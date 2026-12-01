@@ -38,8 +38,9 @@ export function describeTelegram(raw, u, routePrivateLinks = false, routeChatAct
   const privateText = m?.chat?.type === 'private' && Number.isSafeInteger(m.from?.id) && m.from.id > 0 &&
     m.chat.id === m.from.id && !m.from.is_bot && typeof m.text === 'string';
   const actions = /^\/(?:start i_[cton]_[a-f0-9]{32}_\d{1,2}|intro_continue i_c_[a-f0-9]{32}_\d{1,2}(?:\s[^]*)?)$/;
+  const tickets = /^\/(?:start k_[a-f0-9]{32}|ticket_reply k_[a-f0-9]{32}(?:\s[^]*)?)$/;
   const bridge = privateText && ((routePrivateLinks && /^\/start [A-Za-z0-9_-]{43}$/.test(m.text)) ||
-    (routeChatActions && actions.test(m.text)));
+    (routeChatActions && (actions.test(m.text) || tickets.test(m.text))));
   return { target: bridge ? 'bridge' : 'bot', k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
 }
 

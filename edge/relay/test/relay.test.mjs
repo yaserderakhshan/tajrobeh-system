@@ -323,3 +323,15 @@ test('معارفه فقط از چت خصوصی فرستنده و با کلید �
   for (const u of [group, other, bad, upd(6, 2, '/start ther')]) assert.equal(action(u, true), 'bot');
   assert.equal(action(choice, false), 'bot');
 });
+
+test('تیکت و پاسخ فقط از گفت‌وگوی خصوصی با مسیر فعال به بریج می‌روند', () => {
+  const token = 'k_' + 'a'.repeat(32);
+  const open = upd(1, 2, '/start ' + token);
+  const reply = upd(2, 2, '/ticket_reply ' + token + ' پاسخ آزمایشی');
+  const group = upd(3, 2, reply.message.text);
+  group.message.chat.type = 'group';
+  assert.equal(describeTelegram(JSON.stringify(open), open, false, true).target, 'bridge');
+  assert.equal(describeTelegram(JSON.stringify(reply), reply, false, true).target, 'bridge');
+  assert.equal(describeTelegram(JSON.stringify(group), group, false, true).target, 'bot');
+  assert.equal(describeTelegram(JSON.stringify(reply), reply, true).target, 'bot');
+});
