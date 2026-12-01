@@ -7302,6 +7302,9 @@ function tgFetchRetry_(url, opts) {
       if (r.getResponseCode() >= 500 && i < 2) { last = r; Utilities.sleep(400 * (i + 1)); continue; }
       return r;
     } catch (e) {
+      var message = String(e && e.message || e);
+      var dailyQuota = /^(?:Exception:\s*)?(?:Service invoked too many times(?::| for (?:one|this) day\b)|Service using too much computer time for one day\b)/i;
+      if (dailyQuota.test(message)) throw e;
       last = e;
       if (i < 2) Utilities.sleep(500 * (i + 1));
     }

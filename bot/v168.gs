@@ -2022,7 +2022,7 @@ function tgV1689Tests() {
    ۱) سه تیک ۵ دقیقه‌ای (tgDutyTick، tgCpTick، soTick) یک تریگر شدند: tgTick5. هر اجرای جدا هزینهٔ راه‌اندازی دارد.
    ۲) tgCpTick هر ۱۰ دقیقه (یک در میان در tgTick5).
    ۳) جاروهای v168 در tgWatchdog هر سه ساعت (v16810SweepDue_).
-   ۴) اگر زمان اجرای امروز تا ظهر تهران از ۴۵ دقیقه گذشت، یک پیام کوتاه به یاسر (روزی یک بار).
+   ۴) نخستین عبور ثبت داخلی امروز از ۴۵ دقیقه، از ظهر تهران به بعد، یک هشدار می‌دهد.
    خود سه تابع دست نخوردند: هر کدام قفل، توقف هنگام دیپلوی (ciPaused_ با همان e) و سنجش زمان (tgRunStat_) خودش را دارد.
    ============================================================================ */
 var V16810_TICKS = ['tgDutyTick', 'tgCpTick', 'soTick'];
@@ -2099,18 +2099,23 @@ function v16810TodayMin_(o) {
 function v16810QuotaAlert_() {
   var now = new Date(v16810Now_());
   var h = Number(Utilities.formatDate(now, TG_TZ, 'H')), day = Utilities.formatDate(now, TG_TZ, 'yyyy-MM-dd');
-  if (h >= V16810_ALERT_HOUR + 1 || h < V16810_ALERT_HOUR || v16810Prop_('V16810_AL_DAY') === day) return false;
-  v16810Prop_('V16810_AL_DAY', day);
+  if (h < V16810_ALERT_HOUR || v16810Prop_('V16810_AL_DAY') === day) return false;
   var o = {};
   if (TG_DRY) o = TG_MEM['v16810:rs'] || {};
   else { try { o = JSON.parse(PropertiesService.getScriptProperties().getProperty('RS:' + Utilities.formatDate(now, 'Asia/Tehran', 'yyyy-MM-dd')) || '{}'); } catch (e) { o = {}; } }
   var min = v16810TodayMin_(o);
   if (min <= V16810_ALERT_MIN) return false;
+  var lock = TG_DRY ? null : LockService.getScriptLock();
+  if (lock && !lock.tryLock(0)) return false;
+  try {
+    if (v16810Prop_('V16810_AL_DAY') === day) return false;
+    v16810Prop_('V16810_AL_DAY', day);
+  } finally { if (lock) lock.releaseLock(); }
   var top = Object.keys(o).filter(function (k) { return k !== '_c' && Array.isArray(o[k]); })
     .sort(function (a, b) { return o[b][1] - o[a][1]; }).slice(0, 3)
     .map(function (k) { return k + ' ' + tgFa_((o[k][1] / 60000).toFixed(1)) + ' دقیقه'; });
-  tgSend_(TG_OWNER_CHAT, '⚠️ <b>سهمیهٔ زمان اجرا</b>\nکارهای زمان‌دار امروز تا ظهر ' + tgFa_(min.toFixed(1)) +
-    ' دقیقه اجرا شده‌اند. سقف روزانه ۹۰ دقیقه است و بعد از آن تا فردا هیچ کار زمان‌داری نمی‌رود.\nبیشترین: ' + top.join('، '));
+  tgSend_(TG_OWNER_CHAT, '⚠️ <b>سهمیهٔ زمان اجرا</b>\nثبت داخلی بات برای امروز ' + tgFa_(min.toFixed(1)) +
+    ' دقیقه است. نوع حساب اجراکننده و خطاهای Apps Script را بررسی کنید.\nبیشترین: ' + top.join('، '));
   return true;
 }
 
@@ -2166,6 +2171,11 @@ function tgV16810Tests() {
     TG_MEM['v16810:rs'] = { tgCpTick: [50, 20 * 60000, 0] };
     TG_MEM['v16810:now'] = String(pbTehran_(2026, 10, 4, 12, 5).getTime());
     ok('زیر ۴۵ دقیقه هشدار نمی‌آید', v16810QuotaAlert_() === false);
+    TG_MEM['v16810:rs'] = { tgCpTick: [50, 46 * 60000, 0] };
+    TG_MEM['v16810:now'] = String(pbTehran_(2026, 10, 4, 16, 5).getTime()); TG_OUTBOX = [];
+    ok('عبور از آستانه بعد از ظهر همان روز هشدار می‌دهد', v16810QuotaAlert_() === true &&
+      TG_OUTBOX.length === 1 && /ثبت داخلی/.test(TG_OUTBOX[0].text || ''));
+    ok('بعد از هشدار عصر همان روز تکرار نمی‌شود', v16810QuotaAlert_() === false && TG_OUTBOX.length === 1);
     ok('یک‌بارهٔ تریگرها در اجرای خودکار بعد از انتشار است', CI_ONCE_AUTO.indexOf('tgV16810Ticks') > -1 && CI_ONCE_ALLOW.indexOf('tgV16810Ticks') > -1);
   } catch (e) { fail++; log.push('✗ خطا: ' + e + (e && e.stack ? ' ' + String(e.stack).slice(0, 300) : '')); }
   TG_DRY = keep; TG_MEM = memK; TG_OUTBOX = outK;
