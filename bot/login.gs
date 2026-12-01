@@ -60,16 +60,20 @@ function lgCmd_(chat, t) {
   return false;
 }
 function lgStart_(chat, intent) {
-  if (intent && !lgContinuePath_(intent)) return false;
+  if (intent) {
+    if (!lgContinuePath_(intent)) return false;
+    // هویت چت در ورودی خصوصی بات احراز شده است. بریج در صورت نیاز ورود پیامکی و تأیید پیوند را انجام می‌دهد.
+    return lgSend_(chat, '', intent);
+  }
   var ph = tgGetVal_('lg:ph', chat);
   if (ph) {
     if (tgFlag_('lg:w', chat)) {
       tgDel_('lg:w', chat);
       tgDel_('lg:intent', chat);
     }
-    return lgSend_(chat, ph, intent);
+    return lgSend_(chat, ph);
   }
-  if (intent) tgSetVal_('lg:intent', chat, intent); else tgDel_('lg:intent', chat);
+  tgDel_('lg:intent', chat);
   tgSetFlag_('lg:w', chat, 900);
   tgSend_(chat, T_LG_ASK, { keyboard: [[{ text: '📱 اشتراک شمارهٔ من', request_contact: true }]], resize_keyboard: true, one_time_keyboard: true });
   return true;
@@ -394,14 +398,22 @@ function lgTests() {
     tgDel_('lg:ph', '5550060');
     TG_OUTBOX = [];
     lgOnCb_('5550060', matchRows[0][0].callback_data);
-    lgContact_('5550060', other);
-    lgContact_('5550060', mine);
     var firstUrl = TG_OUTBOX[TG_OUTBOX.length - 1].markup.inline_keyboard[0][0].url;
-    ok('مقصد پس از تأیید شمارهٔ خود کاربر حفظ و از حالت انتظار پاک می‌شود', firstUrl.indexOf('?returnTo=%2Fmatch#t=') > 0 && !tgGetVal_('lg:intent', '5550060'));
+    var matchPayload = firstUrl.split('#t=')[1].split('.')[0];
+    var matchIdentity = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(matchPayload +
+      '==='.slice((matchPayload.length + 3) % 4))).getDataAsString());
+    ok('ادامه با تلگرام مقصد را بدون درخواست یا درج شماره حفظ می‌کند', TG_OUTBOX.length === 1 &&
+      firstUrl.indexOf('?returnTo=%2Fmatch#t=') > 0 && matchIdentity.tid === 5550060 && !matchIdentity.ph &&
+      !tgFlag_('lg:w', '5550060') && !tgGetVal_('lg:intent', '5550060'));
+    tgSetVal_('lg:ph', '5550060', '+989000000000');  /* pii:ok شمارهٔ ساختگی آزمون */
     var renew = TG_OUTBOX[TG_OUTBOX.length - 1].markup.inline_keyboard[1][0].callback_data;
     lgOnCb_('5550060', renew);
     var renewedUrl = TG_OUTBOX[TG_OUTBOX.length - 1].markup.inline_keyboard[0][0].url;
-    ok('پیوند تازه همان مقصد و مدرک تازه دارد', renewedUrl.indexOf('?returnTo=%2Fmatch#t=') > 0 && renewedUrl !== firstUrl);
+    var renewedPayload = renewedUrl.split('#t=')[1].split('.')[0];
+    var renewedIdentity = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(renewedPayload +
+      '==='.slice((renewedPayload.length + 3) % 4))).getDataAsString());
+    ok('پیوند تازه همان مقصد و مدرک تازه دارد و شمارهٔ ذخیره‌شده را نمی‌فرستد', renewedUrl.indexOf('?returnTo=%2Fmatch#t=') > 0 &&
+      renewedUrl !== firstUrl && !renewedIdentity.ph);
     lgOnCb_('5550060', lgContinueRows_('sessions')[0][0].callback_data);
     ok('بعد از رزرو ورود به جلسه‌های من می‌رود', TG_OUTBOX[TG_OUTBOX.length - 1].markup.inline_keyboard[0][0].url.indexOf('?returnTo=%2Fsessions#t=') > 0);
     TG_OUTBOX = [];
