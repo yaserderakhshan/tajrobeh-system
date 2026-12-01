@@ -34,7 +34,7 @@ export function tgChat(u) {
   return '_';
 }
 
-const TICKET_TOKEN = '(?:k_|h_[tc]_)[a-f0-9]{32}';
+const TICKET_TOKEN = /(?:k_|h_[tc]_)[a-f0-9]{32}/.source;
 const TICKET_COMMAND = new RegExp(`^/(?:start ${TICKET_TOKEN}|ticket_reply ${TICKET_TOKEN}(?:\\s[^]*)?)$`);
 const TICKET_CARD_MARKER = new RegExp(`^/ticket_reply ${TICKET_TOKEN}$`);
 

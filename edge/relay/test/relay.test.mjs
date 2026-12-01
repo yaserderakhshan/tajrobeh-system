@@ -68,7 +68,7 @@ test('فقط ریدایرکت خروجی اپس‌اسکریپت پذیرفته 
     ['https://script.googleusercontent.com/macros/echo?receipt=test', true],
     ['https://accounts.google.com/signin', false],
     ['https://script.googleusercontent.com.example.test/macros/echo', false],
-    ['https://operator@script.googleusercontent.com/macros/echo', false],
+    ['https://operator@script.googleusercontent.com/macros/echo', false], // pii:ok URL userinfo, not an email address
     ['http://script.googleusercontent.com/macros/echo', false],
     ['/macros/echo', false],
   ]) {

@@ -1,11 +1,11 @@
 <?php
 // آزمون قرارداد با وردپرس و پایگاه دادهٔ ساختگی.
 const ARRAY_A = 'array';
-const ACCOUNT = '11000000-0000-4000-8000-000000000001';
-const OTHER = '11000000-0000-4000-8000-000000000009';
-const FIRST = '11000000-0000-4000-8000-000000000002';
-const SECOND = '11000000-0000-4000-8000-000000000003';
-const THIRD = '11000000-0000-4000-8000-000000000004';
+const ACCOUNT = '11000000-0000-4000-8000-000000000001'; // pii:ok synthetic UUID
+const OTHER = '11000000-0000-4000-8000-000000000009'; // pii:ok synthetic UUID
+const FIRST = '11000000-0000-4000-8000-000000000002'; // pii:ok synthetic UUID
+const SECOND = '11000000-0000-4000-8000-000000000003'; // pii:ok synthetic UUID
+const THIRD = '11000000-0000-4000-8000-000000000004'; // pii:ok synthetic UUID
 const PAGE = 42;
 const TEST_SECRET = 'synthetic-profile-publisher-test-key';
 
