@@ -78,6 +78,71 @@ function prqCityPrompt_(chat, draft, snapshot) {
   if (draft && draft !== confirmed.city) lines.push('مقدار ذخیره‌شده در بات · ' + tgEsc_(draft));
   return lines.join('\n') + '\n\n';
 }
+/* مینی‌اپ فقط با برگهٔ امضاشدهٔ همان چت می‌تواند نسخه‌ای را که دیده بفرستد. */
+function prqCityTicket_(chat, snapshot) {
+  var key = brHandoffSecret_();
+  if (!key || !snapshot) return '';
+  var wire = brB64_(Utilities.newBlob(JSON.stringify([String(chat), snapshot.city, snapshot.revision, Date.now()])).getBytes());
+  return wire + '.' + brSign_('profile-city-editor.v1:' + wire, key);
+}
+function prqReadCityTicket_(chat, ticket) {
+  if (typeof ticket !== 'string' || ticket.length > 1024) return null;
+  var parts = ticket.split('.'), key = brHandoffSecret_();
+  if (!key || parts.length !== 2 || !/^[A-Za-z0-9_-]+$/.test(parts[0]) ||
+      !tgSafeEq_(parts[1], brSign_('profile-city-editor.v1:' + parts[0], key))) return null;
+  try {
+    var payload = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0] + '==='.slice((parts[0].length + 3) % 4))).getDataAsString());
+    var now = Date.now();
+    if (!Array.isArray(payload) || payload.length !== 4 || payload[0] !== String(chat) ||
+        !Number.isSafeInteger(payload[3]) || payload[3] > now || now - payload[3] > 30 * 60000) return null;
+    return { city: payload[1], revision: payload[2], at: payload[3] };
+  } catch (e) { return null; }
+}
+function prqCityItem_(chat, snapshot, text) {
+  var proposal = JSON.stringify([snapshot.revision, snapshot.city, text]);
+  return { key: prqKey_(chat, 'city-edit.v1', proposal), telegramChatId: String(chat), fieldKey: 'city',
+    oldValue: snapshot.city, newValue: text, at: new Date(snapshot.at || Date.now()).toISOString(),
+    expectedCityRevision: snapshot.revision };
+}
+function prqSendCity_(chat, item) {
+  var receipt = prqPost_([item]);
+  if (receipt.state !== 'ok') return { ok: false, error: 'unknown' };
+  var result = receipt.by[item.key];
+  if (result.result !== 'Created' && result.result !== 'Existing') return { ok: false, error: result.reason || 'rejected' };
+  var pending = {};
+  pending[item.key] = { c: String(chat), f: 'city', t: Date.now() };
+  prqPendPut_(pending);
+  prqRememberCity_(chat, item);
+  return { ok: true, status: 'Queued' };
+}
+function prqRememberCity_(chat, item) {
+  var property = 'PRQ_CITY_LAST_' + chat, props = prqProps_(), time = Date.parse(item.at);
+  var lock = prqDry_() ? null : LockService.getScriptLock();
+  if (lock && !lock.tryLock(250)) return;
+  try {
+    var previous = prqReadPendingJson_(props.getProperty(property));
+    if (previous && previous.at > time) return;
+    var tracked = {};
+    tracked[property] = JSON.stringify({ key: item.key, at: time });
+    props.setProperties(tracked);
+  } finally { if (lock) lock.releaseLock(); }
+}
+function prqCityStatus_(chat) {
+  var value = prqProps_().getProperty('PRQ_CITY_LAST_' + chat);
+  var tracked = prqReadPendingJson_(value);
+  var key = tracked ? tracked.key : value;
+  if (!key || !/^[a-f0-9]{32}$/.test(key)) return null;
+  var url = prqUrl_(), query = 'keys=' + key, headers = prqSign_(query, true);
+  if (!url || !headers) return 'Unknown';
+  var res = prqHttp_('get', url + '?' + query, '', headers);
+  if (res.code !== 200 || res.text.length > 2048) return 'Unknown';
+  try {
+    var data = JSON.parse(res.text);
+    var item = data.items.length === 1 ? data.items[0] : null;
+    return item && item.key === key && ['Pending', 'Published', 'Rejected', 'Failed', 'RolledBack'].indexOf(item.status) >= 0
+      ? item.status : 'Unknown';
+  } catch (e) { return 'Unknown'; }
+}
 /* همان برداشت و متن در تلاش دوباره حفظ می‌شود. هیچ تغییر محلی از این مسیر منتشر نمی‌شود. */
 function prqSubmitCity_(chat, st, text) {
   var source = st.cityReview;
@@ -88,28 +153,22 @@ function prqSubmitCity_(chat, st, text) {
   if (!st.cityWrite) {
     if (text.length > 100) return tgSend_(chat, 'نام شهر را تا ۱۰۰ نویسه بنویسید.');
     if (text === source.city) return tgSend_(chat, 'شهر همان مقدار تأییدشده است.');
-    var at = new Date().toISOString();
-    st.cityWrite = { key: Utilities.getUuid().replace(/-/g, ''), telegramChatId: String(chat), fieldKey: 'city',
-      oldValue: source.city, newValue: text, at: at, expectedCityRevision: source.revision };
+    st.cityWrite = prqCityItem_(chat, source, text);
     tgPqSet_(chat, st);
   }
   var item = st.cityWrite;
   var retry = { inline_keyboard: [[{ text: 'بررسی دوبارهٔ همین درخواست', callback_data: 'pq:city_retry' }]] };
   if (text && text !== item.newValue) return tgSend_(chat, 'ابتدا نتیجهٔ درخواست قبلی شهر را بررسی کنید.', retry);
-  var receipt = prqPost_([item]);
-  if (receipt.state !== 'ok') return tgSend_(chat, 'هنوز رسید بریج نرسیده است. همان درخواست را دوباره بررسی کنید.', retry);
-  var result = receipt.by[item.key];
-  if (result.result === 'Created' || result.result === 'Existing') {
-    var pending = {};
-    pending[item.key] = { c: String(chat), f: 'city', t: Date.now() };
-    prqPendPut_(pending);
+  var result = prqSendCity_(chat, item);
+  if (result.error === 'unknown') return tgSend_(chat, 'هنوز رسید بریج نرسیده است. همان درخواست را دوباره بررسی کنید.', retry);
+  if (result.ok) {
     tgDel_('pq', chat);
     return tgSend_(chat, 'درخواست تغییر شهر در بریج ثبت شد. بعد از انتشار، مقدار تأییدشده به‌روز می‌شود.');
   }
   delete st.cityWrite;
   st.cityReview = null;
   tgPqSet_(chat, st);
-  return tgSend_(chat, result.reason === 'revision-conflict'
+  return tgSend_(chat, result.error === 'revision-conflict'
     ? 'شهر از زمان باز کردن فرم تغییر کرده است. مقدار تازه را بازخوانی کنید.'
     : 'درخواست شهر ثبت نشد. شهر را دوباره بازخوانی کنید.', refresh);
 }

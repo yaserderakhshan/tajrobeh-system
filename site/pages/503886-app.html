@@ -1867,6 +1867,7 @@ $('tjDone').onclick = function () { tap(); reset(home); };
       '<div class="grid one">' + r.qs.map(function (q, i) {
         var mark = q.has ? '✅' : (q.skip ? '⏭' : '▫️');
         var sub = q.has ? (q.val.length > 70 ? q.val.slice(0, 70) + '…' : q.val) : (q.skip ? 'رد شده' : 'خالی');
+        if (q.versioned) { mark = ''; sub = 'مقدار تأییدشده و وضعیت درخواست'; }
         return '<button class="chip" type="button" data-q="' + i + '">' + mark + ' ' + esc(q.l) + '<small>' + esc(sub) + '</small></button>';
       }).join('') + '</div>' +
       '<button class="btn ghost" id="tjGuide" type="button">نمونهٔ صفحهٔ درمانگر</button>';
@@ -1884,6 +1885,7 @@ $('tjDone').onclick = function () { tap(); reset(home); };
     main('تمام شد، برای بازبینی بفرستید', pqDone);
   }
   function pqEdit(q) {
+    if (q.versioned) return pqCityEdit();
     var sel = q.t === 'multi' ? (q.val ? q.val.split('، ') : []) : (q.val ? [q.val] : []);
     var w = shell('🪪 ' + q.l);
     var body = '';
@@ -1961,6 +1963,73 @@ $('tjDone').onclick = function () { tap(); reset(home); };
     var skb = $('tjSkip');
     if (skb) skb.onclick = function () { tap(); send({ api: 'pqsave', k: q.k, skip: 1 }); };
     main('', null);
+  }
+  function pqCityEdit() {
+    var w = shell('ویرایش شهر');
+    $('tjBk').onclick = function () { tap(); pqList(); };
+    loading(w);
+    main('', null);
+    var labels = {
+      Pending: 'در صف انتشار است.',
+      Published: 'منتشر شد.',
+      Rejected: 'منتشر نشد.',
+      Failed: 'انتشار فعلاً انجام نشده است.',
+      RolledBack: 'انتشار برگشت داده شد.',
+      Unknown: 'وضعیت درخواست فعلاً در دسترس نیست.'
+    };
+    call('pqcity', {}).then(function (r) {
+      if (!w.isConnected) return;
+      if (!r || !r.ok) return showErr(w, r, pqCityEdit);
+      var status = labels[r.status] || '';
+      var confirmed = r.ticket ? (r.city === null ? 'ثبت نشده' : r.city) : 'فعلاً در دسترس نیست';
+      w.innerHTML = '<h1>شهر</h1><p class="note">شهر تأییدشده در بریج · ' + esc(confirmed) + '</p>' +
+        (status ? '<p class="note" role="status">' + esc(status) + '</p>' : '') +
+        '<div class="note" id="tjCityStatus" role="status" hidden></div>' +
+        (r.ticket ? '<label for="tjCityValue">شهر جدید</label>' +
+          '<input id="tjCityValue" class="tjin" maxlength="100" value="' + qa(r.city || '') + '">' +
+          '<button class="btn" id="tjCitySubmit" type="button">ثبت درخواست تغییر</button>' : '') +
+        '<button class="btn ghost" id="tjCityRefresh" type="button">بازخوانی شهر و وضعیت</button>';
+      var refresh = $('tjCityRefresh'), button = $('tjCitySubmit'), input = $('tjCityValue'), note = $('tjCityStatus');
+      refresh.onclick = function () { tap(); pqCityEdit(); };
+      if (!button) return;
+      var sent = null;
+      function feedback(message) { note.textContent = message; note.hidden = false; }
+      function uncertain() {
+        button.disabled = false;
+        refresh.disabled = false;
+        button.textContent = 'بررسی دوبارهٔ همین درخواست';
+        feedback('هنوز رسید بریج نرسیده است.');
+      }
+      button.onclick = function () {
+        tap();
+        if (!sent) {
+          var text = input.value.trim();
+          if (text.length < 2) return feedback('نام شهر را بنویسید.');
+          sent = { k: 'city', v: text, cityTicket: r.ticket };
+        }
+        button.disabled = true;
+        refresh.disabled = true;
+        input.readOnly = true;
+        call('pqsave', sent).then(function (receipt) {
+          if (!w.isConnected) return;
+          if (!receipt || receipt.error === 'unknown') return uncertain();
+          refresh.disabled = false;
+          if (receipt.ok) {
+            feedback(receipt.status === 'Queued' ? 'درخواست در صف انتشار ثبت شد.' : 'شهر همان مقدار تأییدشده است.');
+            return;
+          }
+          if (receipt.error === 'revision-conflict' || receipt.error === 'refresh') {
+            feedback('نسخهٔ شهر را دوباره بازخوانی کنید.');
+            return;
+          }
+          sent = null;
+          input.readOnly = false;
+          button.disabled = false;
+          button.textContent = 'ثبت درخواست تغییر';
+          feedback(receipt.msg || 'درخواست ثبت نشد.');
+        }).catch(function () { if (w.isConnected) uncertain(); });
+      };
+    }).catch(function () { if (w.isConnected) showErr(w, null, pqCityEdit); });
   }
   function pqImg(file, ok, bad) {
     var rd = new FileReader();

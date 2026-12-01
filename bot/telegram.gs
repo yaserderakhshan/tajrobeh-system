@@ -7800,7 +7800,7 @@ function tgApiRoute_(p) {
     else if (api === 'feedsave') out = tgApiFeedSave_(p);
     else if (api === 'mag') out = tgApiMag_(p);
     else if (api === 'magreq') out = tgApiMagReq_(p);
-    else if (api === 'pq' || api === 'pqsave' || api === 'pqdone') out = tgApiPq_(p);
+    else if (api === 'pq' || api === 'pqsave' || api === 'pqdone' || api === 'pqcity') out = tgApiPq_(p);
     else if (api === 'thers') out = tgApiThers_(p);
     else if (api === 'thpub') out = tgApiThPub_();
     else if (api === 'plan') out = tgApiPlan_(p);
@@ -16502,8 +16502,10 @@ function tgPqApiList_(chat) {
   var qs = tgPqList_(x.w).filter(function (q) { return !q.when || String(v[q.when] || '').indexOf('بله') === 0; }).map(function (q) {
     var raw = String(v[q.k] || '').trim();
     var file = q.t === 'photo' || q.t === 'voice' || (q.t === 'file' && raw.indexOf('tg:') === 0);
-    return { k: q.k, l: q.l, t: q.t, a: q.a, o: q.o || [], g: q.g || null, x: !!q.x, req: !!q.req, min: q.min || 0,
-             has: !!raw, val: file ? (raw ? 'رسید' : '') : raw, skip: skipped.indexOf(q.k) > -1 };
+    var field = { k: q.k, l: q.l, t: q.t, a: q.a, o: q.o || [], g: q.g || null, x: !!q.x, req: !!q.req, min: q.min || 0,
+                  has: !!raw, val: file ? (raw ? 'رسید' : '') : raw, skip: skipped.indexOf(q.k) > -1 };
+    if (q.k === 'city' && x.who.ther && prqCityWriteEnabled_(chat)) field.versioned = true;
+    return field;
   });
   var onsite = x.who.ther ? tgPqHasPhoto_(x.who.name) : false;
   return { ok: true, name: x.who.name, pct: tgPqPct_(v, x.w), status: String(v.status || ''), qs: qs, page: String(v.page || ''),
@@ -16525,11 +16527,31 @@ function tgPqUpload_(chat, kind, b64, name, mime) {
   return j.result.document.file_id;
 }
 
+function tgPqApiCity_(chat) {
+  if (!prqCityWriteEnabled_(chat) || !tgPqWho_(chat).ther) return { ok: false, error: 'noid' };
+  var snapshot = prqConfirmedCity_(chat);
+  return { ok: true, city: snapshot ? snapshot.city : null, ticket: prqCityTicket_(chat, snapshot), status: prqCityStatus_(chat) };
+}
+
+function tgPqApiSaveCity_(chat, p) {
+  var source = prqReadCityTicket_(chat, p.cityTicket);
+  if (!source) return { ok: false, error: 'refresh', msg: 'شهر را دوباره بازخوانی کنید.' };
+  var text = String(p.v == null ? '' : p.v).trim();
+  if (p.skip || text.length < 2 || text.length > 100 || tgOkBad_(text)) {
+    return { ok: false, error: 'bad', msg: 'نام شهر را بین ۲ تا ۱۰۰ نویسه بنویسید.' };
+  }
+  if (text === source.city) return { ok: true, status: 'Unchanged' };
+  return prqSendCity_(chat, prqCityItem_(chat, source, text));
+}
 function tgPqApiSave_(chat, p) {
   var x = tgPqApiWho_(chat);
   if (!x) return { ok: false, error: 'noid' };
   var q = tgPqQ_(String(p.k || ''));
   if (!q || tgPqList_(x.w).indexOf(q) < 0) return { ok: false, error: 'key' };
+  if (q.k === 'city') {
+    if (x.who.ther && prqCityWriteEnabled_(chat)) return tgPqApiSaveCity_(chat, p);
+    if (Object.prototype.hasOwnProperty.call(p, 'cityTicket')) return { ok: false, error: 'refresh' };
+  }
   if (p.skip) {
     if (q.req) return { ok: false, error: 'req', msg: 'این یکی لازم است.' };
     var sk = String(x.rec.v.skipped || '');
@@ -16588,6 +16610,7 @@ function tgApiPq_(p) {
   if (!user || !user.id) return { ok: false, error: 'auth' };
   var chat = user.id, api = String(p.api);
   if (api === 'pq') return tgPqApiList_(chat);
+  if (api === 'pqcity') return tgPqApiCity_(chat);
   if (api === 'pqsave') return tgPqApiSave_(chat, p);
   if (api === 'pqdone') return tgPqApiDone_(chat);
   return { ok: false, error: 'unknown' };
@@ -16596,7 +16619,7 @@ function tgApiPq_(p) {
 function tgPqApiTests() {
   var out = [], pass = 0, fail = 0;
   function ok(n, c) { c ? pass++ : fail++; out.push((c ? '✅ ' : '❌ ') + n); }
-  var wasDry = TG_DRY, wasTher = TG_DRY_THER;
+  var wasDry = TG_DRY, wasTher = TG_DRY_THER, wasCfg = TG_CFG_;
   TG_DRY = true; TG_OUTBOX = []; TG_MEM = {};
   try {
     TG_DRY_THER = { name: 'درمانگر آزمایشی', row: 5 };
@@ -16619,10 +16642,43 @@ function tgPqApiTests() {
     ok('زمان پاسخ ثبت می‌شود', Number(TG_MEM['pqrows']['ther:' + tgNorm_('درمانگر آزمایشی')].stamp) > 0);
     var d = tgPqApiDone_(800);
     ok('پایان: درصد و متن', d.ok && d.pct > 0 && d.done.indexOf('<') < 0);
+    TG_CFG_ = { BRIDGE_CONFIRMED_PROFILE_CITY: '1', BRIDGE_CONFIRMED_PROFILE_CITY_WRITE_CHATS: '800,801' };
+    TG_MEM['br:token'] = 'synthetic';
+    TG_MEM['prq:getresp'] = { code: 200, text: '{"city":"شهر نمونه","revision":null}' };
+    var beforeCity = (tgPqRec_(tgPqApiWho_(800).id, false).v.city || '');
+    var original = tgPqApiList_(800).qs.find(function (q) { return q.k === 'city'; });
+    ok('مینی‌اپ برای چت پایلوت و بدون تماس اضافه، مسیر شهر را نشان می‌دهد', original.versioned && !TG_MEM['prq:reqs']);
+    var editor = tgPqApiCity_(800);
+    ok('فرم شهر فقط با هویت تلگرام باز می‌شود و برگه به همان چت بسته است',
+       tgApiPq_({ api: 'pqcity', initData: 'invalid' }).error === 'auth' &&
+       editor.city === 'شهر نمونه' && prqReadCityTicket_(801, editor.ticket) === null);
+    ok('ذخیرهٔ قدیمی یا برگهٔ دستکاری‌شده به ثبت محلی برنمی‌گردد',
+       tgPqApiSave_(800, { k: 'city', v: 'شهر تازه' }).error === 'refresh' &&
+       tgPqApiSave_(800, { k: 'city', v: 'شهر تازه', cityTicket: editor.ticket + 'x' }).error === 'refresh');
+    var writes = [];
+    TG_MEM['prq:resp'] = function (body) {
+      writes.push(body);
+      if (writes.length === 1) return { code: 503, text: '' };
+      var item = JSON.parse(body).items[0];
+      return { code: 200, text: JSON.stringify({ items: [{ key: item.key, result: 'Existing', versioned: true }] }) };
+    };
+    var request = { k: 'city', v: 'شهر تازه', cityTicket: editor.ticket };
+    ok('قطع پاسخ رسید موفق نمی‌سازد', tgPqApiSave_(800, request).error === 'unknown');
+    var receipt = tgPqApiSave_(800, request);
+    var sent = JSON.parse(writes[1]).items[0];
+    ok('همان نسخه و درخواست بازپخش می‌شود و هاب دست نمی‌خورد',
+       receipt.ok && receipt.status === 'Queued' && writes[0] === writes[1] && sent.expectedCityRevision === null &&
+       sent.key === prqCityItem_(800, {city: 'شهر نمونه', revision: null}, 'شهر تازه').key &&
+       (tgPqRec_(tgPqApiWho_(800).id, false).v.city || '') === beforeCity);
+    TG_MEM['prq:getresp'] = { code: 200, text: JSON.stringify({ items: [{ key: sent.key, status: 'Published' }] }) };
+    ok('وضعیت فقط از رسید متعلق به همین حساب خوانده می‌شود',
+       prqCityStatus_(800) === 'Published' && prqCityStatus_(801) === null);
+    TG_CFG_ = {};
+    ok('خاموش کردن پایلوت اجازهٔ ذخیره با برگهٔ قدیمی نمی‌دهد', tgPqApiSave_(800, request).error === 'refresh');
     TG_DRY_THER = null; TG_MEM['person'] = null;
     ok('ناشناس: noid', tgPqApiList_(801).error === 'noid');
   } catch (e) { fail++; out.push('❌ استثنا: ' + e + ' ' + (e.stack || '')); }
-  TG_DRY = wasDry; TG_DRY_THER = wasTher; TG_OUTBOX = []; TG_MEM = {};
+  TG_DRY = wasDry; TG_DRY_THER = wasTher; TG_CFG_ = wasCfg; TG_OUTBOX = []; TG_MEM = {};
   Logger.log('پروفایل در مینی‌اپ: ' + pass + ' قبول · ' + fail + ' مردود\n' + out.filter(function (x) { return x.indexOf('❌') === 0; }).join('\n'));
   return { pass: pass, fail: fail, text: out.join('\n') };
 }
@@ -28200,6 +28256,7 @@ var TG_CAP = [
 { key: 'mag_card', page: 'mag', label: 'کارت مجله و موضوع‌های باز', roles: [], bot: true, api: 'mag', app: true },
 { key: 'mag_req', page: 'mag', label: 'درخواست نویسندگی برای مجله', roles: [], bot: true, api: 'magreq', app: true },
 { key: 'pq_list', page: 'page', label: 'پرسش‌نامهٔ صفحهٔ من در سایت', roles: [], bot: true, api: 'pq', app: true },
+{ key: 'pq_city', page: 'page', label: 'شهر تأییدشده و وضعیت درخواست', roles: [], bot: true, api: 'pqcity', app: true },
 { key: 'pq_save', page: 'page', label: 'ذخیرهٔ پاسخ پرسش‌نامه', roles: [], bot: true, api: 'pqsave', app: true },
 { key: 'pq_done', page: 'page', label: 'فرستادن پروفایل برای بازبینی', roles: [], bot: true, api: 'pqdone', app: true },
 
