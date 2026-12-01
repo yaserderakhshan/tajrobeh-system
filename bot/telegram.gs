@@ -4874,9 +4874,9 @@ function tgSlotBookable_(s, desk) {
     if (utc.getTime() - now < (desk ? 0 : TG_MIN_LEAD_MS)) return false;
     var th = tgTherapistInfo_()[s.therapist];
     if (th && th.status && th.status.indexOf('پایان') > -1) return false;
-    var hit = tgFreeSlots_('').some(function (x) { return x.therapist === s.therapist && x.dateIso === s.dateIso && x.hhmm === s.hhmm; });
+    var hit = tgFreeSlots_('', true).some(function (x) { return x.therapist === s.therapist && x.dateIso === s.dateIso && x.hhmm === s.hhmm; });
     return hit;
-  } catch (e) { tgErr_('tgSlotBookable_', e); return true; }   /* خطای خواندن نباید رزرو درست را ببندد */
+  } catch (e) { tgErr_('tgSlotBookable_', e); return null; }
 }
 
 function tgOnBook_(chat, name, idx) {
@@ -4890,12 +4890,15 @@ function tgOnBook_(chat, name, idx) {
   const lock = tgLock_();
   if (lock && !lock.tryLock(10000)) return tgSend_(chat, T_SLOT_BUSY);
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
-    if ((TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm]) || !tgSlotBookable_(s)) {
+    const bookable = tgSlotBookable_(s);
+    if (bookable === null) return tgSend_(chat, T_SLOT_BUSY);
+    if (!bookable || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) {
       tgSend_(chat, T_SLOT_TAKEN);
       return tgOfferSlots_(chat, z, tgBandOf_(tgGetVal_('bd', chat) || 'x'), tgScopeOf_(chat));
     }
 
     const leadRow0 = tgWriteBooking_(chat, s, name);
+    if (!TG_DRY && leadRow0 < 2) return tgSend_(chat, T_SLOT_BUSY);
     const lead  = tgLeadInfo_(chat);
     const stamp = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd HH:mm');
     const note  = (s.weekly ? 'از وقت هفتگی · ' : '') + 'خودرزرو از بات ' + stamp;
@@ -5103,9 +5106,10 @@ function tgHHMM_(cell) {
 }
 
 /* v166.26: تب «اسلات معارفه» در هر پیشنهاد وقت یک بار خوانده می‌شود، نه دو بار */
-function tgSlotsRead_() {
+function tgSlotsRead_(requireSheet) {
   if (TG_DRY && TG_MEM['slotrows']) return TG_MEM['slotrows'];
   const sh = tgSS_().getSheetByName(TG_SLOTS);
+  if (!sh && requireSheet) throw new Error('Booking slots sheet is unavailable.');
   if (!sh || sh.getLastRow() < 4) return [];
   return sh.getRange(4, 1, sh.getLastRow() - 3, 7).getValues();
 }
@@ -5122,9 +5126,9 @@ function tgTakenSet_(vals) {
   return set;
 }
 
-function tgFreeSlots_(scope) {
+function tgFreeSlots_(scope, requireSheet) {
   const rules = tgWeeklyRules_(scope);
-  const sv = tgSlotsRead_();
+  const sv = tgSlotsRead_(requireSheet);
   const taken = tgTakenSet_(sv);
   const offHas = tgOffChecker_();
   const out = [], seen = {};
@@ -5194,6 +5198,35 @@ function bookFixTests() {
     TG_MEM['offrows'] = [{ name: 'درمانگر آزمون', from: '2026-10-24', to: '2026-10-26' }];
     ok('ردیف آزاد یک‌باره در روز مرخصی پیشنهاد نمی‌شود (روی کد قبلی مردود)', key(tgFreeSlots_('')).length === 0);
 
+    var verify = tgVerifyInitData_, availability = tgSlotBookable_, append = tgAppendLead_;
+    var notify = tgNotifyTherapist_, therapists = tgTherapistInfo_, free = tgFreeSlots_, logError = tgErr_;
+    try {
+      var booking = { therapist: 'درمانگر آزمون', dateIso: '2026-10-25', hhmm: '18:00' };
+      tgVerifyInitData_ = function () { return { id: 7001, first_name: 'مراجع نمونه' }; };
+      TG_MEM = { slotrows: [] }; TG_OUTBOX = [];
+      tgSlotBookable_ = function () { return null; };
+      ok('رزرو مینی‌اپ با خطای خواندن نوبت متوقف می‌شود', tgApiBook_(booking).error === 'busy' && !TG_OUTBOX.length);
+      tgSlotBookable_ = function () { return true; };
+      tgAppendLead_ = function () { return false; };
+      ok('رزرو مینی‌اپ پیش از ثبت پرونده، نوبت یا پیام تأیید نمی‌سازد', tgApiBook_(booking).error === 'busy' && !TG_OUTBOX.length);
+      tgAppendLead_ = append;
+      tgNotifyTherapist_ = function () { TG_OUTBOX.push({ kind: 'therapist-notice' }); return true; };
+      tgTherapistInfo_ = function () { return {}; };
+      ok('رزرو مینی‌اپ پرونده، نوبت و اعلان را به ترتیب ثبت می‌کند', tgApiBook_(booking).ok &&
+        TG_OUTBOX.filter(function (item) { return ['lead', 'booking', 'slot', 'therapist-notice', 'msg'].indexOf(item.kind) >= 0; })
+          .map(function (item) { return item.kind; }).join() === 'lead,booking,slot,therapist-notice,msg');
+      TG_DRY = false;
+      tgFreeSlots_ = function () { throw new Error('Synthetic spreadsheet read failure.'); };
+      tgErr_ = function () {};
+      var future = Utilities.formatDate(new Date(Date.now() + 2 * 86400000), TG_TZ, 'yyyy-MM-dd');
+      ok('شکست خواندن اسلات از مسیر واقعیِ اعتبارسنجی، وضعیت نامعلوم می‌دهد',
+        availability({ therapist: 'درمانگر آزمون', dateIso: future, hhmm: '18:00' }) === null);
+    } finally {
+      TG_DRY = true;
+      tgVerifyInitData_ = verify; tgSlotBookable_ = availability; tgAppendLead_ = append;
+      tgNotifyTherapist_ = notify; tgTherapistInfo_ = therapists; tgFreeSlots_ = free; tgErr_ = logError;
+    }
+
     /* سوپرویژن */
     TG_MEM = { svbook: [] };
     var st = { by: tgSvByCode_ }, slot = { code: 'SL-9', sup: 'سوپروایزر آزمون', type: 'گروهی', day: 'شنبه', time: '18:00', cap: 3, taken: 0, chat: '', status: 'باز' };
@@ -5253,7 +5286,7 @@ function tgWriteSlot_(s, chat, clientName, note, leadRow) {
       s.therapist, s.dateIso, tgBandLabel_(s.hhmm), s.hhmm, 'آنلاین', 'رزرو شده',
       tgScopeOf_(chat), tag, stamp, note
     ]]);
-    tgSlotsBust_();   /* v166.7 */
+    tgSlotsBust_(true);   /* v166.7 */
     if (typeof v168SlotFresh_ === 'function') v168SlotFresh_(row);   /* v168: حالت معارفه از نو */
     return row;
   }
@@ -5261,7 +5294,7 @@ function tgWriteSlot_(s, chat, clientName, note, leadRow) {
   sh.getRange(s.row, 8).setValue(tag);
   const prev = String(sh.getRange(s.row, 10).getValue() || '');
   sh.getRange(s.row, 10).setValue((prev ? prev + ' · ' : '') + note);
-  tgSlotsBust_();   /* v166.7 */
+  tgSlotsBust_(true);   /* v166.7 */
   if (typeof v168SlotFresh_ === 'function') v168SlotFresh_(s.row);   /* v168: حالت معارفه از نو */
   return s.row;
 }
@@ -5306,8 +5339,8 @@ function tgNextRow_(sh) {
 
 /* ---------- لید ---------- */
 
-function tgLeadInfo_(chat) {
-  const r = tgFindLead_(chat);
+function tgLeadInfo_(chat, leadRow) {
+  const r = leadRow === undefined ? tgFindLead_(chat) : leadRow;
   if (r < 0) return { name: 'نامشخص', phone: '' };
   const v = tgSS_().getSheetByName(TG_LEADS).getRange(r, 1, 1, 13).getValues()[0];
   return { name: String(v[3] || 'نامشخص'), phone: String(v[5] || '') };
@@ -5341,9 +5374,9 @@ function tgFindLead_(chat) {
   return -1;
 }
 
-function tgWriteBooking_(chat, s, who) {
+function tgWriteBooking_(chat, s, who, leadRow) {
   if (TG_DRY) { TG_OUTBOX.push({ kind: 'booking', chat: chat, s: s }); return -1; }
-  var target = tgFindLead_(chat);
+  var target = leadRow === undefined ? tgFindLead_(chat) : leadRow;
   if (target < 0) {
     tgAppendLead_({
       source: 'Telegram bot',
@@ -5368,7 +5401,7 @@ function tgWriteBooking_(chat, s, who) {
   if (!lb.ref1) chB['درمانگر پیشنهادی ۱'] = s.therapist;
   /* مسئول انسانی قبلی پاک نمی‌شود؛ فقط لید بی‌مسئول برچسب خودرزرو می‌گیرد */
   if (!lb.owner) chB['مسئول'] = 'بات — خودرزرو';
-  tgLeadSet_(target, chB, 'مراجع', 'بات', 'خودرزرو معارفه · ' + s.therapist + ' ' + s.dateIso + ' ' + s.hhmm);
+  if (!tgLeadSet_(target, chB, 'مراجع', 'بات', 'خودرزرو معارفه · ' + s.therapist + ' ' + s.dateIso + ' ' + s.hhmm)) return -1;
   if (lb.owner && lb.owner !== 'بات — خودرزرو') tgLeadOwnerSay_(lb, '📅 مراجع ' + tgEsc_(lb.name || '') + ' (' + tgEsc_(lb.code || '') + ') خودش وقت معارفه گرفت: ' + tgEsc_(s.therapist) + ' · ' + tgEsc_(tgLeadJ_(s.dateIso)) + ' ' + tgFa_(s.hhmm));
   return target;
 }
@@ -8074,25 +8107,32 @@ function tgApiBook_(p) {
   const lock = TG_DRY ? null : LockService.getScriptLock();   /* v166.24: تست خشک منتظر قفل بات زنده نمی‌ماند */
   if (lock && !lock.tryLock(10000)) return { ok: false, error: 'busy' };
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
-    if ((TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm]) || !tgSlotBookable_(s)) return { ok: false, error: 'taken' };
+    const bookable = tgSlotBookable_(s);
+    if (bookable === null) return { ok: false, error: 'busy' };
+    if (!bookable || (TG_DRY && tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) return { ok: false, error: 'taken' };
     tgSetVal_('tz', chat, zone.key);
     const name = [user.first_name, user.last_name].filter(String).join(' ').trim() || 'بدون نام';
 
-    let lead = tgLeadInfo_(chat);
-    if (!lead || lead.name === 'نامشخص') {
-      tgAppendLead_({
+    let leadRow = tgFindLead_(chat), lead;
+    if (leadRow < 2) {
+      const phone = tgGetVal_('lg:ph', chat) || (p.phone ? String(p.phone) : (user.username ? '@' + user.username : String(chat)));
+      const saved = tgAppendLead_({
         source: 'Telegram mini app', name: name, channel: 'تلگرام',
-        phone: tgGetVal_('lg:ph', chat) || (p.phone ? String(p.phone) : (user.username ? '@' + user.username : String(chat))),
+        phone: phone,
         region: scope,
         firstText: 'رزرو معارفه از مینی‌اپ' + (p.topic ? ' · موضوع: ' + p.topic : ''),
         status: 'جدید', kind: p.kind || '', topic: p.topic || '',
-        note: 'chat_id: ' + chat + (user.username ? ' · @' + user.username : '')
+        note: 'chat_id: ' + chat + (user.username ? ' · @' + user.username : ''),
+        reuseByChat: chat
       });
+      if (!saved || (!TG_DRY && !(saved >= 2))) return { ok: false, error: 'busy' };
+      leadRow = Number(saved);
       lead = { name: name, phone: '' };
-    }
+    } else lead = tgLeadInfo_(chat, leadRow);
 
     const stamp = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd HH:mm');
-    const leadRow0 = tgWriteBooking_(chat, s, lead.name);
+    const leadRow0 = tgWriteBooking_(chat, s, lead.name, leadRow);
+    if (!TG_DRY && leadRow0 < 2) return { ok: false, error: 'busy' };
     const row = tgWriteSlot_(s, chat, lead.name, 'خودرزرو از مینی‌اپ ' + stamp, leadRow0);
     tgCloseBookedNurture_(row, leadRow0);
     tgSetVal_('meet', chat, JSON.stringify({ t: s.therapist, d: s.dateIso, h: s.hhmm, row: row }));
@@ -22581,7 +22621,9 @@ function tgLeadBook_(cq, me, row, code, idx) {
   const lock = tgLock_();
   if (lock && !lock.tryLock(10000)) return tgSend_(chat, 'شیت مشغول است، چند لحظه بعد دوباره بزنید.');
   try { if (lock) TG_LOCK_HELD = true;   /* v166.13: tgLeadCode_ و tgAppendLead_ قفل را رها نکنند */
-    if (!TG_DRY && (tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm] || !tgSlotBookable_(s, true))) {
+    const bookable = tgSlotBookable_(s, true);
+    if (bookable === null) return tgSend_(chat, T_SLOT_BUSY);
+    if (!TG_DRY && (!bookable || tgTakenSet_()[s.therapist + '|' + s.dateIso + '|' + s.hhmm])) {
       tgDel_('ldbs', chat);
       return tgSend_(chat, 'این وقت همین الان گرفته شد. دوباره «معارفه» را بزنید.');
     }
@@ -30908,10 +30950,13 @@ function tgApiSlotsCached_(p) {
   return out;
 }
 /* بعد از هر رزرو یا لغو معارفه: همهٔ پاسخ‌های کش‌شدهٔ slots کنار گذاشته می‌شوند */
-function tgSlotsBust_() {
+function tgSlotsBust_(requireFlush) {
   TG_BOOKED_X = null;
   /* اول نوشتن شیت قطعی شود، بعد نسل عوض شود؛ وگرنه درخواست همزمان شیت قدیمی را ده دقیقه کش می‌کند */
-  if (!TG_DRY) try { SpreadsheetApp.flush(); } catch (e0) {}
+  if (!TG_DRY) {
+    if (requireFlush) SpreadsheetApp.flush();
+    else try { SpreadsheetApp.flush(); } catch (e0) {}
+  }
   try { tgSlotsCache_().put('slgen', String(Date.now()) + String(Math.floor(Math.random() * 1000)), TG_SLOTS_GEN_TTL); } catch (e) {}
 }
 
