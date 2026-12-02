@@ -152,7 +152,7 @@
 | `uptime.gs` | ۱۷۲ | ۱۲ |
 | `agents.gs` | ۲۶۸ | ۲۰ |
 | `evlite.gs` | ۶۹۶ | ۶۰ |
-| `ws.gs` | ۱۱۱۵ | ۷۵ |
+| `ws.gs` | ۱۱۱۷ | ۷۵ |
 | `brschool.gs` | ۱۰۸ | ۱۰ |
 | `poll.gs` | ۹۹ | ۱۱ |
 | `card.gs` | ۸۴ | ۷ |
