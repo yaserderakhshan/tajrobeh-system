@@ -8,6 +8,15 @@ on:
       - 'site/**'
       - '.github/workflows/site-*.yml'
 
+  workflow_dispatch:
+    inputs:
+      before:
+        description: 'Exact reviewed base commit for the read-only gates'
+        required: true
+      after:
+        description: 'Exact candidate commit for the read-only gates'
+        required: true
+
 permissions:
   contents: read
 
@@ -24,8 +33,8 @@ jobs:
           node-version: 20
       - name: چک فایل‌ها
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.inputs.before || github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.inputs.after || github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: node site/tools/site-check.mjs
 
@@ -44,8 +53,8 @@ jobs:
           node-version: 20
       - name: برنامهٔ انتشار و ناهمخوانی با سایت زنده (فقط خواندن)
         env:
-          BEFORE: ${{ github.event.pull_request.base.sha }}
-          AFTER: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.inputs.before || github.event.pull_request.base.sha }}
+          AFTER: ${{ github.event.inputs.after || github.event.pull_request.head.sha }}
           WP_USER: ${{ secrets.WP_READ_USER }}
           WP_APP_PASSWORD: ${{ secrets.WP_READ_APP_PASSWORD }}
         run: |
