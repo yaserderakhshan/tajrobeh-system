@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { faDigits, fail, hash, loadEnv, phpJson, log, maskSecrets, output, readJson, report, sleep, summary, unmaskFrom, warn, wpClient } from './site-lib.mjs';
+import { snippetBaseline } from './deploy-baseline.mjs';
 
 loadEnv();
 const MODE = process.argv[2] || 'plan';
@@ -42,7 +43,10 @@ function changes() {
       if (m[1] === 'ops-bridge.php') { say('- پل tj-ops از خودش منتشر نمی‌شود (نصب و تغییرش دستی در WPCode)'); continue; }
       const nw = at(AFTER, f);
       if (nw === null) { say(`- اسنیپت ${ent.id}: فایل حذف شده؛ برای خاموش کردن active=false بگذار`); continue; }
-      items.push({ kind: Number.isInteger(ent.id) ? 'snippet' : 'snippet-new', id: ent.id, ent, file: f, old: at(BEFORE, f), new: nw });
+      const repository = at(BEFORE, f);
+      const baseline = snippetBaseline({ entry: ent, repository, file: f, before: BEFORE, git });
+      if (ent.reviewedBaseline) say(`- اسنیپت ${ent.id}: مبنای زندهٔ بازبینی‌شده از ${ent.reviewedBaseline.revision.slice(0, 7)}؛ کنترل تطابق زنده برقرار است`);
+      items.push({ kind: Number.isInteger(ent.id) ? 'snippet' : 'snippet-new', id: ent.id, ent, file: f, old: baseline, new: nw });
     } else if (f === 'site/css/global-styles.css') {
       items.push({ kind: 'css', id: 'global', file: f, old: at(BEFORE, f), new: at(AFTER, f) });
     } else if ((m = f.match(/^site\/(templates|template-parts)\/([^/]+)\.html$/))) {

@@ -1,0 +1,5 @@
+[
+{"purpose":"legacy-profile-education-read.v1:","testKey":"test-only-education","timestamp":"1700000000","chat":"12345","payload":"chatId=12345","signature":"v1=b3737c573db1b4f2a84ca41ba5569df830fc7ce0c1ca7743233b0cad092a624a","fixtureNote":"pii:ok synthetic HMAC fixture"},
+{"purpose":"legacy-profile-education-submit.v1:","testKey":"test-only-education","timestamp":"1700000000","chat":"12345","payload":"chatId=12345\n{\"key\":\"demo\",\"field\":\"education\",\"expectedRevision\":null,\"expectedValue\":null,\"value\":\"sample\",\"expectedProviderUserId\":\"919a0000-0000-7000-8000-000000000003\"}","signature":"v1=45ec500e2e450cbac2c8a8a52a3d56a583b5b108bb0001ea3b8de84eeec726b9","fixtureNote":"pii:ok synthetic HMAC fixture"},
+{"purpose":"legacy-profile-education-result.v1:","testKey":"test-only-education","timestamp":"1700000000","chat":"12345","payload":"chatId=12345\nkey=demo","signature":"v1=5979e167a7894dacabb80e0f6a4b96e31f0f3476f12a79ce3fe41e8c6a7841a5","fixtureNote":"pii:ok synthetic HMAC fixture"}
+]

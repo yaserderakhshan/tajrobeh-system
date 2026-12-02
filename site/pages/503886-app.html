@@ -1885,6 +1885,7 @@ $('tjDone').onclick = function () { tap(); reset(home); };
     main('تمام شد، برای بازبینی بفرستید', pqDone);
   }
   function pqEdit(q) {
+    if (q.educationVersioned) return pqEducationEdit();
     if (q.versioned) return pqCityEdit();
     var sel = q.t === 'multi' ? (q.val ? q.val.split('، ') : []) : (q.val ? [q.val] : []);
     var w = shell('🪪 ' + q.l);
@@ -2030,6 +2031,74 @@ $('tjDone').onclick = function () { tap(); reset(home); };
         }).catch(function () { if (w.isConnected) uncertain(); });
       };
     }).catch(function () { if (w.isConnected) showErr(w, null, pqCityEdit); });
+  }
+  function pqEducationEdit() {
+    var w = shell('ویرایش تحصیلات');
+    $('tjBk').onclick = function () { tap(); pqList(); };
+    loading(w);
+    main('', null);
+    var labels = {
+      pending: 'درخواست ثبت شده؛ هنوز منتشر نشده است.',
+      published: 'انتشار تأیید شد.',
+      rejected: 'درخواست پذیرفته نشد.',
+      approved: 'تأیید شده؛ انتشار هنوز نهایی نشده است.',
+      RolledBack: 'انتشار برگشت داده شد.',
+      unknown: 'وضعیت درخواست فعلاً در دسترس نیست.'
+    };
+    call('pqeducation', {}).then(function (r) {
+      if (!w.isConnected) return;
+      if (!r || !r.ok) return showErr(w, r, pqEducationEdit);
+      var status = labels[r.status] || '';
+      var confirmed = r.ticket ? (r.education === null ? 'ثبت نشده' : r.education) : 'فعلاً در دسترس نیست';
+      w.innerHTML = '<h1>تحصیلات</h1><p class="note">تحصیلات تأییدشده در بریج · ' + esc(confirmed) + '</p>' +
+        (status ? '<p class="note" role="status">' + esc(status) + '</p>' : '') +
+        '<div class="note" id="tjEducationStatus" role="status" hidden></div>' +
+        (r.ticket ? '<label for="tjEducationValue">تحصیلات جدید</label>' +
+          '<textarea id="tjEducationValue" class="tjin" maxlength="200">' + esc(r.education || '') + '</textarea>' +
+          '<button class="btn" id="tjEducationSubmit" type="button">ثبت درخواست تغییر</button>' : '') +
+        '<button class="btn ghost" id="tjEducationRefresh" type="button">بازخوانی تحصیلات و وضعیت</button>';
+      var refresh = $('tjEducationRefresh'), button = $('tjEducationSubmit'), input = $('tjEducationValue'), note = $('tjEducationStatus');
+      refresh.onclick = function () { tap(); pqEducationEdit(); };
+      if (!button) return;
+      var sent = null;
+      function feedback(message) { note.textContent = message; note.hidden = false; }
+      function uncertain() {
+        button.disabled = false;
+        refresh.disabled = false;
+        button.textContent = 'بررسی دوبارهٔ همین درخواست';
+        feedback('هنوز رسید بریج نرسیده است.');
+      }
+      button.onclick = function () {
+        tap();
+        if (!sent) {
+          var text = input.value.trim();
+          if (!text || text.length > 200) return feedback('نام تحصیلات را بنویسید.');
+          sent = { k: 'degree', v: text, educationTicket: r.ticket };
+        }
+        button.disabled = true;
+        refresh.disabled = true;
+        input.readOnly = true;
+        call('pqsave', sent).then(function (receipt) {
+          if (!w.isConnected) return;
+          if (!receipt || receipt.error === 'unknown') return uncertain();
+          refresh.disabled = false;
+          if (receipt.ok) {
+            feedback(labels[receipt.status] || (receipt.status === 'unchanged' ? 'تحصیلات همان مقدار تأییدشده است.' : 'رسید درخواست دریافت شد.'));
+            return;
+          }
+          if (receipt.error === 'pending_request') { feedback('ابتدا وضعیت درخواست قبلی را بازخوانی کنید.'); return; }
+          if (receipt.error === 'revision-conflict' || receipt.error === 'revision_conflict' || receipt.error === 'refresh') {
+            feedback('نسخهٔ تحصیلات را دوباره بازخوانی کنید.');
+            return;
+          }
+          sent = null;
+          input.readOnly = false;
+          button.disabled = false;
+          button.textContent = 'ثبت درخواست تغییر';
+          feedback(receipt.msg || 'درخواست ثبت نشد.');
+        }).catch(function () { if (w.isConnected) uncertain(); });
+      };
+    }).catch(function () { if (w.isConnected) showErr(w, null, pqEducationEdit); });
   }
   function pqImg(file, ok, bad) {
     var rd = new FileReader();
