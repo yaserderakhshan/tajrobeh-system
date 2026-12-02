@@ -29,9 +29,12 @@ function brsBodyOk_(body) {
   return body.cohorts.every(function (co) {
     if (!co || typeof co.code !== 'string' || !co.code || co.code.length > 128 || !Array.isArray(co.sessions) || co.sessions.length > 1000) return false;
     var code = tgSchCircNorm_(co.code); if (seen[code]) return false; seen[code] = true;
+    var sessionIds = {};
     return co.sessions.every(function (session) {
-      count++; if (count > 5000 || !session || ['Scheduled', 'Held', 'Cancelled'].indexOf(session.status) < 0 ||
+      count++; if (count > 5000 || !session ||
+        !((typeof session.id === 'number' && Number.isSafeInteger(session.id) && session.id > 0) || (typeof session.id === 'string' && session.id.length > 0 && session.id.length <= 128)) || ['Scheduled', 'Held', 'Cancelled'].indexOf(session.status) < 0 ||
         typeof session.startsAtUtc !== 'string' || !Number.isFinite(Date.parse(session.startsAtUtc))) return false;
+      var id = JSON.stringify([typeof session.id, session.id]); if (sessionIds[id]) return false; sessionIds[id] = true;
       return ['topic', 'kind', 'hostName', 'placeNote', 'meetingUrl'].every(function (key) { return session[key] == null || (typeof session[key] === 'string' && session[key].length <= 4096); });
     });
   });
@@ -82,7 +85,7 @@ function brsFetch_(cohort, days, chat) {
   if (typeof r.text !== 'string' || r.text.length > 1048576) return null;
   var body; try { body = JSON.parse(r.text); } catch (e2) { return null; }
   if (!brsBodyOk_(body)) return null;
-  if (chat === undefined && body.cohorts.some(function (co) { return co.sessions.some(function (session) { return !!session.meetingUrl; }); })) return null;
+  if (chat === undefined && body.cohorts.some(function (co) { return co.sessions.some(function (session) { return !!session.meetingUrl || !!session.placeNote; }); })) return null;
   if (/no-store/i.test(r.cacheControl || '')) brsCacheDrop_(key);
   else if (r.etag) brsCachePut_(key, { e: r.etag, b: r.text });
   return { code: 200, body: body };

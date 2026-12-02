@@ -66,3 +66,14 @@ test('existing rendering regression suite passes', () => {
   const result = setup().brsTests()
   assert.equal(result.fail, 0, result.text)
 })
+
+test('malformed occurrence identity and private metadata leakage fail closed', () => {
+  const b = setup()
+  const session = { id: 'fixture-session', status: 'Scheduled', startsAtUtc: '2026-12-03T08:00:00Z' }
+  assert.equal(b.brsBodyOk_({ cohorts: [{ code: 'A', sessions: [session, session] }] }), false)
+  assert.equal(b.brsBodyOk_({ cohorts: [{ code: 'A', sessions: [{ ...session, id: null }] }] }), false)
+  for (const extra of [{ meetingUrl: 'https://meeting.example/private' }, { placeNote: 'private place' }]) {
+    b.TG_MEM['brs:resp'] = { code: 200, text: JSON.stringify({ cohorts: [{ code: 'A', sessions: [{ ...session, ...extra }] }] }) }
+    assert.equal(b.brsFetch_('A', 14), null)
+  }
+})
