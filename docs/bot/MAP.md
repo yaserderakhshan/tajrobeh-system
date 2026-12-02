@@ -85,7 +85,7 @@
 ## ۶. خودکار از کد
 
 <!-- AUTO:START (node .github/scripts/bot-map.mjs) -->
-نسخهٔ کد: `v170.166`
+نسخهٔ کد: `v170.167`
 
 ### فایل‌ها (به ترتیب اجرا)
 
@@ -153,7 +153,7 @@
 | `agents.gs` | ۲۶۸ | ۲۰ |
 | `evlite.gs` | ۶۹۶ | ۶۰ |
 | `ws.gs` | ۱۱۱۷ | ۷۵ |
-| `brschool.gs` | ۱۶۳ | ۱۹ |
+| `brschool.gs` | ۱۹۱ | ۲۳ |
 | `poll.gs` | ۹۹ | ۱۱ |
 | `card.gs` | ۸۴ | ۷ |
 | `biz.gs` | ۱۰۹ | ۱۲ |

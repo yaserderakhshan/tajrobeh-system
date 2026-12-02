@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { createHmac } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { loadBot } from './gas-local.mjs'
@@ -76,4 +77,48 @@ test('malformed occurrence identity and private metadata leakage fail closed', (
     b.TG_MEM['brs:resp'] = { code: 200, text: JSON.stringify({ cohorts: [{ code: 'A', sessions: [{ ...session, ...extra }] }] }) }
     assert.equal(b.brsFetch_('A', 14), null)
   }
+})
+const sessionId = '51000000-0000-4000-8000-000000000001' // pii:ok synthetic occurrence UUID
+const otherSessionId = '51000000-0000-4000-8000-000000000002' // pii:ok synthetic occurrence UUID
+const revision = 'a'.repeat(32)
+function occurrenceResponse(b, patch = {}) {
+  const session = { id: sessionId, revision, status: 'Scheduled', startsAtUtc: '2027-06-03T08:00:00Z',
+    meetingUrl: 'https://meeting.example/new', latestChange: { kind: 'Rescheduled', changedAtUtc: '2026-12-02T08:00:00Z' }, ...patch }
+  b.TG_MEM['brs:resp'] = { code: 200, cacheControl: 'private, no-store', text: JSON.stringify({ cohorts: [{ code: 'A', sessions: [session] }] }) }
+}
+test('exact occurrence outside the display window is freshly read with signed sessionId', () => {
+  const b = setup(); occurrenceResponse(b)
+  const result = b.brsOccurrence_('901', sessionId, 'b'.repeat(32))
+  assert.equal(result.ok, true)
+  assert.equal(result.changed, true)
+  assert.equal(result.latestChange.kind, 'Rescheduled')
+  const request = b.TG_MEM['brs:reqs'][0]
+  const query = request.url.split('?')[1]
+  assert.match(query, new RegExp('&sessionId=' + sessionId + '&requestId='))
+  assert.equal(request.h['Tajrobeh-Signature'], 'v1=' + createHmac('sha256', 'fixture-key').update('school-bot-schedule.v1:1796200000:' + query).digest('hex'))
+  assert.match(b.brsOccurrenceText_('901', sessionId, 'b'.repeat(32)), /برنامهٔ این جلسه تغییر کرده/)
+})
+test('reschedule, link replacement and cancellation never reuse the old link', () => {
+  const b = setup(); occurrenceResponse(b)
+  assert.match(b.brsOccurrenceText_('901', sessionId, revision), /meeting.example\/new/)
+  occurrenceResponse(b, { revision: 'c'.repeat(32), meetingUrl: 'https://meeting.example/replaced' })
+  const text = b.brsOccurrenceText_('901', sessionId, revision)
+  assert.match(text, /replaced/); assert.doesNotMatch(text, /\/new/)
+  occurrenceResponse(b, { revision: 'd'.repeat(32), status: 'Cancelled', meetingUrl: 'https://meeting.example/stale' })
+  const result = b.brsOccurrence_('901', sessionId, revision)
+  assert.equal(result.session.meetingUrl, null)
+  assert.equal(b.brsOccurrenceText_('901', sessionId, revision), 'این جلسه لغو شده است.')
+  response(b, 404)
+  assert.equal(b.brsOccurrenceText_('901', sessionId, revision), b.BRS_UNAVAILABLE)
+})
+test('missing revision, wrong occurrence and malformed audit head cannot display a link', () => {
+  const b = setup()
+  for (const patch of [{ revision: null }, { id: otherSessionId }, { latestChange: { kind: 'Rescheduled' } }]) {
+    occurrenceResponse(b, patch)
+    assert.equal(b.brsOccurrenceText_('901', sessionId, revision), b.BRS_UNAVAILABLE)
+  }
+  occurrenceResponse(b, { latestChange: null })
+  assert.equal(b.brsOccurrence_('901', sessionId, revision).ok, true)
+  assert.equal(b.brsOccurrence_('-901', sessionId, revision).ok, false)
+  assert.equal(b.brsQuery_('', 14, undefined, undefined, sessionId), '')
 })

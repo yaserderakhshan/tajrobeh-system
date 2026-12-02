@@ -14,11 +14,12 @@ function brsRequestId_() {
   if (brsDry_() && TG_MEM['brs:ids'] && TG_MEM['brs:ids'].length) return TG_MEM['brs:ids'].shift();
   return Utilities.getUuid();
 }
-function brsQuery_(cohort, days, chat, requestId) {
+function brsQuery_(cohort, days, chat, requestId, sessionId) {
+  if (sessionId !== undefined && (chat === undefined || !brsSessionId_(sessionId))) return '';
   if (chat !== undefined && (!brsChat_(chat) || typeof requestId !== 'string' || requestId === '00000000-0000-0000-0000-000000000000' ||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId))) return '';
   return (chat === undefined ? '' : 'chatId=' + chat + '&') + (cohort ? 'cohort=' + encodeURIComponent(cohort) + '&' : '') +
-    'days=' + brsDays_(days) + (chat === undefined ? '' : '&requestId=' + requestId);
+    'days=' + brsDays_(days) + (sessionId === undefined ? '' : '&sessionId=' + sessionId) + (chat === undefined ? '' : '&requestId=' + requestId);
 }
 function brsCacheDrop_(key) {
   try { if (brsDry_()) delete TG_MEM['brs:cache:' + key]; else CacheService.getScriptCache().remove('brs:' + key); } catch (e) {}
@@ -63,11 +64,11 @@ function brsHttp_(url, headers) {
   } catch (e) { return { code: 0, etag: '', text: '' }; }
 }
 /* ← {code, body(object)} یا null (خاموش، بی راز، خطا، ۴۰۱، ۴۰۴)؛ ۳۰۴ همان نسخهٔ نهان را برمی‌گرداند */
-function brsFetch_(cohort, days, chat) {
+function brsFetch_(cohort, days, chat, sessionId) {
   if (!brsOn_() || (chat !== undefined && !brsPersonalOn_())) return null;
   var url = brsUrl_(), sec = typeof brHandoffSecret_ === 'function' ? brHandoffSecret_() : '';
   if (!url || !sec) return null;
-  var q = brsQuery_(cohort, days, chat, chat === undefined ? undefined : brsRequestId_());
+  var q = brsQuery_(cohort, days, chat, chat === undefined ? undefined : brsRequestId_(), sessionId);
   if (!q) return null;
   var now = Math.floor((brsDry_() && TG_MEM['brs:now'] ? Number(TG_MEM['brs:now']) : Date.now()) / 1000), ts = String(now);
   var key = brHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, q.replace(/&requestId=[a-f0-9-]+$/, ''), Utilities.Charset.UTF_8)), hit = brsCacheGet_(key);
@@ -106,14 +107,41 @@ function brsSessionsText_(sessions, days) {
   var ev = (sessions || []).filter(function (x) {
     var t = Date.parse(x.startsAtUtc); return x.status === 'Scheduled' && t >= now && t <= lim;
   }).sort(function (a, b) { return Date.parse(a.startsAtUtc) - Date.parse(b.startsAtUtc); }).slice(0, 20);
-  return ev.map(function (x) {
-    var d = new Date(Date.parse(x.startsAtUtc));
-    var tail = x.hostName ? ' · استاد ' + brsEsc_(x.hostName) : '';
-    if (x.meetingUrl && /^https:\/\//.test(x.meetingUrl)) tail += ' · <a href="' + brsEsc_(x.meetingUrl).replace(/"/g, '&quot;') + '">ورود به جلسه</a>';
-    else if (x.placeNote) tail += ' · ' + brsEsc_(x.placeNote);
-    return '• ' + tgJDateFull_(d, TG_TZ) + ' ساعت ' + Utilities.formatDate(d, TG_TZ, 'HH:mm') + '\n  ' + brsEsc_(x.topic || x.kind || 'جلسه') + tail;
-  }).join('\n');
+  return ev.map(brsSessionLine_).join('\n');
 }
+function brsSessionLine_(x) {
+  var d = new Date(Date.parse(x.startsAtUtc));
+  var tail = x.hostName ? ' · استاد ' + brsEsc_(x.hostName) : '';
+  if (x.status === 'Scheduled' && x.meetingUrl && /^https:\/\//.test(x.meetingUrl)) tail += ' · <a href="' + brsEsc_(x.meetingUrl).replace(/"/g, '&quot;') + '">ورود به جلسه</a>';
+  else if (x.status === 'Scheduled' && x.placeNote) tail += ' · ' + brsEsc_(x.placeNote);
+  return '• ' + tgJDateFull_(d, TG_TZ) + ' ساعت ' + Utilities.formatDate(d, TG_TZ, 'HH:mm') + '\n  ' + brsEsc_(x.topic || x.kind || 'جلسه') + tail;
+}
+function brsSessionId_(id) {
+  return typeof id === 'string' && id !== '00000000-0000-0000-0000-000000000000' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
+}
+/* خواندن دقیق و تازه؛ خروجی به هیچ کارت یا پیوند قبلی تکیه نمی‌کند. */
+function brsOccurrence_(chat, sessionId, expectedRevision) {
+  if (!brsPersonalOn_() || !brsChat_(chat) || !brsSessionId_(sessionId) ||
+    (expectedRevision != null && !/^[a-f0-9]{32}$/.test(expectedRevision))) return { ok: false };
+  var result = brsFetch_('', 14, chat, sessionId), rows = [];
+  if (!result) return { ok: false };
+  result.body.cohorts.forEach(function (co) { rows = rows.concat(co.sessions); });
+  if (rows.length !== 1 || rows[0].id !== sessionId || !/^[a-f0-9]{32}$/.test(rows[0].revision || '')) return { ok: false };
+  var current = JSON.parse(JSON.stringify(rows[0]));
+  if (current.status !== 'Scheduled') { current.meetingUrl = null; current.placeNote = null; }
+  var change = current.latestChange;
+  if (change != null && (typeof change.kind !== 'string' || !change.kind || typeof change.changedAtUtc !== 'string' || !Number.isFinite(Date.parse(change.changedAtUtc)))) return { ok: false };
+  return { ok: true, session: current, revision: current.revision,
+    changed: expectedRevision != null && expectedRevision !== current.revision, latestChange: change || null };
+}
+function brsOccurrenceText_(chat, sessionId, expectedRevision) {
+  var result = brsOccurrence_(chat, sessionId, expectedRevision);
+  if (!result.ok) return BRS_UNAVAILABLE;
+  if (result.session.status === 'Cancelled') return 'این جلسه لغو شده است.';
+  if (result.session.status === 'Held') return 'این جلسه برگزار شده است.';
+  return (result.changed ? 'برنامهٔ این جلسه تغییر کرده است.\n' : '') + brsSessionLine_(result.session);
+}
+
 function brsUserText_(chat, days) {
   if (!brsPersonalOn_()) return null;
   if (!brsChat_(chat)) return BRS_UNAVAILABLE;
