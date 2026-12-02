@@ -518,3 +518,83 @@ function prqEducationSubmit_(chat, item) {
   var receipt = prqEducationReceipt_(response, item.key);
   return receipt ? { ok: true, receipt: receipt } : { ok: false, error: response.code === 409 ? 'revision_conflict' : 'unknown' };
 }
+function prqEducationEditorEnabled_(chat) {
+  return prqEducationEnabled_() && String(cfg_('BRIDGE_CONFIRMED_PROFILE_EDUCATION_WRITE_CHATS', '')).split(',')
+    .map(function (v) { return v.trim(); }).filter(function (v) { return /^[1-9][0-9]{0,18}$/.test(v); }).indexOf(String(chat)) >= 0;
+}
+function prqEducationPrepare_(chat, st) {
+  if (!st.educationReview) {
+    var result = prqEducationRead_(chat);
+    if (!result.ok) return null;
+    st.educationReview = result.snapshot;
+    tgPqSet_(chat, st);
+  }
+  return 'تحصیلات تأییدشده در بریج · ' + (st.educationReview.value === null ? 'ثبت نشده' : tgEsc_(st.educationReview.value)) + '\n\n';
+}
+function prqEducationStatusKb_(retry) {
+  var rows = [[{ text: 'وضعیت درخواست', callback_data: 'pq:education_status' }]];
+  if (retry) rows.push([{ text: 'تلاش دوبارهٔ همین درخواست', callback_data: 'pq:education_retry' }]);
+  rows.push([{ text: 'بازخوانی تحصیلات', callback_data: 'pq:f:degree' }]);
+  return { inline_keyboard: rows };
+}
+function prqEducationFeedback_(chat, result) {
+  var labels = { pending: 'درخواست تحصیلات ثبت شد؛ هنوز منتشر نشده است.', approved: 'درخواست تحصیلات تأیید شد؛ انتشار هنوز نهایی نشده است.',
+    rejected: 'درخواست تحصیلات پذیرفته نشد. مقدار تأییدشده را بازخوانی کنید.', published: 'انتشار تحصیلات در بریج تأیید شد. مقدار فعلی را می‌توانید بازخوانی کنید.' };
+  var text = result.ok ? labels[result.receipt.state] : result.error === 'revision_conflict'
+    ? 'اطلاعات یا پیوند حساب تغییر کرده است. تحصیلات را دوباره بازخوانی کنید.'
+    : result.error === 'pending_request' ? 'ابتدا وضعیت درخواست قبلی را بررسی کنید.' : 'هنوز نتیجهٔ قطعی نرسیده است. همین درخواست را پیگیری کنید.';
+  return tgSend_(chat, text, prqEducationStatusKb_(!result.ok && ['unknown', 'not_found'].indexOf(result.error) >= 0));
+}
+function prqEducationAnswer_(chat, st, text) {
+  if (!st.educationReview) return tgSend_(chat, 'ابتدا تحصیلات تأییدشده را بازخوانی کنید.', prqEducationStatusKb_(false));
+  if (!text || text.length > 200) return tgSend_(chat, 'تحصیلات را تا ۲۰۰ نویسه بنویسید.');
+  var item = prqEducationItem_(chat, st.educationReview, text);
+  var result = prqEducationSubmit_(chat, item);
+  prqEducationFeedback_(chat, result);
+  // Pending is not a confirmed profile value. Do not write to legacy degree/site here.
+  if (result.ok) return tgPqNext_(chat, st);
+}
+function prqEducationStatusAction_(chat, retry) {
+  if (!prqEducationEditorEnabled_(chat)) return tgSend_(chat, 'این مسیر فعلاً در دسترس نیست.');
+  var raw = prqProps_().getProperty('PRQ_EDUCATION_INTENT_' + chat), item;
+  try { item = JSON.parse(raw || 'null'); } catch (e) { item = null; }
+  if (!item || !/^[a-f0-9]{32}$/.test(String(item.key))) return tgSend_(chat, 'درخواستی برای پیگیری ثبت نشده است.');
+  return prqEducationFeedback_(chat, retry ? prqEducationSubmit_(chat, item) : prqEducationResult_(chat, item.key));
+}
+function prqEducationTicket_(chat, snapshot) {
+  var key = brHandoffSecret_();
+  if (!key || !snapshot) return '';
+  var wire = brB64_(Utilities.newBlob(JSON.stringify([String(chat), snapshot.providerUserId, snapshot.value, snapshot.revision, Date.now()])).getBytes());
+  return wire + '.' + brSign_('profile-education-editor.v1:' + wire, key);
+}
+function prqReadEducationTicket_(chat, ticket) {
+  if (typeof ticket !== 'string' || ticket.length > 4096) return null;
+  var parts = ticket.split('.'), key = brHandoffSecret_();
+  if (!key || parts.length !== 2 || !/^[A-Za-z0-9_-]+$/.test(parts[0]) ||
+      !tgSafeEq_(parts[1], brSign_('profile-education-editor.v1:' + parts[0], key))) return null;
+  try {
+    var data = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0] + '==='.slice((parts[0].length + 3) % 4))).getDataAsString());
+    if (!Array.isArray(data) || data.length !== 5 || data[0] !== String(chat) || !prqEducationGuid_(data[1]) ||
+        !prqEducationValue_(data[2]) || !(data[3] === null || prqEducationGuid_(data[3])) ||
+        !Number.isSafeInteger(data[4]) || data[4] > Date.now() || Date.now() - data[4] > 30 * 60000) return null;
+    return { field: 'education', providerUserId: data[1], value: data[2], revision: data[3] };
+  } catch (e) { return null; }
+}
+function tgPqApiEducation_(chat) {
+  if (!prqEducationEditorEnabled_(chat) || !tgPqWho_(chat).ther) return { ok: false, error: 'noid' };
+  var read = prqEducationRead_(chat);
+  if (!read.ok) return read;
+  var raw = prqProps_().getProperty('PRQ_EDUCATION_INTENT_' + chat), status = null, item;
+  try { item = JSON.parse(raw || 'null'); } catch (e) { item = null; }
+  if (item && item.key) { var result = prqEducationResult_(chat, item.key); status = result.ok ? result.receipt.state : 'unknown'; }
+  return { ok: true, education: read.snapshot.value, ticket: prqEducationTicket_(chat, read.snapshot), status: status };
+}
+function tgPqApiSaveEducation_(chat, p) {
+  var source = prqReadEducationTicket_(chat, p.educationTicket);
+  if (!source) return { ok: false, error: 'refresh', msg: 'تحصیلات را دوباره بازخوانی کنید.' };
+  var text = String(p.v == null ? '' : p.v).trim();
+  if (p.skip || !text || text.length > 200 || tgOkBad_(text)) return { ok: false, error: 'bad', msg: 'تحصیلات را تا ۲۰۰ نویسه و بدون اطلاعات تماس بنویسید.' };
+  if (text === source.value) return { ok: true, status: 'unchanged' };
+  var result = prqEducationSubmit_(chat, prqEducationItem_(chat, source, text));
+  return result.ok ? { ok: true, status: result.receipt.state } : result;
+}

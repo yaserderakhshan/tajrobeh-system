@@ -8023,7 +8023,7 @@ function tgApiRoute_(p) {
     else if (api === 'feedsave') out = tgApiFeedSave_(p);
     else if (api === 'mag') out = tgApiMag_(p);
     else if (api === 'magreq') out = tgApiMagReq_(p);
-    else if (api === 'pq' || api === 'pqsave' || api === 'pqdone' || api === 'pqcity') out = tgApiPq_(p);
+    else if (api === 'pq' || api === 'pqsave' || api === 'pqdone' || api === 'pqcity' || api === 'pqeducation') out = tgApiPq_(p);
     else if (api === 'thers') out = tgApiThers_(p);
     else if (api === 'thpub') out = tgApiThPub_();
     else if (api === 'plan') out = tgApiPlan_(p);
@@ -14836,6 +14836,7 @@ function tgPqEntry_(chat, only) {
     if (st.ther && w.indexOf('T') > -1 && typeof prqCityViewEnabled_ === 'function' && prqCityViewEnabled_()) {
       buttons.unshift([{ text: 'ویرایش شهر', callback_data: 'pq:f:city' }]);
     }
+    if (st.ther && typeof prqEducationEditorEnabled_ === 'function' && prqEducationEditorEnabled_(chat)) buttons.unshift([{ text: 'ویرایش تحصیلات', callback_data: 'pq:f:degree' }]);
     return tgSend_(chat, '✅ همهٔ پرسش‌ها را جواب داده‌اید یا رد کرده‌اید. اگر بخواهید از اول مرورشان کنید:',
       { inline_keyboard: buttons });
   }
@@ -14936,6 +14937,10 @@ function tgPqAsk_(chat, st, prefix) {
   var q = tgPqCur_(st);
   tgPqSet_(chat, st);
   if (!q) return tgPqFinish_(chat, st);
+  if (q.k === 'degree' && st.ther && typeof prqEducationEditorEnabled_ === 'function' && prqEducationEditorEnabled_(chat)) {
+    prefix = prqEducationPrepare_(chat, st);
+    if (prefix === null) return tgSend_(chat, 'تحصیلات تأییدشده فعلاً خوانده نشد. دوباره بازخوانی کنید.', prqEducationStatusKb_(false));
+  }
   var head = '<b>' + tgFa_(st.i + 1) + ' از ' + tgFa_(st.todo.length) + '</b> · ' + tgEsc_(q.l);
   return tgSend_(chat, head + '\n\n' + (prefix || '') + tgEsc_(q.a), tgPqKb_(q, st));
 }
@@ -15048,6 +15053,7 @@ function tgPqStep_(chat, m) {
     if (!(mn >= (q.lo || 0) && mn <= (q.hi || 1e12))) { tgSend_(chat, q.bad || 'فقط عدد را بنویسید.', tgPqKb_(q, st)); return true; }
     tgPqSave_(chat, st, q, String(mn)); tgPqNext_(chat, st); return true;
   }
+  if (q.k === 'degree' && st.ther && typeof prqEducationEditorEnabled_ === 'function' && prqEducationEditorEnabled_(chat)) { prqEducationAnswer_(chat, st, text); return true; }
   var min = q.min || (q.t === 'long' ? 20 : 2);
   if (text.length < min) { tgSend_(chat, 'کمی کامل‌تر بنویسید.', tgPqKb_(q, st)); return true; }
   if (q.k === 'city' && st.ther && typeof prqCityWriteEnabled_ === 'function' && prqCityWriteEnabled_(chat)) {
@@ -15061,6 +15067,7 @@ function tgPqStep_(chat, m) {
 
 /* کال‌بک‌های pq: */
 function tgPqCb_(chat, arg) {
+  if (arg === 'education_status' || arg === 'education_retry') return prqEducationStatusAction_(chat, arg === 'education_retry');
   if (arg === 'nop') return;   /* سرتیتر گروه در کیبورد */
   if (arg === 'go') return tgPqEntry_(chat, 'W');
   if (arg === 'gu') return tgPqEntry_(chat, 'D');
@@ -16819,6 +16826,7 @@ function tgPqApiList_(chat) {
     var field = { k: q.k, l: q.l, t: q.t, a: q.a, o: q.o || [], g: q.g || null, x: !!q.x, req: !!q.req, min: q.min || 0,
                   has: !!raw, val: file ? (raw ? 'رسید' : '') : raw, skip: skipped.indexOf(q.k) > -1 };
     if (q.k === 'city' && x.who.ther && prqCityWriteEnabled_(chat)) field.versioned = true;
+    if (q.k === 'degree' && x.who.ther && prqEducationEditorEnabled_(chat)) field.educationVersioned = true;
     return field;
   });
   var onsite = x.who.ther ? tgPqHasPhoto_(x.who.name) : false;
@@ -16865,6 +16873,10 @@ function tgPqApiSave_(chat, p) {
   if (q.k === 'city') {
     if (x.who.ther && prqCityWriteEnabled_(chat)) return tgPqApiSaveCity_(chat, p);
     if (Object.prototype.hasOwnProperty.call(p, 'cityTicket')) return { ok: false, error: 'refresh' };
+  }
+  if (q.k === 'degree') {
+    if (x.who.ther && prqEducationEditorEnabled_(chat)) return tgPqApiSaveEducation_(chat, p);
+    if (Object.prototype.hasOwnProperty.call(p, 'educationTicket')) return { ok: false, error: 'refresh' };
   }
   if (p.skip) {
     if (q.req) return { ok: false, error: 'req', msg: 'این یکی لازم است.' };
@@ -16925,6 +16937,7 @@ function tgApiPq_(p) {
   var chat = user.id, api = String(p.api);
   if (api === 'pq') return tgPqApiList_(chat);
   if (api === 'pqcity') return tgPqApiCity_(chat);
+  if (api === 'pqeducation') return tgPqApiEducation_(chat);
   if (api === 'pqsave') return tgPqApiSave_(chat, p);
   if (api === 'pqdone') return tgPqApiDone_(chat);
   return { ok: false, error: 'unknown' };
@@ -29095,6 +29108,7 @@ var TG_CAP = [
 { key: 'mag_card', page: 'mag', label: 'کارت مجله و موضوع‌های باز', roles: [], bot: true, api: 'mag', app: true },
 { key: 'mag_req', page: 'mag', label: 'درخواست نویسندگی برای مجله', roles: [], bot: true, api: 'magreq', app: true },
 { key: 'pq_list', page: 'page', label: 'پرسش‌نامهٔ صفحهٔ من در سایت', roles: [], bot: true, api: 'pq', app: true },
+{ key: 'pq_education', page: 'page', label: 'تحصیلات تأییدشده و وضعیت درخواست', roles: [], bot: true, api: 'pqeducation', app: true },
 { key: 'pq_city', page: 'page', label: 'شهر تأییدشده و وضعیت درخواست', roles: [], bot: true, api: 'pqcity', app: true },
 { key: 'pq_save', page: 'page', label: 'ذخیرهٔ پاسخ پرسش‌نامه', roles: [], bot: true, api: 'pqsave', app: true },
 { key: 'pq_done', page: 'page', label: 'فرستادن پروفایل برای بازبینی', roles: [], bot: true, api: 'pqdone', app: true },

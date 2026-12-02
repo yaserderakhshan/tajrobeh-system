@@ -63,3 +63,46 @@ test('receipt must match key and field; pending never means publication', () => 
   assert.equal(bot.prqEducationReceipt_(response(202, { key: item.key, requestId, field: 'education', state: 'pending' }), item.key).state, 'pending')
   assert.equal(bot.prqEducationReceipt_(response(202, {}), item.key), null)
 })
+
+
+test('chat education answer is consumed, stays in Telegram and never writes legacy degree', () => {
+  const bot = setup(), messages = []
+  const state = { ther: true, todo: ['degree'], i: 0, educationReview: snapshot() }
+  let advanced = 0
+  bot.prqEducationEditorEnabled_ = () => true
+  bot.tgPqGet_ = () => state
+  bot.tgSend_ = (_chat, text) => messages.push(text)
+  bot.tgPqSave_ = () => { throw new Error('legacy_write_forbidden') }
+  bot.tgPqNext_ = () => { advanced++ }
+  bot.prqEducationSubmit_ = () => ({ ok: true, receipt: { state: 'pending' } })
+  assert.equal(bot.tgPqStep_('901', { text: 'Example Degree' }), true)
+  assert.equal(advanced, 1)
+  assert.ok(messages.some(text => text.includes('هنوز منتشر نشده')))
+})
+test('unavailable authoritative education read blocks the editor instead of showing confirmed empty', () => {
+  const bot = setup(), messages = []
+  bot.prqEducationEditorEnabled_ = () => true
+  bot.prqEducationRead_ = () => ({ ok: false, error: 'unavailable' })
+  bot.tgPqSet_ = () => {}
+  bot.tgSend_ = (_chat, text) => messages.push(text)
+  bot.tgPqAsk_('901', { ther: true, todo: ['degree'], i: 0 })
+  assert.ok(messages[0].includes('خوانده نشد'))
+  assert.equal(messages[0].includes('ثبت نشده'), false)
+})
+
+test('Mini App snapshot ticket is bound to chat, signed content and provider', () => {
+  const bot = setup(), ticket = bot.prqEducationTicket_('901', snapshot())
+  assert.equal(bot.prqReadEducationTicket_('901', ticket).providerUserId, provider)
+  assert.equal(bot.prqReadEducationTicket_('902', ticket), null)
+  assert.equal(bot.prqReadEducationTicket_('901', ticket + 'x'), null)
+  assert.equal(bot.prqEducationItem_('901', snapshot(), 'a'.repeat(201)), null)
+})
+test('Mini App auth is required and an old education ticket cannot fall back to legacy save', () => {
+  const bot = setup()
+  bot.tgVerifyInitData_ = () => null
+  assert.equal(bot.tgApiPq_({ api: 'pqeducation', initData: 'invalid' }).error, 'auth')
+  bot.prqEducationEditorEnabled_ = () => false
+  bot.tgPqApiWho_ = () => ({ w: 'T', who: { ther: true }, rec: { v: {} }, id: 'fixture' })
+  bot.tgPqPut_ = () => { throw new Error('legacy_write_forbidden') }
+  assert.equal(bot.tgPqApiSave_('901', { k: 'degree', v: 'Example Degree', educationTicket: 'old' }).error, 'refresh')
+})
