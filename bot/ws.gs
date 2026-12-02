@@ -797,6 +797,8 @@ function wsGuard_(name, fn) {
 var WS_TICK_MIN = 30;
 function wsTick(e) {
   if (ciPaused_(e, 'wsTick', 'skip')) return;
+  // Site desk synchronization can wait; reserve remaining trigger time for notices.
+  if (!bgOk_('heavy', 'wsTick')) { bgFlush_(); return; }
   var rs0 = Date.now();
   if (!wsKey_()) return;              /* سایت جفت نشده: کاری نیست */
   if (!wsMutex_(true)) return;        /* اجرای هم‌زمان: این نوبت رد می‌شود */
