@@ -19,3 +19,13 @@ node scripts/school-publisher/run-qa.mjs /path/to/qa-google.json /path/to/result
 ```
 
 The fixture's three Google readbacks are source data, not writes performed by this program. SQLite atomicity does not prove a future WordPress/MySQL implementation, a transaction across Google and WordPress, actual Bridge receipt authenticity, or the final signed publisher contract. The local payload and receipt are explicit test adapters. Source-writer integration, registrationId/consent persistence, QA allowlist, signature vectors and endpoint pinning remain separate handoffs with Main Dev. No legacy registration is upgraded to consent.
+
+## Tested QA wire adapters
+
+`QaPublisherDestination` implements the journal destination boundary using the tested publisher POST and action-receipt GET. It signs exact source bytes with an independent QA publisher key and a fresh nonce on every attempt. A receipt must match action, source occurrence, source revision and raw-body digest. `requiresNotice` records Bridge acceptance metadata, not notification delivery. Recovery receives the immutable payload from the durable journal, so a new adapter instance can resolve actionId after restart without an in-memory map.
+
+`QaConsentClient` formats the pinned `ced5d9313` read/write consent contract. It requires a verified-private-context test input and an explicit Telegram/withdraw choice; those caller markers are not an authentication implementation. The server remains responsible for current link, QA allowlist and review-token identity binding. InApp is not converted. Expired reviews and conflicts require fresh review; an unknown write does not auto-retry or become confirmed merely because a later GET sees the desired state. The current GET is not an action-scoped receipt. A future Hub writer must preserve this distinction when storing registrationId and consent.
+
+Both adapters reject production hosts, require an injected transport and forbid redirects in their request packets. They create no credentials or runtime configuration. The frozen publisher vectors match the independently supplied Bridge PostgreSQL vectors. The consent response tests use schema mocks; they do not prove a new successful request against the real PostgreSQL server or actual Data Protection review tokens.
+
+`capture-wire-qa.mjs <publisher-openapi.json> <consent-openapi.json> <result.json>` validates required field pins and records requests without opening sockets. Its synthetic review tokens cannot be used to authorize a real Bridge PUT. All production and real Hub wiring remains disabled/not implemented.

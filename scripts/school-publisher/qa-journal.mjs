@@ -6,7 +6,7 @@ const uuid = value => typeof value === 'string' && value !== '00000000-0000-0000
 const fields = ['actionId','sourceOccurrenceId','expectedRevision','status','startsAtUtc','endsAtUtc','timeZoneId'];
 function normalized(value) {
   if (!value || Object.keys(value).sort().join() !== fields.toSorted().join() || !uuid(value.actionId) ||
-      typeof value.sourceOccurrenceId !== 'string' || !/^[A-Za-z0-9._:/-]{1,256}$/.test(value.sourceOccurrenceId) ||
+      typeof value.sourceOccurrenceId !== 'string' || !/^[A-Za-z0-9._:/-]{1,250}$/.test(value.sourceOccurrenceId) ||
       !Number.isInteger(value.expectedRevision) || value.expectedRevision < 0 || value.expectedRevision > 2147483645 ||
       !['Scheduled','Cancelled'].includes(value.status) || typeof value.timeZoneId !== 'string') throw Error('invalid_source_intent');
   for (const key of ['startsAtUtc','endsAtUtc']) if (typeof value[key] !== 'string' ||
@@ -92,7 +92,7 @@ export class QaSourceJournal {
     if (event.state === 'delivered') return { state:'delivered',receipt:event.receipt };
     if (!['sending','unknown'].includes(event.state)) return { state:event.state };
     try {
-      const receipt = await destination.readReceipt({ eventId:event.event_id,payloadDigest:event.digest });
+      const receipt = await destination.readReceipt({ eventId:event.event_id,payloadDigest:event.digest,payload:event.payload });
       if (receipt) return this.acceptReceipt(event,receipt);
     } catch { /* Missing, failed or mismatched lookup is not proof of non-delivery. */ }
     this.db.prepare("UPDATE source_outbox SET state='unknown' WHERE event_id=? AND state!='delivered'").run(event.event_id);
