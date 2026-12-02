@@ -7,6 +7,9 @@ on:
       - 'bot/prq.gs'
       - '.github/scripts/profile-education*.test.mjs'
       - 'site/snippets/504078.php'
+      - 'site/snippets/index.json'
+      - 'site/tools/deploy-baseline.mjs'
+      - 'site/tools/test/deploy-baseline.test.mjs'
       - 'site/tools/test/bridge-profile-city*'
       - 'site/tools/test/bot-education-vectors.json'
       - 'site/tools/test/profile-publisher-vectors.json'
@@ -31,3 +34,4 @@ jobs:
         run: |
           php --version
           node --test site/tools/test/bridge-profile-city.test.mjs
+          node --test site/tools/test/deploy-baseline.test.mjs
