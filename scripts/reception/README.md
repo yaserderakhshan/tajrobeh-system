@@ -45,3 +45,13 @@ an atomic durable operation claim, authentication of callbacks, channel preferen
 quiet hours and one Communication owner. These guarantees cannot be supplied by an
 in-memory policy. A change request records intent only; it does not reschedule a booking.
 No Telegram send, SMS fallback or medical content is implemented here.
+
+T03 journal.mjs supplies a local single-host durable ingest adapter for fixture and
+integration development. It atomically replaces a mode-0600 journal, fsyncs file and
+directory before receipt, assigns append sequence, and deduplicates immutable source
+records across restart. Exclusive lock contention fails closed; crash-left locks need
+explicit operator recovery. Capacity is deliberately limited to 10,000 rows, with no
+silent retention or truncation. This is not a production multi-host/Worker datastore.
+Source mapping must supply immutable IDs from actual source records; the adapter cannot
+manufacture reliable identity from legacy row numbers or timestamps. No live source is
+connected and no team authorization is implemented in this local storage layer.
