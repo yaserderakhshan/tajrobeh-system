@@ -10565,7 +10565,7 @@ function tgWatchRoute_(chat, who, text) {
   if (t.indexOf('آمار') > -1) return tgSend_(chat, tgStatText_(), tgWatchMenu_());
   if (t.indexOf('هفته') > -1) return tgSend_(chat, tgMonNow(), tgWatchMenu_());
   if (t.indexOf('سلامت') > -1) return tgSend_(chat, tgHealth_(), tgWatchMenu_());
-  if (t.indexOf('گزارش') > -1 || t.indexOf('/start') === 0 || !t) {
+  if (t.indexOf('گزارش') > -1) {
     return tgSend_(chat, tgDayReport_(tgDayView_(tgDayWin_(), tgScope_(who && who.scope))), tgWatchMenu_());
   }
   return tgSend_(chat, T_WATCH_MENU, tgWatchMenu_());
@@ -28589,6 +28589,16 @@ function tgStatTests() {
     ok('فعال هفتگی و ماهانه از آخرین فعالیت است', audience.active7 === 2 && audience.active30 === 3);
     ok('ورود روزانه تاریخ نخستین مشاهده را حفظ می‌کند', audience.daily[0][1] === 1 && audience.daily[1][1] === 1 && audience.unknownDates === 1);
     ok('متن آمار شناسهٔ حساب را افشا نمی‌کند', tgAudienceText_(audience).indexOf('101') < 0 && tgAudienceText_(audience).indexOf('هم‌پوشانی') > -1);
+    var reportFn = tgDayReport_, viewFn = tgDayView_, reportCalls = 0;
+    try {
+      tgDayReport_ = function () { reportCalls++; return 'گزارش درخواستی'; };
+      tgDayView_ = function () { return {}; };
+      tgWatchRoute_('70000017', null, '');
+      tgWatchRoute_('70000017', null, '/start');
+      ok('بازکردن منوی ناظر گزارش سنگین اجرا نمی‌کند', reportCalls === 0);
+      tgWatchRoute_('70000017', null, '📊 گزارش امروز');
+      ok('گزارش کامل فقط با درخواست صریح اجرا می‌شود', reportCalls === 1);
+    } finally { tgDayReport_ = reportFn; tgDayView_ = viewFn; }
 
     var uniq = {}, dup = 0;
     for (var i = 0; i < TG_STAT_HEAD.length; i++) {
