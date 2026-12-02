@@ -177,12 +177,7 @@
   "type": "php",
   "location": "اجرا همه جا",
   "active": true,
-  "loc": "everywhere",
-  "reviewedBaseline": {
-   "revision": "9b3f7aa491975258318885877ee80c19c60bba9e",
-   "liveHash": "e838c927227719b2",
-   "repositoryHash": "3665300244d2d89a"
-  }
+  "loc": "everywhere"
  },
  {
   "id": 504267,

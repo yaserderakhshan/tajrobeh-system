@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { faDigits, fail, hash, loadEnv, phpJson, log, maskSecrets, output, readJson, report, sleep, summary, unmaskFrom, warn, wpClient } from './site-lib.mjs';
 import { snippetBaseline } from './deploy-baseline.mjs';
-import { BAD_RENDER, redirectMatches, schoolScriptRepair } from './health-policy.mjs';
+import { BAD_RENDER, redirectMatches } from './health-policy.mjs';
 
 loadEnv();
 const MODE = process.argv[2] || 'plan';
@@ -227,12 +227,7 @@ if (!todo.length) { say('\nچیزی برای انتشار نیست.'); process.e
 const t0 = Date.now();
 const base = await baseline([...new Set(urls)]);
 const pre = await smoke([...new Set(urls)], base);
-const repair = schoolScriptRepair(todo, pre, base);
-if (pre.length && !repair) { fail(`پیش از انتشار سایت سالم نیست: ${pre.join(' · ')}`); await report(`⛔ انتشار سایت انجام نشد: سایت پیش از انتشار سالم نبود.\n${pre.join('\n')}`); process.exit(1); }
-if (repair) {
-  const size = await stagePage(repair);
-  say(`- برگهٔ 294: اصلاح محدود جاوااسکریپت در پیش‌نمایش خصوصی سالم است (${size} نویسه)`);
-}
+if (pre.length) { fail(`پیش از انتشار سایت سالم نیست: ${pre.join(' · ')}`); await report(`⛔ انتشار سایت انجام نشد: سایت پیش از انتشار سالم نبود.\n${pre.join('\n')}`); process.exit(1); }
 
 const done = [];
 async function rollback(why) {
@@ -256,8 +251,7 @@ async function rollback(why) {
 
 for (const it of todo) {
   try {
-    if (it.kind === 'page' && it !== repair) { const n = await stagePage(it); say(`- ${label(it)}: برگهٔ آزمایشی سالم (${faDigits(Math.round(n / 1024))}KB)`); }
-    if (it === repair && !same(await liveOf(it), it.live)) throw new Error('School page changed during repair preview');
+    if (it.kind === 'page') { const n = await stagePage(it); say(`- ${label(it)}: برگهٔ آزمایشی سالم (${faDigits(Math.round(n / 1024))}KB)`); }
     if (it.kind === 'snippet-new') {
       const r = await wp.post('/wp-json/tj-ops/v1/snippet-new', { title: it.ent.title, type: it.ent.type, location: it.ent.loc, code: it.new });
       if (!r.ok) throw new Error(`ساخت اسنیپت HTTP ${r.status} ${r.json?.code || ''}`);
