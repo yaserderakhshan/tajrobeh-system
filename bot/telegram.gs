@@ -12382,7 +12382,7 @@ var T_EDU_OK     = 'وصل شدید ✅\n\nاز منوی پایین برنامه
 var T_CIRCLE_ASK = 'حلقه‌تان کدام است؟';
 var T_CIRCLE_OK  = 'ثبت شد. از این به بعد برنامهٔ همین حلقه را می‌بینید.';
 var T_CAL_EMPTY  = 'تا دو هفتهٔ آینده چیزی روی این تقویم نیست.';
-var T_CAL_HEAD   = 'برنامهٔ دو هفتهٔ آینده:';
+var T_CAL_HEAD   = 'برنامهٔ دو هفتهٔ آینده · به وقت تهران:';
 var T_PUB_HEAD   = 'برنامه‌های عمومی مدرسه:';
 var T_EV_NONE    = 'الان رویداد بازی نداریم. تا خبر بعدی همین‌جا اعلام می‌شود.';
 var T_EV_HEAD    = 'رویدادهای باز:';
@@ -13191,6 +13191,10 @@ function tgCalForCircle_(raw, days) {
 }
 
 function tgMyCal_(chat, role) {
+  if (typeof brsPersonalOn_ === 'function' && brsPersonalOn_()) {
+    var current = brsUserText_(chat, 14);
+    return tgSend_(chat, current === BRS_UNAVAILABLE ? current : current ? T_CAL_HEAD + '\n\n' + current : T_CAL_EMPTY, tgSchoolMenu_(role));
+  }
   var p = tgWhoPerson_(chat, '');
   if (!p) return tgEduSignup_(chat);
   var cal = tgCircleCal_(p.circle);
