@@ -66,7 +66,9 @@ function tj_school_ics_build( $c ) {
 		$ci = isset( $e['ci'] ) ? $e['ci'] : '';
 		if ( $c === 'pub' && $e['a'] === 'members' ) { continue; }
 		if ( $c !== '' && $c !== 'pub' && $e['a'] === 'members' && $e['c'] !== 'SCH' ) {
-			if ( $ci !== '' ? $ci !== $c : $e['c'] !== $c ) { continue; }
+			$cx = ( isset( $e['cx'] ) && is_array( $e['cx'] ) ) ? $e['cx'] : ( $ci !== '' ? array( $ci ) : array() );
+			$legacy = ( $c === 'CLIN-۷/۸/۹' && ( $ci === 'CLIN-۷' || $ci === 'CLIN-۸/۹' ) );
+			if ( $ci !== '' ? ( ! in_array( $c, $cx, true ) && ! $legacy ) : $e['c'] !== $c ) { continue; }
 		}
 		$L[] = 'BEGIN:VEVENT';
 		$L[] = 'UID:' . $e['i'] . '@tajrobeh.life';
@@ -160,3 +162,4 @@ add_action( 'rest_api_init', function () {
 		register_rest_route( 'tj/v1', $r, array( 'methods' => 'GET', 'callback' => $cb, 'permission_callback' => '__return_true' ) );
 	}
 } );
+
