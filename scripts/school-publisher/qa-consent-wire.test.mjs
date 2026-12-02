@@ -15,7 +15,7 @@ function fixture(){
   assert.equal(request.headers['Tajrobeh-Signature'],expected);
   const id=request.method==='GET'?url.searchParams.get('requestId'):JSON.parse(request.body).requestId;
   assert.ok(!seen.has(id));seen.add(id);
-  if(request.method==='GET')return Response.json({registrationId:version?uuid(2):null,version,status,channel,reviewToken:'qa_review_'+version});
+  if(request.method==='GET')return Response.json({registrationId:version?uuid(2):null,version,status,channel,reviewToken:'TEST'+version});
   assert.equal(url.search,'');assert.equal(Buffer.byteLength(payload)<=1024,true);assert.doesNotMatch(payload,/[^\x20-\x7e]|\\/);
   const body=JSON.parse(payload);assert.deepEqual(Object.keys(body),['occurrenceId','chatId','requestId','actionId','expectedVersion','status','reviewToken']);
   if(failPut)throw Error('synthetic_timeout');if(httpPutStatus!==200)return Response.json({}, {status:httpPutStatus});

@@ -33,7 +33,7 @@ assert.equal(requests[1].headers['Tajrobeh-Publisher-Signature'],'v1=338cb778c40
 let current={registrationId:null,version:0,status:'Unregistered',channel:null},q=10;
 const consent=new QaConsentClient({baseUrl:'http://127.0.0.1:8124/',botKey:'qa-only-bot-consent-key',now:()=>1796230000,requestId:()=>uuid(++q),transport:async request=>{
  requests.push({adapter:'consent',syntheticReviewToken:true,...request});
- if(request.method==='GET')return Response.json({...current,reviewToken:'qa_synthetic_review_'+current.version});
+ if(request.method==='GET')return Response.json({...current,reviewToken:'TEST'+current.version});
  const body=JSON.parse(request.body);current={registrationId:uuid(2),version:current.version+1,status:body.status,channel:'Telegram'};return Response.json(current);
 }});
 const context={occurrenceId:uuid(1),chatId:'901',privateChat:true,verifiedTelegram:true};
