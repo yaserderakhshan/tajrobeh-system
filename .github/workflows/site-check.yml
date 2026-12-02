@@ -38,6 +38,17 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: node site/tools/site-check.mjs
 
+      - name: Normal secret and privacy gates
+        env:
+          BASE: ${{ github.event.inputs.before || github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.inputs.after || github.event.pull_request.head.sha }}
+          PII_NAMES: ${{ secrets.PII_NAMES }}
+        run: |
+          node --test site/tools/test/*.test.mjs
+          node site/tools/secret-scan.mjs
+          node -e "import('./.github/scripts/pii-scan.mjs').then(m=>{const b=m.piiSelfTest();if(b.length)process.exit(1)})"
+          node .github/scripts/pii-scan.mjs
+
   # ۱۴ مهر ۱۴۰۵: مقایسهٔ برنامهٔ انتشار با سایت زنده روی PR، با رمز «فقط خواندن» (Environment «site-read»، روی PRها هم در دسترس).
   # رمز نوشتن (production) فقط برای main است. continue-on-error برداشته شد: بی رمز یا اگر سایت در دسترس نبود، این بررسی قرمز است، نه سبزِ دروغین.
   live-plan:
