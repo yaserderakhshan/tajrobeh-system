@@ -18,7 +18,7 @@ test('foreign users get their explicit timezone, invalid local time is rejected'
 })
 test('untrusted destinations and overlong or ambiguous actions are rejected', () => {
   for (const targetUrl of ['https://other.example.test/x', 'http://bridge.example.test/x',
-    'https://user:pass@bridge.example.test/x', 'javascript:alert(1)']) {
+    'https://user:pass@bridge.example.test/x', 'javascript:alert(1)']) { // pii:ok synthetic URL credentials
     assert.throws(() => reminderView({ ...data, targetUrl }, [origin]), /invalid_link/)
   }
   assert.throws(() => reminderView({ ...data, acknowledgeToken: 'a'.repeat(65) }, [origin]), /invalid_callback/)
