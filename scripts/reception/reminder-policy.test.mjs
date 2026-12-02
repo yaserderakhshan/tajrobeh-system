@@ -26,3 +26,21 @@ test('valid response and request to change remain separate from booking mutation
   assert.deepEqual(respond({ ...notice, kind: 'request_change' }, current), { accepted: true, status: 'change_requested' })
   assert.equal(current.version, 'v1')
 })
+
+test('missing callback identity and incomplete current state fail closed', () => {
+  assert.deepEqual(respond({ kind: 'request_change' }, { linkVerified: true }),
+    { accepted: false, status: 'invalid_input' })
+  for (const key of ['appointmentId', 'version', 'recipientRef']) {
+    assert.equal(respond({ ...notice, [key]: undefined, kind: 'acknowledge' }, current).accepted, false)
+    assert.equal(respond({ ...notice, kind: 'request_change' }, { ...current, [key]: undefined }).accepted, false)
+  }
+  assert.equal(decide(notice, { linkVerified: true }).action, 'discard')
+  assert.equal(respond({ ...notice, kind: 'acknowledge' }, { ...current, cancelled: undefined }).accepted, false)
+})
+
+test('missing or unknown prior status requires readback with explicit unknown', () => {
+  for (const status of [undefined, null, '', 'delivered_maybe']) {
+    assert.deepEqual(decide(notice, current, { ...notice, status }),
+      { action: 'read_result', status: 'unknown' })
+  }
+})
