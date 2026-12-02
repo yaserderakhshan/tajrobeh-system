@@ -8641,7 +8641,7 @@ function tgSignupTests() {
     out = fireContact('+989120000001', 5555);
     if (out.indexOf('خود همین حساب') < 0) { fail++; log.push('✗ شمارهٔ کس دیگر پذیرفته شد'); } else log.push('✓ شمارهٔ کس دیگر رد شد');
     TG_OUTBOX = [];
-    tgTherSignPhone_(chat, { from: { id: chat }, contact: { phone_number: '+442000000001' } }, 'نمونه', '');
+    tgTherSignPhone_(chat, { from: { id: chat }, contact: { phone_number: '+442000000001' } }, 'نمونه', ''); // pii:ok synthetic contact without ownership evidence
     if (TG_OUTBOX.some(function (x) { return String(x.text || '').indexOf('خود همین حساب') > -1; }) && tgGetVal_('tsg', chat)) log.push('✓ مخاطب بدون هویت تلگرام رد شد و مسیر اتصال باقی ماند');
     else { fail++; log.push('✗ مخاطب بدون هویت تلگرام پذیرفته شد'); }
     /* v166.21 (بند ۲.۵): هیچ حالتی خودکار وصل نمی‌کند؛ فقط درخواست، و تأیید پذیرش یا یاسر */
@@ -22383,7 +22383,7 @@ function tgIdBridgeTests() {
   ok('نام متفاوت رد می‌شود', !tgSameName_('سارا نمونه‌زاده', 'سارا غفوری‌نیا'));
   ok('کلید شماره ۱۰ رقم آخر', tgPhoneKey_('+98 910 000 0001') === '9100000001');
   ok('شمارهٔ کوتاه کلید ندارد', tgPhoneKey_('123') === '');
-  ok('اتصال درمانگر شمارهٔ ایران را یکسان می‌کند', tgTherPhoneKey_('09120000001') === tgTherPhoneKey_('+989120000001'));
+  ok('اتصال درمانگر شمارهٔ ایران را یکسان می‌کند', tgTherPhoneKey_('09120000001') === tgTherPhoneKey_('+989120000001')); // pii:ok synthetic normalization fixture
   ok('اتصال درمانگر پیش‌شمارهٔ بین‌المللی را حفظ می‌کند', tgTherPhoneKey_('+442000000001') !== tgTherPhoneKey_('+982000000001'));
   ok('اتصال درمانگر صفر بین‌المللی را می‌شناسد', tgTherPhoneKey_('00442000000001') === tgTherPhoneKey_('+442000000001'));
   ok('اتصال درمانگر شمارهٔ خارجی کوتاه‌تر را حذف نمی‌کند', tgTherPhoneKey_('+3545000001') === '3545000001' && tgTherPhoneKey_('123') === '');
