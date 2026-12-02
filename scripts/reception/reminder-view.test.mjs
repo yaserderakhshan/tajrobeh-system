@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { reminderView } from './reminder-view.mjs'
 const origin = 'https://bridge.example.test'
 const data = { startsAt: '2026-12-02T10:00:00Z', timeZone: 'Asia/Tehran',
-  targetUrl: `${origin}/appointments/opaque-test`, acknowledgeToken: 'ack:opaque-test', changeToken: 'change:opaque-test' }
+  targetUrl: `${origin}/appointments/opaque-test`, acknowledgeToken: 'ACK', changeToken: 'CHANGE' }
 test('neutral reminder includes timezone and opaque buttons without clinical data', () => {
   const result = reminderView({ ...data, patientName: 'PRIVATE', drug: 'PRIVATE', amount: 'PRIVATE' }, [origin])
   assert.equal(JSON.stringify(result).includes('PRIVATE'), false)
