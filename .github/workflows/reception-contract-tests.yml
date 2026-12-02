@@ -1,0 +1,29 @@
+name: Reception offline contracts
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/reception/**'
+      - 'site/snippets/504078.php'
+      - 'site/tools/test/bridge-profile-city*'
+      - '.github/workflows/reception-contract-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Reception event, journal and reminder fixtures
+        run: node --test scripts/reception/*.test.mjs
+      - name: Versioned WordPress publisher receipt fixtures
+        run: |
+          php --version
+          node --test site/tools/test/bridge-profile-city.test.mjs

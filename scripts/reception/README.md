@@ -55,3 +55,11 @@ silent retention or truncation. This is not a production multi-host/Worker datas
 Source mapping must supply immutable IDs from actual source records; the adapter cannot
 manufacture reliable identity from legacy row numbers or timestamps. No live source is
 connected and no team authorization is implemented in this local storage layer.
+
+T01 reminder-view.mjs renders neutral plain text with an explicit IANA timezone,
+opaque owner-issued action tokens and an HTTPS destination restricted to configured
+origins. It ignores clinical/patient/payment fields and does not mint callback authority.
+The origin allowlist is trusted configuration, not request data. Link routing must still
+be supplied by the Bridge contract. Offline tests are wired to reception-contract-tests.yml;
+WordPress receipt fixtures run there with PHP. Local machines without PHP cannot claim
+that WordPress fixture was executed successfully.
