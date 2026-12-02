@@ -37,3 +37,11 @@ old outcomes. Historical corrections require a new explicit source event.
 A first session requires a stable sessionId and verified attendance; conversion of
 one lead additionally requires leadCode and leadLinkVerified. sessionEvidence and
 leadAttribution expose these independently; an unlinked session proves no conversion.
+
+T01 reminder-policy.mjs is an offline decision contract, not a live reminder consumer.
+It rejects obsolete/cancelled or unlinked recipients, and requests result reads for an
+existing operation (including uncertain delivery). The production caller must enforce
+an atomic durable operation claim, authentication of callbacks, channel preferences,
+quiet hours and one Communication owner. These guarantees cannot be supplied by an
+in-memory policy. A change request records intent only; it does not reschedule a booking.
+No Telegram send, SMS fallback or medical content is implemented here.
