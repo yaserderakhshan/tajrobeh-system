@@ -174,6 +174,8 @@ export class Store {
       failed_24h: sum('fail'),
       gas_receipt_missing_24h: sum('gas-receipt-missing'),
       destination_mismatch_24h: sum('destination-mismatch'),
+      uncertain_pending: Number(this.rows('SELECT COUNT(*) AS n FROM q WHERE done = 0 AND unc = 1')[0].n),
+      last_error: this.meta('last_err') || null,
       paused: this.paused(),
     };
   }
