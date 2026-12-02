@@ -1335,7 +1335,7 @@ function render(j){
     if(days<=60){
       [].slice.call(root.querySelectorAll('[data-reg]')).forEach(function(x){ if(x.getAttribute('data-reg')===r.c){ x.textContent='ثبت‌نام تا '+jd(r.d,{day:'numeric',month:'long'}); } });
       var ring=document.getElementById('schRing');
-      if(ring&&!ring.getAttribute('data-static')){
+      if(ring ? !ring.getAttribute('data-static') : false){
         var b=ring.querySelector('b'), s=ring.querySelector('span:not(.tag)'), btn=ring.querySelector('.btn');
         if(b){b.textContent=r.ttl;}
         if(s){s.textContent=(days<=0?'امروز آخرین روز است.':(fa(days)+' روز مانده، تا '+jd(r.d,{weekday:'long',day:'numeric',month:'long'})+'.'))+' پذیرش با مصاحبه است و ظرفیت محدود.';}

@@ -9,6 +9,9 @@ on:
       - 'site/snippets/504078.php'
       - 'site/snippets/index.json'
       - 'site/tools/deploy-baseline.mjs'
+      - 'site/tools/health-policy.mjs'
+      - 'site/tools/test/health-policy.test.mjs'
+      - 'site/pages/294-school.html'
       - 'site/tools/test/deploy-baseline.test.mjs'
       - 'site/tools/test/bridge-profile-city*'
       - 'site/tools/test/bot-education-vectors.json'
@@ -34,4 +37,4 @@ jobs:
         run: |
           php --version
           node --test site/tools/test/bridge-profile-city.test.mjs
-          node --test site/tools/test/deploy-baseline.test.mjs
+          node --test site/tools/test/deploy-baseline.test.mjs site/tools/test/health-policy.test.mjs
