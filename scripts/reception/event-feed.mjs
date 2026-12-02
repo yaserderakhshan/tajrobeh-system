@@ -23,21 +23,27 @@ function project(row) {
   const sourceId = identifier(row.sourceId)
   if (!kinds.has(row.kind)) throw new Error('unsupported_event')
   const missingVersion = row.kind === 'intro_outcome' &&
-    (!row.appointmentId || !row.appointmentVersion || !row.currentAppointmentVersion)
-  const stale = row.kind === 'intro_outcome' && !missingVersion && row.appointmentVersion !== row.currentAppointmentVersion
+    (!row.appointmentId || !row.appointmentVersion || !row.appointmentVersionAtRecord)
+  const stale = row.kind === 'intro_outcome' && !missingVersion && row.appointmentVersion !== row.appointmentVersionAtRecord
   // Unknown is never inferred as a negative outcome. A declared start is not attendance.
   const evidence = stale ? 'stale' : row.kind === 'therapy_start_declared' ? 'self_reported'
     : row.verified === true && !missingVersion ? 'recorded' : 'unknown'
   const outcome = row.kind === 'intro_outcome' && evidence === 'recorded' &&
     ['held', 'cancelled', 'no_show'].includes(row.outcome) ? row.outcome : 'unknown'
   return {
-    sequence, eventId: `${source}:${sourceId}`, source, kind: row.kind,
+    sequence, eventId: JSON.stringify([source, sourceId]), source, kind: row.kind,
     occurredAt: instant(row.occurredAt), recordedAt: instant(row.recordedAt),
     leadCode: row.leadCode == null ? null : identifier(row.leadCode),
     appointmentId: row.appointmentId == null ? null : identifier(row.appointmentId),
     appointmentVersion: row.appointmentVersion == null ? null : identifier(row.appointmentVersion),
+    appointmentVersionAtRecord: row.appointmentVersionAtRecord == null ? null : identifier(row.appointmentVersionAtRecord),
+    sessionId: row.sessionId == null ? null : identifier(row.sessionId),
     evidence, outcome,
-    confirmsFirstSession: row.kind === 'first_session_held' && row.verified === true,
+    sessionEvidence: row.kind === 'first_session_held' && row.verified === true && row.sessionId ? 'recorded' : 'unknown',
+    leadAttribution: row.kind === 'first_session_held' && row.verified === true && row.sessionId &&
+      row.leadCode && row.leadLinkVerified === true ? 'confirmed' : 'unknown',
+    confirmsFirstSession: row.kind === 'first_session_held' && row.verified === true && !!row.sessionId &&
+      !!row.leadCode && row.leadLinkVerified === true,
   }
 }
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')

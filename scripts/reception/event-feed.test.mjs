@@ -28,7 +28,7 @@ test('account registration stays independent from a lead; output excludes privat
 })
 test('old intro card and absent outcome remain unknown', () => {
   const events = page([record(1, { kind: 'intro_outcome', verified: true, outcome: 'held',
-    appointmentId: 'intro-test', appointmentVersion: 'v1', currentAppointmentVersion: 'v2' }),
+    appointmentId: 'intro-test', appointmentVersion: 'v1', appointmentVersionAtRecord: 'v2' }),
     record(2, { kind: 'intro_outcome', verified: true, outcome: 'held' })]).events
   assert.equal(events[0].evidence, 'stale')
   assert.equal(events[0].outcome, 'unknown')
@@ -36,7 +36,7 @@ test('old intro card and absent outcome remain unknown', () => {
 })
 test('self-reported therapy start never proves the first session', () => {
   const result = page([record(1, { kind: 'therapy_start_declared', verified: true }),
-    record(2, { kind: 'first_session_held', verified: true })])
+    record(2, { kind: 'first_session_held', verified: true, sessionId: 'session-1', leadLinkVerified: true })])
   assert.equal(result.events[0].evidence, 'self_reported')
   assert.equal(result.events[0].confirmsFirstSession, false)
   assert.equal(result.events[1].confirmsFirstSession, true)
@@ -48,4 +48,43 @@ test('cursor is bound to filter, incomplete journals and invalid versions are re
   assert.throws(() => page(rows, { cursor: first.nextCursor }), /cursor_filter_mismatch/)
   assert.throws(() => page([rows[0]], { cursor: first.nextCursor, leadCode: 'L-test' }), /journal_incomplete/)
   assert.throws(() => page(rows, { cursor: 'bad' }), /invalid_cursor/)
+})
+
+
+test('source and source ID pairs cannot collide', () => {
+  const events = page([record(1, { source: 'bot:gas', sourceId: '42' }),
+    record(2, { source: 'bot', sourceId: 'gas:42' })]).events
+  assert.notEqual(events[0].eventId, events[1].eventId)
+})
+test('historical outcome remains immutable after reschedule; full and incremental replay agree', () => {
+  const original = record(1, { kind: 'intro_outcome', appointmentId: 'intro-1',
+    appointmentVersion: 'v1', appointmentVersionAtRecord: 'v1', outcome: 'held', verified: true })
+  const first = page([original])
+  const moved = record(2, { kind: 'intro_rescheduled', appointmentId: 'intro-1', appointmentVersion: 'v2' })
+  // Mutable read-time metadata must never reinterpret the recorded outcome.
+  const journal = [{ ...original, currentAppointmentVersion: 'v2' }, moved]
+  const incremental = [...first.events, ...page(journal, { cursor: first.checkpoint }).events]
+  const full = page(journal).events
+  assert.deepEqual(incremental, full)
+  assert.equal(full[0].outcome, 'held')
+  function view(events) {
+    return events.reduce((state, event) => {
+      if (event.kind === 'intro_rescheduled') return { version: event.appointmentVersion, outcome: 'unknown' }
+      if (event.kind === 'intro_outcome') return { version: event.appointmentVersion, outcome: event.outcome }
+      return state
+    }, {})
+  }
+  assert.deepEqual(view(incremental), view(full))
+  assert.deepEqual(view(full), { version: 'v2', outcome: 'unknown' })
+})
+test('session evidence and definite lead attribution are separate', () => {
+  const events = page([
+    record(1, { kind: 'first_session_held', verified: true, leadCode: null }),
+    record(2, { kind: 'first_session_held', verified: true, sessionId: 'session-2', leadCode: null }),
+    record(3, { kind: 'first_session_held', verified: true, sessionId: 'session-3' }),
+    record(4, { kind: 'first_session_held', verified: true, sessionId: 'session-4', leadLinkVerified: true }),
+  ]).events
+  assert.deepEqual(events.map(e => e.confirmsFirstSession), [false, false, false, true])
+  assert.deepEqual(events.map(e => e.sessionEvidence), ['unknown', 'recorded', 'recorded', 'recorded'])
+  assert.deepEqual(events.map(e => e.leadAttribution), ['unknown', 'unknown', 'unknown', 'confirmed'])
 })

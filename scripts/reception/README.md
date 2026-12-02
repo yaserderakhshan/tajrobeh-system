@@ -28,3 +28,12 @@ Remaining integration: map actual GAS event headers and immutable IDs, persist i
 receipts/order without replay effects, authorize one team, implement bounded source reads,
 sign/validate server cursors as needed, and pin the MCP contract with Main Dev. No endpoint,
 trigger, production flag or privilege is added by this component.
+
+Acceptance corrections: eventId encodes the source/sourceId pair as a JSON tuple,
+so separator characters cannot cause collisions. `appointmentVersionAtRecord` is
+immutable evidence captured at ingestion. `currentAppointmentVersion` is ignored;
+current state is derived from later reschedule/correction events, never by rewriting
+old outcomes. Historical corrections require a new explicit source event.
+A first session requires a stable sessionId and verified attendance; conversion of
+one lead additionally requires leadCode and leadLinkVerified. sessionEvidence and
+leadAttribution expose these independently; an unlinked session proves no conversion.
