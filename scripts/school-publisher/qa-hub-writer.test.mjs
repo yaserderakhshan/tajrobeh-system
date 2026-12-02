@@ -42,3 +42,16 @@ test('decline is a local registration with zero Bridge writes; withdrawal keeps 
  h.result(context,id(2),{...ack,actionId:id(5),current:{...ack.current,version:2,status:'Withdrawn',channel:null}});
  assert.equal(h.get(context,id(2)).registrationId,id(4));assert.equal(h.get(context,id(2)).consent.status,'Withdrawn');
 });
+test('network boundary is claimed before submission and a legacy sheet is never converted',async()=>{
+ let h=openQaHub();h.register(context,id(2));let calls=0;
+ const client={intent:()=>intent,submit:async()=>{
+  calls++;assert.equal(h.get(context,id(2)).action.state,'unknown');throw Error('synthetic_process_failure_after_commit');
+ }};
+ await assert.rejects(writeHubConsent({hub:h,client,context,localId:id(2),review:{},...intent}),/process_failure/);
+ h=openQaHub(h.snapshot());
+ assert.equal((await writeHubConsent({hub:h,client,context,localId:id(2),review:{},...intent})).action.state,'unknown');
+ assert.equal(calls,1);
+ const legacy=[['legacy registration header'],['old registration without consent']],old=openQaHub(legacy);
+ assert.throws(()=>old.register(context,id(2)),/isolated_qa_sheet/);
+ assert.deepEqual(old.snapshot(),legacy);
+});
