@@ -4,8 +4,12 @@ on:
   pull_request:
     paths:
       - 'scripts/reception/**'
+      - 'bot/prq.gs'
+      - '.github/scripts/profile-education.test.mjs'
       - 'site/snippets/504078.php'
       - 'site/tools/test/bridge-profile-city*'
+      - 'site/tools/test/bot-education-vectors.json'
+      - 'site/tools/test/profile-publisher-vectors.json'
       - '.github/workflows/reception-contract-tests.yml'
   workflow_dispatch:
 
@@ -22,7 +26,7 @@ jobs:
         with:
           node-version: 20
       - name: Reception event, journal and reminder fixtures
-        run: node --test scripts/reception/*.test.mjs
+        run: node --test scripts/reception/*.test.mjs .github/scripts/profile-education.test.mjs
       - name: Versioned WordPress publisher receipt fixtures
         run: |
           php --version

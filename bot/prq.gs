@@ -433,3 +433,88 @@ function prqTests() {
   Logger.log(out.join('\n'));
   return { pass: pass, fail: fail, text: out.filter(function (l) { return l.indexOf('❌') === 0; }).join('\n') };
 }
+
+/* !164: independent, versioned education contract; default off. Never falls back to legacy degree writes. */
+var PRQ_EDUCATION_URL = 'https://bridge.tajrobeh.life/api/v2/legacy/bot-confirmed-profile-field/education';
+function prqEducationEnabled_() { return String(cfg_('BRIDGE_CONFIRMED_PROFILE_EDUCATION', '')) === '1'; }
+function prqEducationGuid_(v) { return typeof v === 'string' && v !== '00000000-0000-0000-0000-000000000000' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v); }
+function prqEducationValue_(v) { return v === null || (typeof v === 'string' && v.length <= 200); }
+function prqEducationHeaders_(chat, purpose, payload, timestamp) {
+  var secret = brHandoffSecret_();
+  if (!secret || !/^[1-9][0-9]{0,18}$/.test(String(chat))) return null;
+  var ts = timestamp || String(Math.floor(Date.now() / 1000));
+  return { 'Tajrobeh-Chat-Id': String(chat), 'Tajrobeh-Timestamp': ts,
+    'Tajrobeh-Signature': brSign_(purpose + ts + ':' + payload, secret) };
+}
+function prqEducationRead_(chat) {
+  if (!prqEducationEnabled_()) return { ok: false, error: 'disabled' };
+  var url = brScopedUrl_(PRQ_EDUCATION_URL);
+  var headers = prqEducationHeaders_(chat, 'legacy-profile-education-read.v1:', 'chatId=' + chat);
+  if (!url || !headers) return { ok: false, error: 'unavailable' };
+  var response = prqHttp_('get', url, '', headers), value;
+  if (response.code !== 200 || response.text.length > 4096) return { ok: false, error: 'unavailable' };
+  try { value = JSON.parse(response.text); } catch (e) { return { ok: false, error: 'invalid_receipt' }; }
+  if (!value || Object.keys(value).length !== 4 || value.field !== 'education' ||
+      !prqEducationGuid_(value.providerUserId) || !prqEducationValue_(value.value) ||
+      !(value.revision === null || prqEducationGuid_(value.revision))) return { ok: false, error: 'invalid_receipt' };
+  return { ok: true, snapshot: value };
+}
+function prqEducationItem_(chat, snapshot, value) {
+  if (!snapshot || snapshot.field !== 'education' || !prqEducationGuid_(snapshot.providerUserId) ||
+      !prqEducationValue_(snapshot.value) || !prqEducationValue_(value) ||
+      !(snapshot.revision === null || prqEducationGuid_(snapshot.revision))) return null;
+  var body = { field: 'education', expectedProviderUserId: snapshot.providerUserId,
+    expectedRevision: snapshot.revision, expectedValue: snapshot.value, value: value };
+  body.key = prqKey_(chat, 'education-edit.v1', JSON.stringify(body));
+  return body;
+}
+function prqEducationReceipt_(response, key) {
+  var item;
+  if (response.code !== 200 && response.code !== 202) return null;
+  if (response.text.length > 4096) return null;
+  try { item = JSON.parse(response.text); } catch (e) { return null; }
+  if (!item || Object.keys(item).length !== 4 || item.key !== key || item.field !== 'education' ||
+      !prqEducationGuid_(item.requestId) || ['pending', 'approved', 'rejected', 'published'].indexOf(item.state) < 0) return null;
+  return item;
+}
+function prqEducationResult_(chat, key) {
+  if (!prqEducationEnabled_() || !/^[A-Za-z0-9_-]{1,96}$/.test(String(key))) return { ok: false, error: 'unavailable' };
+  var url = brScopedUrl_(PRQ_EDUCATION_URL), payload = 'chatId=' + chat + '\nkey=' + key;
+  var headers = prqEducationHeaders_(chat, 'legacy-profile-education-result.v1:', payload);
+  if (!url || !headers) return { ok: false, error: 'unavailable' };
+  var response = prqHttp_('get', url + '/requests/' + key, '', headers);
+  if (response.code === 404) return { ok: false, error: 'not_found' };
+  var receipt = prqEducationReceipt_(response, key);
+  return receipt ? { ok: true, receipt: receipt } : { ok: false, error: 'unknown' };
+}
+function prqEducationSubmit_(chat, item) {
+  if (!prqEducationEnabled_() || !item || !/^[a-f0-9]{32}$/.test(String(item.key))) return { ok: false, error: 'unavailable' };
+  var rebuilt = prqEducationItem_(chat, { field: item.field, providerUserId: item.expectedProviderUserId,
+    value: item.expectedValue, revision: item.expectedRevision }, item.value);
+  if (!rebuilt || JSON.stringify(rebuilt) !== JSON.stringify(item)) return { ok: false, error: 'invalid_request' };
+  var property = 'PRQ_EDUCATION_INTENT_' + chat, props = prqProps_(), previous = props.getProperty(property);
+  if (previous) {
+    if (previous !== JSON.stringify(item)) {
+      var old; try { old = JSON.parse(previous); } catch (e) { return { ok: false, error: 'unknown' }; }
+      var oldResult = prqEducationResult_(chat, old.key);
+      if (!oldResult.ok || ['published', 'rejected'].indexOf(oldResult.receipt.state) < 0) return { ok: false, error: 'pending_request' };
+      props.deleteProperty(property);
+    } else {
+      var result = prqEducationResult_(chat, item.key);
+      if (result.ok || result.error !== 'not_found') return result;
+    }
+  }
+  // Recheck identity even when both providers have a confirmed empty baseline.
+  var fresh = prqEducationRead_(chat);
+  if (!fresh.ok) return fresh;
+  if (fresh.snapshot.providerUserId !== item.expectedProviderUserId || fresh.snapshot.revision !== item.expectedRevision ||
+      fresh.snapshot.value !== item.expectedValue) return { ok: false, error: 'revision_conflict' };
+  var url = brScopedUrl_(PRQ_EDUCATION_URL), body = JSON.stringify(item);
+  var headers = prqEducationHeaders_(chat, 'legacy-profile-education-submit.v1:', 'chatId=' + chat + '\n' + body);
+  if (!url || !headers) return { ok: false, error: 'unavailable' };
+  var saved = {}; saved[property] = body;
+  props.setProperties(saved); // Persist the identical request before uncertain network effects.
+  var response = prqHttp_('post', url + '/requests', body, headers);
+  var receipt = prqEducationReceipt_(response, item.key);
+  return receipt ? { ok: true, receipt: receipt } : { ok: false, error: response.code === 409 ? 'revision_conflict' : 'unknown' };
+}
