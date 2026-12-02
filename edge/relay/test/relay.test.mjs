@@ -59,6 +59,19 @@ test('مهلت تحویل: fetch آویزان قطع می‌شود و «نامط
   assert.equal(b.calls[1].body, item.body, 'بدنه همان است که تلگرام فرستاد');
 });
 
+test('health reports ambiguous pending attempts without message bodies or chat IDs', async () => {
+  const s = new Store(memSql()), c = clock();
+  add(s, upd(20, 7), c.t);
+  await drain(s, async () => ({ ok: false, code: 0, err: 'timeout', unc: true }), c);
+  const h = s.health(c.t);
+  assert.equal(h.uncertain_pending, 1);
+  assert.equal(h.last_error, 'timeout');
+  assert.equal('body' in h, false); assert.equal('chat' in h, false);
+  c.t += 5000;
+  await drain(s, async () => OK, c);
+  assert.equal(s.health(c.t).uncertain_pending, 0);
+});
+
 test('فقط ریدایرکت خروجی اپس‌اسکریپت پذیرفته می‌شود و مقصد دوم دنبال نمی‌شود', async () => {
   for (const [st, ok] of [[200, true], [302, false], [404, false], [503, false], ['net', false]]) {
     const r = await forward(BOT, SECRET, { body: '{}', tries: 0 }, fakeBot([st]).f, 100);
@@ -321,7 +334,7 @@ test('ورکر: بات پایین، آپدیت‌ها می‌مانند و /heal
     assert.ok(h.oldest_age_s >= 0);
     assert.ok(E.ctxDo.storage.alarm > Date.now(), 'آلارم برای تلاش بعدی ست شده');
     assert.deepEqual(Object.keys(h).sort(),
-      ['destination_mismatch_24h', 'failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'oldest_age_s', 'paused', 'pending', 'recovered_24h']);
+      ['destination_mismatch_24h', 'failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'last_error', 'oldest_age_s', 'paused', 'pending', 'recovered_24h', 'uncertain_pending']);
     assert.equal(h.gas_receipt_required, false);
     down = false;
     E.obj.store.setBreaker(0, 0);

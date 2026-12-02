@@ -22,6 +22,10 @@ on:
         description: 'بعد از انتشار، setWebhook تلگرام با secret_token تازه (TELEGRAM_TOKEN لازم است)'
         type: boolean
         default: false
+      health_only:
+        description: 'فقط خواندن سلامت صف تولید، بدون انتشار یا تغییر تنظیمات'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,7 +66,15 @@ jobs:
         env:
           TG: ${{ secrets.RELAY_TG_SECRET }}
           BOT: ${{ secrets.BOT_EXEC_URL }}
+          HEALTH_ONLY: ${{ inputs.health_only }}
         run: |
+          if [ "$HEALTH_ONLY" = true ]; then
+            if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$TG" ]; then
+              echo '::error::تنظیمات لازم برای خواندن سلامت رله موجود نیست.'; exit 1
+            fi
+            echo 'go=1' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::warning::CLOUDFLARE_API_TOKEN یا CLOUDFLARE_ACCOUNT_ID در Secrets نیست؛ رله منتشر نشد."
             echo "go=0" >> "$GITHUB_OUTPUT"
@@ -71,7 +83,7 @@ jobs:
             echo "go=0" >> "$GITHUB_OUTPUT"
           else echo "go=1" >> "$GITHUB_OUTPUT"; fi
       - name: رمزهای ورکر، پیش از کد تازه
-        if: steps.gate.outputs.go == '1'
+        if: steps.gate.outputs.go == '1' && !inputs.health_only
         working-directory: edge/relay
         env:
           RELAY_TG_SECRET: ${{ secrets.RELAY_TG_SECRET }}
@@ -114,7 +126,7 @@ jobs:
             fi
           done
       - name: انتشار ورکر
-        if: steps.gate.outputs.go == '1'
+        if: steps.gate.outputs.go == '1' && !inputs.health_only
         working-directory: edge/relay
         run: npx -y $WRANGLER deploy
       - name: نشانی و سلامت رله
@@ -128,6 +140,7 @@ jobs:
           for i in 1 2 3 4 5 6; do
             H=$(curl -fsS -H "x-telegram-bot-api-secret-token: $TG" "$URL/health" || true)
             if echo "$H" | jq -e '.pending != null' >/dev/null 2>&1; then
+              echo "$H" | jq '{pending, oldest_age_s, recovered_24h, failed_24h, paused, uncertain_pending, gas_receipt_missing_24h, destination_mismatch_24h, last_error}'
               echo "$H" | jq -r '"- رله: در انتظار \(.pending) · قدیمی‌ترین \(.oldest_age_s) ثانیه · برگشته ۲۴ساعته \(.recovered_24h) · ناموفق ۲۴ساعته \(.failed_24h) · توقف \(.paused)"' >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
@@ -135,7 +148,7 @@ jobs:
           done
           echo "::error::/health رله جواب نداد"; exit 1
       - name: setWebhook با secret_token تازه (فقط اجرای دستی)
-        if: steps.gate.outputs.go == '1' && github.event_name == 'workflow_dispatch' && inputs.set_webhook
+        if: steps.gate.outputs.go == '1' && github.event_name == 'workflow_dispatch' && inputs.set_webhook && !inputs.health_only
         env:
           TG: ${{ secrets.RELAY_TG_SECRET }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
