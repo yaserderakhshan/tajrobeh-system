@@ -32,6 +32,11 @@ for(let i=0;i<3;i++){
 assert.deepEqual(receipts.map(r=>r.revision),[1,2,3]);
 for(let i=0;i<3;i++)assert.deepEqual(journal.commit(intents[i]),receipts[i]);
 assert.equal(journal.list().length,3);
+const publisherFixturePath=process.argv[3].replace(/\.json$/,'.publisher-fixture.json');
+if(publisherFixturePath===process.argv[3])throw Error('result_path_must_end_in_json');
+writeFileSync(publisherFixturePath,JSON.stringify({environment:'Local QA capture after source commit, before any destination call',
+ sourceSha256:createHash('sha256').update(bytes).digest('hex'),wireContractPinned:false,
+ events:journal.list().map(row=>({eventId:row.event_id,payloadDigest:row.digest,outboxState:row.state,payload:row.payload}))},null,2)+'\n');
 await journal.dispatch(receipts[0].eventId,destination);destination.loseNextResponse=true;
 assert.equal((await journal.dispatch(receipts[1].eventId,destination)).state,'unknown');
 assert.equal((await journal.dispatch(receipts[2].eventId,destination)).state,'blocked_prior_version');
@@ -47,7 +52,7 @@ const output={executedAtUtc:new Date().toISOString(),environment:'Local Node SQL
  sourceVersionsAllocatedByWriter:receipts.map(r=>r.revision),googleOrdinalsUsedAsVersions:false,
  atomicRollbackVerified:true,replayedActionsAdditionalVersions:0,unknownSendRecoveredByReceiptOnly:true,
  laterVersionBlockedWhileUnknown:true,dispatchReplayAdditionalSends:0,
- sourceReceipts:receipts,sourceSnapshot:journal.snapshot(),outbox:journal.list().map(r=>({eventId:r.event_id,revision:r.revision,state:r.state,attempts:r.attempts})),
+ publisherFixturePath,sourceReceipts:receipts,sourceSnapshot:journal.snapshot(),outbox:journal.list().map(r=>({eventId:r.event_id,revision:r.revision,state:r.state,attempts:r.attempts})),
  destination:destination.stats(),databases:paths,externalNetworkCalls:0,realRecipients:0,registrationOrConsentWritten:false,
  limits:['Local SQLite transaction proof only, not a WordPress/MySQL implementation','Payload schema is local, not the unsigned/unpinned publisher HTTP contract','Receipt signatures and QA credentials are not implemented or created','No production flag, registration writer or identity mapping is changed']};
 writeFileSync(process.argv[3],JSON.stringify(output,null,2)+'\n');journal.close();destination.close();
