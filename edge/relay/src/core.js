@@ -240,13 +240,14 @@ export async function drain(store, forward, now = Date.now, conc = 4) {
 }
 
 /* فرستادن یک آپدیت به اپس‌اسکریپت با رمز ?t= (همان TG_HOOK_SECRET بات). پاسخ موفق یا نشانی خروجی Content Service نشانهٔ رسیدن درخواست است.
-   rt: شمار تلاش‌های قبلی · unc=1: تلاش قبلی با مهلت یا خطای شبکه تمام شد و شاید بات آن را پردازش کرده باشد. */
+   tj_retry: شمار تلاش‌های قبلی · tj_uncertain=1: تلاش قبلی نتیجهٔ نامعلوم دارد.
+   Google rejects the query parameter rt with HTTP 400 before Apps Script runs. */
 export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25000, requireReceipt = false) {
   if (!url || !secret) return { ok: false, code: 0, err: 'no-config', unc: false };
   const u = new URL(url);
   u.searchParams.set('t', secret);
-  if (item.tries) u.searchParams.set('rt', String(item.tries));
-  if (item.unc) u.searchParams.set('unc', '1');
+  if (item.tries) u.searchParams.set('tj_retry', String(item.tries));
+  if (item.unc) u.searchParams.set('tj_uncertain', '1');
   const telegramId = requireReceipt && /^tg:\d+$/.test(item.k || '') ? Number(item.k.slice(3)) : null;
   const receipt = telegramId === null ? null : { updateId: telegramId, nonce: crypto.randomUUID() };
   if (receipt) u.searchParams.set('relay_receipt', receipt.nonce);

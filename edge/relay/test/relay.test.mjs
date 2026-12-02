@@ -43,7 +43,7 @@ test('اپس‌اسکریپت ۵xx: آپدیت می‌ماند، بعد از ب�
   assert.equal(s.nextWake(c.t), null);
 });
 
-test('مهلت تحویل: fetch آویزان قطع می‌شود و «نامطمئن» علامت می‌خورد؛ تلاش بعد rt و unc دارد', async () => {
+test('مهلت تحویل: تلاش مجدد پارامتر ردشده گوگل را نمی‌فرستد و بدنه ثابت می‌ماند', async () => {
   const b = fakeBot(['hang', 200]);
   const item = { body: '{"update_id":5}', tries: 0, unc: 0 };
   const t1 = Date.now();
@@ -53,8 +53,10 @@ test('مهلت تحویل: fetch آویزان قطع می‌شود و «نامط
   const r2 = await forward(BOT, SECRET, { ...item, tries: 1, unc: 1 }, b.f, 50);
   assert.equal(r2.ok, true);
   assert.equal(b.calls[1].url.searchParams.get('t'), SECRET);
-  assert.equal(b.calls[1].url.searchParams.get('rt'), '1');
-  assert.equal(b.calls[1].url.searchParams.get('unc'), '1');
+  assert.equal(b.calls[1].url.searchParams.get('tj_retry'), '1');
+  assert.equal(b.calls[1].url.searchParams.get('tj_uncertain'), '1');
+  assert.equal(b.calls[1].url.searchParams.get('rt'), null);
+  assert.equal(b.calls[1].url.searchParams.get('unc'), null);
   assert.equal(b.calls[0].url.searchParams.get('rt'), null);
   assert.equal(b.calls[1].body, item.body, 'بدنه همان است که تلگرام فرستاد');
 });
