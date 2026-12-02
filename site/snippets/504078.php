@@ -15,7 +15,7 @@
  */
 
 if (!defined('TJP_VER')) {
-    define('TJP_VER', '1.5');
+    define('TJP_VER', '1.6');
     define('TJP_SLUG', 'team');
     define('TJP_HOME_ID', 503465);
 }
@@ -85,6 +85,42 @@ add_action('rest_api_init', function () {
     ));
 });
 
+/* Versioned text-field publisher. City v1 keeps its existing contract/state. */
+add_action('rest_api_init', function () {
+    register_rest_route('tj/v1', '/people/bridge-profile-field', array(
+        'methods' => array('GET', 'POST'),
+        'permission_callback' => 'tjp_bridge_field_permission',
+        'callback' => function ($request) { return tjp_bridge_city_request($request, 'education'); },
+    ));
+});
+function tjp_bridge_field_permission($request) {
+    if (!defined('TJ_BRIDGE_PROFILE_FIELD_ENABLED') || TJ_BRIDGE_PROFILE_FIELD_ENABLED !== true) {
+        return tjp_bridge_city_error('bridge_profile_disabled', 404);
+    }
+    $key = defined('TJ_BRIDGE_PROFILE_FIELD_SECRET') ? TJ_BRIDGE_PROFILE_FIELD_SECRET : '';
+    $method = $request->get_method();
+    $timestamp = (string) $request->get_header('Tajrobeh-Profile-Timestamp');
+    $signature = (string) $request->get_header('Tajrobeh-Profile-Signature');
+    $raw = $method === 'POST' ? $request->get_body() : (string) ($_SERVER['QUERY_STRING'] ?? '');
+    if (!is_string($key) || strlen($key) < 32 || strlen($raw) > 4096
+        || !preg_match('/\A[0-9]{10}\z/', $timestamp) || abs(time() - (int) $timestamp) > 300
+        || !preg_match('/\Av1=[a-f0-9]{64}\z/', $signature)
+        || !hash_equals('v1=' . hash_hmac('sha256', "profile-field.v1\n" . $method . "\n" . $timestamp . "\n" . $raw, $key), $signature)) {
+        return tjp_bridge_city_error('bridge_profile_invalid_signature', 401);
+    }
+    return true;
+}
+function tjp_bridge_field_value_ok($value) {
+    return $value === null || (is_string($value) && $value !== '' && trim($value) === $value
+        && preg_match('/\A(?:[^\p{Cc}<>]|\n)+\z/u', $value)
+        && strlen(mb_convert_encoding($value, 'UTF-16LE', 'UTF-8')) <= 400);
+}
+function tjp_bridge_field_bindings($field) {
+    return $field === 'city'
+        ? (defined('TJ_BRIDGE_PROFILE_CITY_PAGES') ? TJ_BRIDGE_PROFILE_CITY_PAGES : array())
+        : (defined('TJ_BRIDGE_PROFILE_FIELD_PAGES') ? TJ_BRIDGE_PROFILE_FIELD_PAGES : array());
+}
+
 function tjp_bridge_city_error($code, $status) {
     return new WP_Error($code, $code, array('status' => $status));
 }
@@ -118,17 +154,17 @@ function tjp_bridge_city_value_ok($value) {
         && strlen(mb_convert_encoding($value, 'UTF-16LE', 'UTF-8')) <= 200);
 }
 
-function tjp_bridge_city_option($page) { return 'tjp_bridge_city_' . $page; }
+function tjp_bridge_city_option($page, $field = 'city') { return 'tjp_bridge_' . $field . '_' . $page; }
 
 function tjp_bridge_city_read_sql($name) {
     global $wpdb;
     return $wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name);
 }
 
-function tjp_bridge_city_page_value($page) {
+function tjp_bridge_city_page_value($page, $field = 'city') {
     global $wpdb;
-    $name = tjp_bridge_city_option($page);
-    $bindings = defined('TJ_BRIDGE_PROFILE_CITY_PAGES') ? TJ_BRIDGE_PROFILE_CITY_PAGES : array();
+    $name = tjp_bridge_city_option($page, $field);
+    $bindings = tjp_bridge_field_bindings($field);
     if (is_array($bindings) && in_array($page, $bindings, true)) {
         return $wpdb->get_var(tjp_bridge_city_read_sql($name));
     }
@@ -143,42 +179,52 @@ function tjp_bridge_city_state($raw, $page) {
         ? $state : null;
 }
 
-function tjp_bridge_city_request($request) {
+function tjp_bridge_city_request($request, $field = 'city') {
     global $wpdb;
     $is_write = $request->get_method() === 'POST';
+    $extended = $field === 'education';
+    $meta_key = $extended ? 'degree' : 'city';
+    $value_ok = $extended ? 'tjp_bridge_field_value_ok' : 'tjp_bridge_city_value_ok';
     $write_fields = array('expectedRevision', 'expectedValue', 'value');
     $identity_fields = array('providerUserId', 'pageId', 'operationId');
+    if ($extended) $identity_fields[] = 'field';
     if ($is_write) {
         $body = json_decode($request->get_body(), true);
         $required = array_merge($identity_fields, $write_fields);
     } else {
         $raw_query = (string) ($_SERVER['QUERY_STRING'] ?? '');
+        if ($extended) {
+            if (substr($raw_query, -16) !== '&field=education') return tjp_bridge_city_error('bridge_profile_invalid_request', 400);
+            $raw_query = substr($raw_query, 0, -16);
+        }
         if (!preg_match('/\AproviderUserId=([a-f0-9-]+)&pageId=([1-9][0-9]*)&operationId=([a-f0-9-]+)\z/', $raw_query, $matches)
             || (string) (int) $matches[2] !== $matches[2]) {
             return tjp_bridge_city_error('bridge_profile_invalid_request', 400);
         }
         $body = array('providerUserId' => $matches[1], 'pageId' => (int) $matches[2], 'operationId' => $matches[3]);
+        if ($extended) $body['field'] = $field;
         $required = $identity_fields;
     }
     if (!is_array($body) || count($body) !== count($required) || array_diff($required, array_keys($body))
+        || ($extended && ($body['field'] ?? null) !== $field)
         || !tjp_bridge_city_guid($body['providerUserId']) || !tjp_bridge_city_guid($body['operationId'])
         || !is_int($body['pageId']) || $body['pageId'] <= 0
         || ($is_write && (($body['expectedRevision'] !== null && !tjp_bridge_city_guid($body['expectedRevision']))
-            || !tjp_bridge_city_value_ok($body['expectedValue']) || !tjp_bridge_city_value_ok($body['value'])))) {
+            || !$value_ok($body['expectedValue']) || !$value_ok($body['value'])))) {
         return tjp_bridge_city_error('bridge_profile_invalid_request', 400);
     }
 
     $account = $body['providerUserId'];
     $page = $body['pageId'];
     $operation = $body['operationId'];
-    $bindings = defined('TJ_BRIDGE_PROFILE_CITY_PAGES') ? TJ_BRIDGE_PROFILE_CITY_PAGES : array();
+    $bindings = tjp_bridge_field_bindings($field);
     if (!is_array($bindings) || ($bindings[$account] ?? null) !== $page
         || count(array_keys($bindings, $page, true)) !== 1
         || get_post_type($page) !== 'tj_person' || get_post_status($page) !== 'publish') {
         return tjp_bridge_city_error('bridge_profile_binding_invalid', 403);
     }
 
-    $name = tjp_bridge_city_option($page);
+    $name = tjp_bridge_city_option($page, $field);
     $read = tjp_bridge_city_read_sql($name);
     $fingerprint = $is_write ? hash('sha256', wp_json_encode(array_map(function ($key) use ($body) {
         return $body[$key];
@@ -209,7 +255,7 @@ function tjp_bridge_city_request($request) {
             if (!is_array($base)) return tjp_bridge_city_error('bridge_profile_baseline_invalid', 409);
             $baseline = $meta[0];
             $state = array('providerUserId' => $account, 'pageId' => $page, 'revision' => null,
-                'value' => isset($base['city']) && $base['city'] !== '' ? $base['city'] : null, 'receipts' => array());
+                'value' => isset($base[$meta_key]) && $base[$meta_key] !== '' ? $base[$meta_key] : null, 'receipts' => array());
         }
         if ($state['revision'] !== $body['expectedRevision'] || $state['value'] !== $body['expectedValue']) {
             return tjp_bridge_city_error('bridge_profile_revision_conflict', 409);
@@ -217,6 +263,7 @@ function tjp_bridge_city_request($request) {
 
         $receipt = array('providerUserId' => $account, 'pageId' => $page, 'operationId' => $operation,
             'previousRevision' => $state['revision'], 'revision' => $operation, 'value' => $body['value']);
+        if ($extended) $receipt['field'] = $field;
         $state['revision'] = $operation;
         $state['value'] = $body['value'];
         $state['receipts'][$operation] = array('fingerprint' => $fingerprint, 'receipt' => $receipt);
@@ -282,6 +329,8 @@ function tjp_data($id, $with_city = true) {
     if ($with_city) {
         $managed = tjp_bridge_city_state(tjp_bridge_city_page_value((int) $id), (int) $id);
         if ($managed !== null) $d['city'] = $managed['value'];
+        $education = tjp_bridge_city_state(tjp_bridge_city_page_value((int) $id, 'education'), (int) $id);
+        if ($education !== null) $d['degree'] = $education['value'];
     }
     return $d;
 }
