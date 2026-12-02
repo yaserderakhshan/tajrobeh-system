@@ -63,3 +63,8 @@ The origin allowlist is trusted configuration, not request data. Link routing mu
 be supplied by the Bridge contract. Offline tests are wired to reception-contract-tests.yml;
 WordPress receipt fixtures run there with PHP. Local machines without PHP cannot claim
 that WordPress fixture was executed successfully.
+
+Reminder links now require trusted `{origin, pathPrefix}` route configuration, a single
+opaque path segment and no query/fragment; merely sharing the Bridge hostname is not
+enough. These are fixture route rules until Main Dev supplies the live appointment route.
+Calendar validation rejects impossible dates instead of normalizing into another day.
