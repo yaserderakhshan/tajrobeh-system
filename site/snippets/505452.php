@@ -13,7 +13,7 @@ function tj_school_live_events() {
 		$j = json_decode( wp_remote_retrieve_body( $r ), true );
 		if ( is_array( $j ) && ! empty( $j['ok'] ) && isset( $j['events'] ) && is_array( $j['events'] ) ) {
 			$ok = true;
-			$keep = array( 'code', 'title', 'topic', 'dateIso', 'time', 'kind', 'presenter', 'register', 'poster', 'instagram', 'intro', 'perm', 'rec', 'highlights', 'stage', 'slug', 'desc', 'botLink', 'contribLink', 'access', 'mins', 'place', 'feedbackLink' );
+			$keep = array( 'code', 'title', 'topic', 'dateIso', 'time', 'kind', 'presenter', 'register', 'poster', 'instagram', 'intro', 'perm', 'rec', 'highlights', 'stage', 'slug', 'desc', 'botLink', 'contribLink', 'access', 'mins', 'place', 'feedbackLink', 'status', 'revision' );
 			foreach ( $j['events'] as $e ) {
 				if ( ! is_array( $e ) || empty( $e['code'] ) || empty( $e['dateIso'] ) ) { continue; }
 				$o = array();
@@ -107,6 +107,8 @@ function tj_school_ics_build( $c ) {
 		if ( $c === 'pub' && $members ) { continue; }
 		$L[] = 'BEGIN:VEVENT';
 		$L[] = 'UID:' . $e['code'] . '@tajrobeh.life';
+		if (isset($e['revision']) && is_numeric($e['revision']) && (int)$e['revision'] > 0) { $L[] = 'SEQUENCE:' . (int)$e['revision']; }
+		if (isset($e['status']) && strtolower((string)$e['status']) === 'cancelled') { $L[] = 'STATUS:CANCELLED'; }
 		$L[] = 'DTSTAMP:' . $now;
 		if ( ! empty( $e['time'] ) ) {
 			try { $st = new DateTime( $e['dateIso'] . ' ' . $e['time'], $tz ); } catch ( Exception $ex ) { continue; }
