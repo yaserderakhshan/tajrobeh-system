@@ -642,7 +642,23 @@ test('inbound latency separates successful HTTP time from time waiting in queue'
   now.t += 2000;
   await drain(store, async () => { now.t += 125; return OK; }, now);
   assert.deepEqual(store.health(now.t).inbound_latency_24h, [{
-    target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 2125, accepted_attempt_p95_ms: 125,
+    target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 2125, accepted_attempt_p95_ms: 125, before_accepted_attempt_p95_ms: 2000,
+  }]);
+});
+
+test('before-attempt latency ranks each paired sample rather than subtracting percentiles', async () => {
+  const store = new Store(memSql());
+  const now = clock();
+  add(store, upd(1, 3), now.t);
+  await drain(store, async () => { now.t += 2000; return OK; }, now);
+
+  add(store, upd(2, 4), now.t);
+  now.t += 1000;
+  await drain(store, async () => { now.t += 100; return OK; }, now);
+
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, [{
+    target: 'bot', samples: 2, enqueue_to_ack_p95_ms: 2000, accepted_attempt_p95_ms: 2000,
+    before_accepted_attempt_p95_ms: 1000,
   }]);
 });
 
@@ -659,7 +675,7 @@ test('pruning preserves late acknowledgements for the full completion-based late
   now.t = enqueued + 27 * hour;
   store.prune(now.t);
   assert.deepEqual(store.health(now.t).inbound_latency_24h, [{
-    target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 6 * hour + 125, accepted_attempt_p95_ms: 125,
+    target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 6 * hour + 125, accepted_attempt_p95_ms: 125, before_accepted_attempt_p95_ms: 6 * hour,
   }]);
 
   now.t = completed + 24 * hour;
