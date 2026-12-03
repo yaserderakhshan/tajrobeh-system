@@ -147,7 +147,9 @@ export class Store {
     return n;
   }
   prune(now) {
-    this.run('DELETE FROM q WHERE done > 0 AND recv < ?', now - KEEP_MS);
+    // Queue latency is windowed by completion, so retain late successes for the full metrics window.
+    this.run(`DELETE FROM q WHERE done > 0 AND recv < ?
+      AND (done != 1 OR accepted_attempt_ms IS NULL OR fin <= ?)`, now - KEEP_MS, now - DAY_MS);
     this.run('DELETE FROM ev WHERE ts < ?', now - DAY_MS - 3600 * 1000);
   }
   /* زمان بیدار شدن بعدی؛ null یعنی کاری نمانده */

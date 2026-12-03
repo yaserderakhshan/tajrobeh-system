@@ -645,3 +645,25 @@ test('inbound latency separates successful HTTP time from time waiting in queue'
     target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 2125, accepted_attempt_p95_ms: 125,
   }]);
 });
+
+test('pruning preserves late acknowledgements for the full completion-based latency window', async () => {
+  const hour = 3600_000;
+  const store = new Store(memSql());
+  const now = clock();
+  const enqueued = now.t;
+  add(store, upd(1, 3), enqueued);
+  now.t += 6 * hour;
+  await drain(store, async () => { now.t += 125; return OK; }, now);
+  const completed = now.t;
+
+  now.t = enqueued + 27 * hour;
+  store.prune(now.t);
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, [{
+    target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 6 * hour + 125, accepted_attempt_p95_ms: 125,
+  }]);
+
+  now.t = completed + 24 * hour;
+  store.prune(now.t);
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, []);
+  assert.equal(store.rows('SELECT COUNT(*) AS n FROM q')[0].n, 0);
+});
