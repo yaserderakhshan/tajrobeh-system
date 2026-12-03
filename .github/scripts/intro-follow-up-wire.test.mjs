@@ -134,3 +134,20 @@ test('private QA chat binds the shown card and recovers a lost reply using GET, 
   assert.equal(new URL(calls[2].url).searchParams.get('actionId'), saved.actionId);
   assert.ok(ctx.TG_OUTBOX.some(row => /ثبت شد.*مایلم ادامه بدهم/.test(row.text)));
 });
+
+
+test('a notice deep link only opens the reviewed occurrence and never submits a decision', () => {
+  const { ctx, calls } = fixture(() => ({ body: review }));
+  ctx.TG_OUTBOX = [];
+  ctx.TG_CFG_.BRIDGE_INTRO_FOLLOW_UP_QA_TARGET = { meetingId, revision: 3 };
+  ctx.TG_CFG_.BRIDGE_INTRO_FOLLOW_UP_QA_CHATS = ['901'];
+  const msg = { date: 1, message_id: 1, chat: { id: 901, type: 'private' },
+    from: { id: 901, first_name: 'Synthetic account' } };
+  const id = meetingId.replaceAll('-', '');
+  ctx.tgHandle({ update_id: 1, message: { ...msg, text: '/start if_' + id + '_2' } });
+  ctx.tgHandle({ update_id: 2, message: { ...msg, text: '/start if_' + actionId.replaceAll('-', '') + '_3' } });
+  assert.equal(calls.length, 0);
+  ctx.tgHandle({ update_id: 3, message: { ...msg, text: '/start if_' + id + '_3' } });
+  assert.deepEqual(calls.map(call => call.opts.method), ['get']);
+  assert.ok(ctx.TG_OUTBOX.some(row => row.markup?.inline_keyboard?.[0]?.[0]?.callback_data.startsWith('iq:')));
+});

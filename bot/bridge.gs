@@ -293,9 +293,15 @@ function brIntroFollowUpFeedback_(chat, receipt, actionId) {
   });
 }
 function brIntroFollowUpStart_(message) {
-  if (String(message.text || '').trim() !== '/introqa') return false;
+  var command = String(message.text || '').trim();
+  var fromNotice = /^\/start(?:@\w+)?\s+if_([a-f0-9]{32})_(0|[1-9][0-9]{0,9})$/.exec(command);
+  if (command !== '/introqa' && !fromNotice) return false;
   var target = brIntroFollowUpPilotTarget_(message, message.from);
   if (!target) return true;
+  if (fromNotice && (fromNotice[1] !== target.meetingId.replace(/-/g, '') || Number(fromNotice[2]) !== target.revision)) {
+    tgSend_(message.chat.id, 'این پیوند مربوط به نسخهٔ فعلی معارفه نیست.');
+    return true;
+  }
   var chat = message.chat.id, saved = brIntroFollowUpSaved_(chat);
   if (brIntroFollowUpSame_(saved, target)) {
     brIntroFollowUpFeedback_(chat, brIntroFollowUpRead_(chat, saved.meetingId, saved.revision, saved.actionId, saved.choice), saved.actionId);
