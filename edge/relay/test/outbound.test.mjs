@@ -91,7 +91,7 @@ function sqliteStorage() {
   return {
     sql: { exec(query, ...args) {
       const statement = db.prepare(query);
-      if (query.startsWith('SELECT')) return { toArray: () => statement.all(...args) };
+      if (/^(SELECT|PRAGMA|WITH)\b/.test(query)) return { toArray: () => statement.all(...args) };
       statement.run(...args);
       return { toArray: () => [] };
     } },
@@ -123,7 +123,7 @@ test('outbound health is private, uncached and served by the outbound ledger', a
   assert.deepEqual(await response.json(), {
     receipt_required: true,
     accepted_24h: 0, rejected_24h: 0, unknown_24h: 0, in_progress_24h: 0, stale_started_24h: 0,
-    replayed_24h: 0, suppressed_24h: 0, rate_limited_24h: 0, oldest_started_age_s: null,
+    replayed_24h: 0, suppressed_24h: 0, rate_limited_24h: 0, accepted_attempt_samples_24h: 0, accepted_attempt_p95_ms_24h: null, oldest_started_age_s: null,
   });
 });
 
@@ -222,11 +222,15 @@ test('outbound health separates outcomes, replay events and unfinished attempts 
   }, now);
   await started;
   assert.equal(ledger.health(now).in_progress_24h, 1);
-  assert.deepEqual(ledger.health(now + 61_000), {
+  const { accepted_attempt_p95_ms_24h: latency, ...health } = ledger.health(now + 61_000);
+  assert.ok(Number.isInteger(latency) && latency >= 0);
+  assert.deepEqual(health, {
+    accepted_attempt_samples_24h: 1,
     accepted_24h: 1, rejected_24h: 1, unknown_24h: 1, in_progress_24h: 0, stale_started_24h: 1,
     replayed_24h: 1, suppressed_24h: 1, rate_limited_24h: 1, oldest_started_age_s: 61,
   });
   finish(Response.json(upstreamReceipt));
   await pending;
   assert.equal(ledger.health(now + 61_000).accepted_24h, 2);
+  assert.equal(ledger.health(now + 61_000).accepted_attempt_samples_24h, 2);
 });

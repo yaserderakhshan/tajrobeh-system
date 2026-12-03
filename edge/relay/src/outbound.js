@@ -132,6 +132,10 @@ export class OutboundReceipts {
       id TEXT PRIMARY KEY, digest TEXT NOT NULL, created INTEGER NOT NULL,
       status INTEGER, receipt TEXT
     )`);
+    const columns = sql.exec('PRAGMA table_info(outbound_receipts)').toArray();
+    if (!columns.some(column => column.name === 'accepted_attempt_ms')) {
+      sql.exec('ALTER TABLE outbound_receipts ADD COLUMN accepted_attempt_ms INTEGER');
+    }
     sql.exec('CREATE INDEX IF NOT EXISTS outbound_receipts_created ON outbound_receipts (created)');
     sql.exec(`CREATE TABLE IF NOT EXISTS outbound_receipt_events (
       created INTEGER NOT NULL, kind TEXT NOT NULL
@@ -155,9 +159,18 @@ export class OutboundReceipts {
       COUNT(*) FILTER (WHERE kind = 'suppressed') AS suppressed_24h,
       COUNT(*) FILTER (WHERE kind = 'rate_limited') AS rate_limited_24h
       FROM outbound_receipt_events WHERE created >= ?`, windowStart).toArray();
+    const [latency] = sql.exec(`WITH ranked AS (
+      SELECT accepted_attempt_ms, COUNT(*) OVER () AS samples,
+        ROW_NUMBER() OVER (ORDER BY accepted_attempt_ms) AS rank
+      FROM outbound_receipts WHERE created >= ? AND accepted_attempt_ms IS NOT NULL
+    )
+    SELECT COUNT(*) AS accepted_attempt_samples_24h,
+      MAX(CASE WHEN rank = (95 * samples + 99) / 100 THEN accepted_attempt_ms END)
+        AS accepted_attempt_p95_ms_24h
+    FROM ranked`, windowStart).toArray();
     const { oldest_started: oldest, ...counts } = receipts;
     return {
-      ...counts, ...events,
+      ...counts, ...events, ...latency,
       oldest_started_age_s: oldest === null ? null : Math.floor((now - oldest) / 1000),
     };
   }
@@ -185,11 +198,13 @@ export class OutboundReceipts {
       sql.exec('INSERT INTO outbound_receipts (id, digest, created) VALUES (?, ?, ?)', id, digest, now);
     }
     await this.storage.sync();
+    const started = Date.now();
     const response = await forwardTelegram(SEND, body, env, fetchTelegram);
+    const attemptMs = Math.max(0, Date.now() - started);
     const receipt = await response.json();
     const status = receipt?.error_code === 429 ? 429 : response.status;
-    sql.exec('UPDATE outbound_receipts SET status = ?, receipt = ? WHERE id = ?',
-      status, JSON.stringify(receipt), id);
+    sql.exec('UPDATE outbound_receipts SET status = ?, receipt = ?, accepted_attempt_ms = ? WHERE id = ?',
+      status, JSON.stringify(receipt), receipt.ok === true ? attemptMs : null, id);
     if (status === 429) {
       sql.exec('INSERT INTO outbound_receipt_events (created, kind) VALUES (?, ?)', now, 'rate_limited');
     }
