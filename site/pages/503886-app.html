@@ -742,6 +742,20 @@ body:has(#tjapp) .wp-site-blocks, body:has(#tjapp) main, body:has(#tjapp) .entry
     if (def.entry) run(def.entry, {}, true);
   }
 
+  /* tj:paypal-entry:start */
+  function paypalMiniEntry(response, initData, replace, pilot) {
+    if (pilot || !response || response.ok !== true || typeof initData !== 'string' || !initData || initData.length > 16384) throw new Error('paypal-entry-unavailable');
+    var url = new URL(response.paypalMiniAppUrl);
+    if (url.origin !== 'https://bridge.tajrobeh.life' || url.username || url.password || url.pathname !== '/auth/telegram/mini-app' || url.hash || Array.from(url.searchParams.keys()).join(',') !== 'returnTo') throw new Error('paypal-entry-target');
+    var target = url.searchParams.get('returnTo');
+    if (target !== '/wallet/paypal') {
+      if (!/^\/wallet\/paypal\?receiptId=(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(target || '')) throw new Error('paypal-entry-return');
+    }
+    var destination = 'https://bridge.tajrobeh.life/auth/telegram/mini-app?returnTo=' + encodeURIComponent(target) + '#tgWebAppData=' + encodeURIComponent(initData);
+    replace(destination);
+  }
+  /* tj:paypal-entry:end */
+
   /* ─────────── کش کوتاه بخش‌ها ───────────
      هر درخواست به اپس‌اسکریپت چند ثانیه می‌گیرد؛ این گریزناپذیر است.
      پس آخرین چیزی که همین آدم در همین بخش دیده بود را فوراً نشان
@@ -824,6 +838,13 @@ body:has(#tjapp) .wp-site-blocks, body:has(#tjapp) main, body:has(#tjapp) .entry
       if (!clear()) return;
       if (!r) return flash(host, null);
       if (!r.ok) return flash(host, r);
+      if (api === 'paypal.open') {
+        var signedData = ''; if (TG) signedData = TG.initData;
+        var pilotMode = false; if (typeof PILOT_MINI_APP !== 'undefined') pilotMode = Boolean(PILOT_MINI_APP);
+        try { paypalMiniEntry(r, signedData, function (url) { location.replace(url); }, pilotMode); }
+        catch (e) { flash(host, { error: 'unavailable' }); }
+        return;
+      }
       if (r.out) {
         if (!r.out.length) {
           host.innerHTML = emptyBox('اینجا فعلاً خالی است', 'هر وقت چیزی برای این بخش بیاید، همین‌جا می‌بینیدش.');

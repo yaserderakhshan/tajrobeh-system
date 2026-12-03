@@ -72,7 +72,8 @@
     "card.gs",
     "biz.gs",
     "prq.gs",
-    "hubro.gs"
+    "hubro.gs",
+    "paypal.gs"
   ],
   "htmlExtensions": [
     ".html"
