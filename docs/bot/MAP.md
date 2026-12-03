@@ -85,14 +85,14 @@
 ## ۶. خودکار از کد
 
 <!-- AUTO:START (node .github/scripts/bot-map.mjs) -->
-نسخهٔ کد: `v170.167`
+نسخهٔ کد: `v170.174`
 
 ### فایل‌ها (به ترتیب اجرا)
 
 | فایل | خط | تابع |
 |---|---|---|
 | `Code.gs` | ۳۹۸ | ۳۱ |
-| `telegram.gs` | ۳۹۱۲۶ | ۲۰۹۸ |
+| `telegram.gs` | ۳۹۱۲۸ | ۲۰۹۸ |
 | `building.gs` | ۲۰۵۰ | ۱۶۹ |
 | `social.gs` | ۴۸۹ | ۳۳ |
 | `partners.gs` | ۱۹۱۹ | ۱۶۱ |
@@ -113,14 +113,14 @@
 | `magseo.gs` | ۶۱۶ | ۴۴ |
 | `panel.gs` | ۲۰۹ | ۱۹ |
 | `secrets.gs` | ۱۹۵ | ۱۱ |
-| `bridge.gs` | ۱۲۳۴ | ۸۹ |
+| `bridge.gs` | ۱۲۸۳ | ۹۲ |
 | `login.gs` | ۷۴۲ | ۴۱ |
 | `wink.gs` | ۱۷۹ | ۱۱ |
 | `stuck.gs` | ۵۰۹ | ۳۳ |
 | `leadmodel.gs` | ۸۲۱ | ۴۴ |
 | `comments.gs` | ۱۰۸۰ | ۶۸ |
 | `dq.gs` | ۶۰۳ | ۴۹ |
-| `cfg.gs` | ۲۲۴ | ۱۴ |
+| `cfg.gs` | ۲۲۶ | ۱۴ |
 | `ops.gs` | ۱۱۳۱ | ۱۰۰ |
 | `social_ig.gs` | ۳۲۹ | ۱۴ |
 | `v17013.gs` | ۵۵۷ | ۴۰ |

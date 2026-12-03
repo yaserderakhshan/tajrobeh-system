@@ -243,6 +243,55 @@ function brSchoolInterestRecord_(chat, expected, actionId) {
   return { state: 'unconfirmed' };
 }
 
+function brSchoolInterestPilot_(message, actor, slug) {
+  if (!message || !message.chat || message.chat.type !== 'private' || !actor ||
+      actor.is_bot || String(actor.id) !== String(message.chat.id) || !brPilotOrigin_() ||
+      !slug || slug !== String(cfg_('BRIDGE_SCHOOL_INTEREST_QA_SLUG', ''))) return false;
+  var chats = cfg_('BRIDGE_SCHOOL_INTEREST_QA_CHATS', []);
+  try { if (typeof chats === 'string') chats = JSON.parse(chats); } catch (e) { return false; }
+  return Array.isArray(chats) && chats.indexOf(String(actor.id)) !== -1;
+}
+
+function brSchoolInterestStart_(message) {
+  var command = /^\/start(?:@\w+)?\s+schnext-([a-z0-9][a-z0-9-]{0,31})$/.exec(String(message.text || '').trim());
+  if (!command) return false;
+  if (!brSchoolInterestPilot_(message, message.from, command[1])) return true;
+  var chat = message.chat.id, available = brSchoolInterestAvailability_(command[1]);
+  if (!available) {
+    tgSend_(chat, 'پیش‌ثبت‌نام دورهٔ بعد در دسترس نیست.');
+    return true;
+  }
+  var actionId = Utilities.getUuid();
+  tgSetVal_('nxi:', chat, JSON.stringify({ actionId: actionId, origin: brPilotOrigin_(), expected: available }));
+  tgSend_(chat, 'ثبت‌نام حلقهٔ اول بسته است. برای دریافت خبر دورهٔ بعد، درخواستتان را ثبت کنید.', {
+    inline_keyboard: [[{ text: 'پیش‌ثبت‌نام دورهٔ بعد', callback_data: 'nxi:' + actionId }]]
+  });
+  return true;
+}
+
+function brSchoolInterestCallback_(query) {
+  var data = String(query.data || '');
+  if (data.indexOf('nxi:') !== 0) return false;
+  var message = query.message;
+  if (!message || message.date === 0 || !message.chat ||
+      !brSchoolInterestPilot_(message, query.from, String(cfg_('BRIDGE_SCHOOL_INTEREST_QA_SLUG', '')))) return true;
+  var chat = message.chat.id, actionId = data.slice(4), pending;
+  try { pending = JSON.parse(tgGetVal_('nxi:', chat)); } catch (e) {}
+  if (!pending || pending.actionId !== actionId || pending.origin !== brPilotOrigin_()) {
+    tgSend_(chat, 'این دکمه منقضی شده. پیوند پیش‌ثبت‌نام را دوباره باز کنید.');
+    return true;
+  }
+  var result = brSchoolInterestRecord_(chat, pending.expected, actionId);
+  if (result.state === 'recorded') {
+    tgSend_(chat, 'درخواست دورهٔ بعد ثبت شد.\nکد پیگیری ' + result.receipt.interestId);
+  } else if (result.state === 'unavailable') {
+    tgSend_(chat, 'پیش‌ثبت‌نام دورهٔ بعد در دسترس نیست.');
+  } else {
+    tgSend_(chat, 'ثبت درخواست هنوز تأیید نشده. برای بررسی دوباره همان دکمه را بزنید.');
+  }
+  return true;
+}
+
 /** v170.114 (E55): امضای قرارداد پل: «v1=» و هگز کوچک HMAC-SHA256 با راز handoff */
 /* v170.126 (E17/E18، ریشهٔ ۴۰۱ همهٔ بدنه‌های فارسی): بدون charset اپس‌اسکریپت نویسهٔ غیر ASCII را UTF-8 امضا نمی‌کند و پل UTF-8 امضا می‌کند (PublicLeadSignature.Compute). کلید هم UTF-8 */
 function brSign_(text, sec) { return 'v1=' + brHex_(Utilities.computeHmacSha256Signature(text, sec, Utilities.Charset.UTF_8)); }

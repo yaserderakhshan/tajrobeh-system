@@ -6,7 +6,7 @@ on:
       - 'scripts/reception/**'
       - 'bot/prq.gs'
       - 'bot/brschool.gs'
-      - '.github/scripts/school-calendar.test.mjs'
+      - '.github/scripts/school-calendar.test.mjs .github/scripts/school-next-interest.test.mjs'
       - '.github/scripts/profile-education*.test.mjs'
       - 'site/snippets/504078.php'
       - 'site/snippets/index.json'

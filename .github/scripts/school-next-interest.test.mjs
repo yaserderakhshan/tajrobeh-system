@@ -41,7 +41,8 @@ function setup() {
       .update('school-bot-course-funnel-next-interest.v1:' + ts + ':' + opts.payload).digest('hex'));
     writes.push(JSON.parse(opts.payload));
     if (result === null) throw new Error('injected timeout');
-    return { getResponseCode: () => 200, getContentText: () => JSON.stringify(result) };
+    return { getResponseCode: () => 200, getContentText: () => JSON.stringify(
+      typeof result === 'function' ? result(writes.at(-1)) : result) };
   };
   return { ctx, writes, setAvailability: value => { available = value; }, setReceipt: value => { result = value; } };
 }
@@ -90,4 +91,40 @@ test('an HTTP success with a receipt for another action, campaign or channel sta
     setReceipt({ ...receipt, ...changed });
     assert.equal(ctx.brSchoolInterestRecord_(901, expected, action).state, 'unconfirmed');
   }
+});
+
+test('private QA Telegram start previews; only the same active button posts or retries', () => {
+  const { ctx, writes, setReceipt } = setup();
+  ctx.TG_OUTBOX = [];
+  const message = {
+    message_id: 1, chat: { id: 901, type: 'private' },
+    from: { id: 901, first_name: 'Synthetic account' }, text: '/start schnext-lacan-qa',
+  };
+  ctx.tgHandle({ update_id: 1, message });
+  assert.equal(ctx.TG_OUTBOX.filter(row => row.kind === 'msg').length, 0);
+  ctx.TG_CFG_.BRIDGE_SCHOOL_INTEREST_QA_SLUG = 'lacan-qa';
+  ctx.TG_CFG_.BRIDGE_SCHOOL_INTEREST_QA_CHATS = '["901"]';
+  ctx.tgHandle({ update_id: 2, message });
+  assert.equal(writes.length, 0);
+  const data = ctx.TG_OUTBOX.find(row => row.markup?.inline_keyboard)?.markup.inline_keyboard[0][0].callback_data;
+  assert.match(data, /^nxi:[a-f0-9-]{36}$/);
+  assert.ok(Buffer.byteLength(data) <= 64);
+
+  const callback = { id: 'preview', message: { ...message, date: 1 }, from: message.from, data };
+  ctx.tgHandle({ update_id: 3, callback_query: { ...callback, from: { id: 902 } } });
+  ctx.tgHandle({ update_id: 4, callback_query: { ...callback, message: { ...message, date: 0 } } });
+  assert.equal(writes.length, 0);
+  setReceipt(null);
+  ctx.tgHandle({ update_id: 5, callback_query: { ...callback } });
+  assert.equal(writes.length, 1);
+  assert.ok(ctx.TG_OUTBOX.some(row => /هنوز تأیید نشده/.test(row.text)));
+  setReceipt(body => ({ ...receipt, actionId: body.actionId }));
+  ctx.tgHandle({ update_id: 6, callback_query: { ...callback } });
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].actionId, writes[0].actionId);
+  assert.notEqual(writes[1].requestId, writes[0].requestId);
+  assert.ok(ctx.TG_OUTBOX.some(row => String(row.text).includes(receipt.interestId)));
+  ctx.tgHandle({ update_id: 7, message });
+  ctx.tgHandle({ update_id: 8, callback_query: { ...callback } });
+  assert.equal(writes.length, 2);
 });
