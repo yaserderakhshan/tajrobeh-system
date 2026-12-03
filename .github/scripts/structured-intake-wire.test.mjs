@@ -6,7 +6,7 @@ import { loadBot } from './gas-local.mjs'
 
 const root = fileURLToPath(new URL('../../bot', import.meta.url))
 const origin = 'https://bridge-qa.example.test'
-const secret = 'synthetic-intake-only'
+const secret = 'qa'
 const chat = 1234001 // pii:ok synthetic chat
 const edit = {
   sourceLeadCode: 'QA-TELEGRAM-1',
@@ -33,7 +33,7 @@ test('requires explicit same-chat confirmation and reads the exact action after 
     assert.equal(opts.headers['Tajrobeh-Signature'], 'v1=' + createHmac('sha256', secret).update(signed).digest('hex'))
     requests.push([kind, JSON.parse(raw)])
     if (kind === 'record') throw Error('synthetic lost response')
-    const value = kind === 'preview' ? { ...identity, revision: 3, answers: edit.answers, reviewToken: 'SYNTHETIC_PROOF' } : receipt
+    const value = kind === 'preview' ? { ...identity, revision: 3, answers: edit.answers, reviewToken: 'qa' } : receipt
     return { getResponseCode: () => 200, getContentText: () => JSON.stringify(value) }
   } }
 
@@ -46,7 +46,7 @@ test('requires explicit same-chat confirmation and reads the exact action after 
   assert.deepEqual({ ...ctx.brStructuredIntakeReadReceipt_(chat, edit) }, receipt)
   assert.deepEqual(requests, [
     ['preview', { chatId: chat, edit }],
-    ['record', { chatId: chat, edit, reviewToken: 'SYNTHETIC_PROOF' }],
+    ['record', { chatId: chat, edit, reviewToken: 'qa' }],
     ['receipt', { chatId: chat, sourceLeadCode: edit.sourceLeadCode, ...identity }],
   ])
   ctx.brPilotOrigin_ = () => null
@@ -90,7 +90,7 @@ test('repeated confirmation uses the stored action and never issues a second rec
   }) }
   ctx.brStructuredIntakeHttp_ = (kind, body) => {
     calls.push(kind)
-    if (kind === 'preview') return { value: { ...identity, answers: body.edit.answers, revision: 3, reviewToken: 'SYNTHETIC_PROOF' } }
+    if (kind === 'preview') return { value: { ...identity, answers: body.edit.answers, revision: 3, reviewToken: 'qa' } }
     return kind === 'record' ? null : { value: receipt }
   }
   assert.equal(ctx.brStructuredIntakeApi_({ revision: 3, answers: edit.answers }, false).ok, true)
@@ -104,5 +104,5 @@ test('repeated confirmation uses the stored action and never issues a second rec
   const conflicting = { ...edit, actionId: edit.requestId }
   const attempt = ctx.brStructuredIntakeClaim_(chat, { origin, edit: JSON.stringify(conflicting) })
   assert.equal(attempt.conflict, true)
-  assert.doesNotMatch([...props.values()][0], /answers|reviewToken|SYNTHETIC_PROOF/)
+  assert.doesNotMatch([...props.values()][0], /answers|reviewToken|"qa"/)
 })

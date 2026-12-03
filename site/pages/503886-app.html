@@ -1638,7 +1638,9 @@ if (answers.service === 'child') {
 answers.childAgeBand = $('tjIntakeAge').value || undefined;
 if ($('tjIntakeGuardian').checked) answers.guardianConfirmed = true;
 }
-if (answers.service === 'individual' && $('tjIntakeAdult').checked) answers.adultConfirmed = true;
+if (answers.service === 'individual') {
+if ($('tjIntakeAdult').checked) answers.adultConfirmed = true;
+}
 review.disabled = true;
 call('need.review', { revision: 0, answers: answers }).then(function (r) {
 if (!r || !r.ok || !r.review) {
@@ -1660,7 +1662,7 @@ $('tjIntakeBack').onclick = function () { structuredIntake(w); };
 confirm.onclick = function () {
 confirm.disabled = true;
 call('need.confirm', { actionId: r.review.actionId, confirmed: true }).then(function (result) {
-$('tjIntakeStatus').textContent = result && result.ok ? 'پاسخ‌ها برای ادامه در بریج ثبت شد.' : 'نتیجه هنوز مشخص نیست. وضعیت همین ثبت را دوباره بررسی کنید.';
+$('tjIntakeStatus').textContent = result ? (result.ok ? 'پاسخ‌ها برای ادامه در بریج ثبت شد.' : 'نتیجه هنوز مشخص نیست. وضعیت همین ثبت را دوباره بررسی کنید.') : 'پاسخ دریافت نشد. وضعیت ثبت را دوباره بررسی کنید.';
 if (!result || !result.ok) { confirm.textContent = 'بررسی وضعیت ثبت'; confirm.disabled = false; }
 })['catch'](function () { $('tjIntakeStatus').textContent = 'ارتباط قطع شد. وضعیت همین ثبت را دوباره بررسی کنید.'; confirm.disabled = false; });
 };
