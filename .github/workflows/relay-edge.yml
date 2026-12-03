@@ -149,6 +149,8 @@ jobs:
                   | select([.samples, .enqueue_to_ack_p95_ms, .accepted_attempt_p95_ms] | all(type == "number"))]
                 | if length == 0 then "- دریافت رله: نمونهٔ تأخیر موجود نیست" else
                     .[] | "- دریافت رله (\(.target)): \(.samples) نمونه · P95 تا پذیرش مقصد \(.enqueue_to_ack_p95_ms) ms · P95 تلاش موفق \(.accepted_attempt_p95_ms) ms"
+                    + (if (.before_accepted_attempt_p95_ms | type) == "number" then
+                         " · P95 پیش از تلاش موفق \(.before_accepted_attempt_p95_ms) ms" else "" end)
                   end
               ' | tee -a "$GITHUB_STEP_SUMMARY"
               if [ -n "$OUTBOUND_HEALTH_KEY" ]; then
