@@ -2490,6 +2490,7 @@ function tgPrivate_(m) {
 
   const text = (m.text || '').trim();
   if (!text) return;
+  if (tgTicketWebAppEntry_(chat, m, text)) return;
   /* v71: پرداخت تتر (لینک پرداخت، ساخت فاکتور، کد تراکنش) پیش از هر مسیریابی */
   if (text.indexOf('/start pay_') === 0 && tgPayOpen_(chat, text.slice(11).trim()) !== false) return;
   if ((text === TG_PAY_BTN || text === '/pay') && tgPayCanCreate_(chat)) return tgPayNew_(chat);
@@ -13269,6 +13270,24 @@ function tgEvHas_(id, phone, chat) {
     if (chat && String(v[i][8]).trim() === String(chat)) return true;
   }
   return false;
+}
+
+/* Pilot optional entry to Bridge's first-person direct tickets. */
+function tgTicketWebAppEntry_(chat, message, text) {
+  if (text !== '/tickets' && text !== 'تیکت‌های من') return false;
+  if (String(cfg_('BRIDGE_TICKETS_MINI_APP_QA', '')) !== '1') return false;
+  if (!message || !message.chat || message.chat.type !== 'private' ||
+      String(message.chat.id) !== String(chat) || !message.from ||
+      message.from.is_bot || String(message.from.id) !== String(chat)) return false;
+  var allowed = cfg_('BRIDGE_TICKETS_MINI_APP_QA_CHATS', []);
+  try { if (typeof allowed === 'string') allowed = JSON.parse(allowed); }
+  catch (e) { return false; }
+  if (!Array.isArray(allowed) || allowed.indexOf(String(chat)) < 0) return false;
+  var origin = brPilotOrigin_();
+  if (!origin) return false;
+  var url = origin + '/auth/telegram/mini-app?returnTo=' + encodeURIComponent('/tickets');
+  tgSend_(chat, 'تیکت‌های من', { inline_keyboard: [[{ text: 'بازکردن تیکت‌ها', web_app: { url: url } }]] });
+  return true;
 }
 
 function tgEvRegister_(ev, name, phone, role, code, chat, channel) {
