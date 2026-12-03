@@ -243,11 +243,15 @@ test('Telegram retry_after survives ledger restart and prevents an early network
   const rateLimited = await new OutboundReceipts(storage).send(id, body, env,
     () => Response.json({ ok: false, error_code: 429, parameters: { retry_after: 12 } }, { status: 429 }),
     started);
+  assert.equal(rateLimited.status, 429);
+  assert.equal(rateLimited.headers.get('retry-after'), '12');
   assert.equal((await rateLimited.json()).parameters.retry_after, 12);
   const restarted = new OutboundReceipts(storage);
   const early = await restarted.send(id, body, env, () => assert.fail('early network retry'), started + 3000);
   assert.equal(early.status, 429);
-  assert.ok((await early.json()).parameters.retry_after >= 9);
+  const remaining = (await early.json()).parameters.retry_after;
+  assert.ok(remaining >= 9 && remaining <= 12);
+  assert.equal(early.headers.get('retry-after'), String(remaining));
   const due = await restarted.send(id, body, env, () => Response.json(upstreamReceipt), started + 20_000);
   assert.equal((await due.json()).ok, true);
 });
