@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { pilotMiniAppSettings } from '../src/pilot-mini-app.js';
 
-const bridgeFlags = ['BRIDGE_LINK_ENABLED', 'BRIDGE_CHAT_ACTIONS_ENABLED', 'BRIDGE_PROFILE_READ_ENABLED'];
+const bridgeFlags = ['BRIDGE_LINK_ENABLED', 'BRIDGE_CHAT_ACTIONS_ENABLED', 'BRIDGE_PROFILE_READ_ENABLED', 'BRIDGE_PAYPAL_ENABLED'];
 const switches = [...bridgeFlags, 'RELAY_GAS_REQUIRE_RECEIPT', 'RELAY_OUTBOUND_REQUIRE_MESSAGE_ID', 'MINI_APP_ENABLED'];
 
 function httpsEndpoint(value, name) {
