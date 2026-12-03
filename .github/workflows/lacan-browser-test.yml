@@ -1,14 +1,22 @@
 name: سایت · آزمون مرورگری فرم لکان
 
-# E62: یک ثبت «آزمون TEST» در فرم ۱۹ با مرورگر واقعی، تا از بات به ورودی مدرسهٔ پل برسد.
+# بررسی پیش‌فرض فقط‌خواندنی است. آزمون ثبت E62 فقط با نشانی QA اجرا می‌شود.
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [closed, qa-submit]
+        default: closed
+      qa_url:
+        description: نشانی صفحهٔ فرم در محیط QA برای qa-submit
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  submit:
+  browser:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -20,5 +28,11 @@ jobs:
         run: |
           npm i --no-save --no-package-lock playwright@1.48.2
           npx playwright install --with-deps chromium
-      - name: ثبت آزمایشی
+      - name: بررسی بسته‌شدن ثبت‌نام
+        if: inputs.mode == 'closed'
+        run: node .github/scripts/lacan-closed-browser-test.mjs
+      - name: ثبت آزمایشی در QA
+        if: inputs.mode == 'qa-submit'
+        env:
+          PAGE_URL: ${{ inputs.qa_url }}
         run: node .github/scripts/lacan-browser-test.mjs
