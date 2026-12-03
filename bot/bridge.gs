@@ -486,12 +486,16 @@ function brStructuredIntakeClaim_(chat, preview) {
   } finally { lock.releaseLock(); }
 }
 
+function brStructuredIntakeAllowed_(chat) {
+  return !!brPilotOrigin_() &&
+    String(cfg_('BRIDGE_STRUCTURED_INTAKE_QA_CHATS', '') || '').split(/[,\s]+/).includes(String(chat));
+}
+
 /* The linked account is taken from Telegram initData, and the request from its accepted lead row. */
 function brStructuredIntakeApi_(p, confirm) {
-  var who = tgApiWho_(p), origin = brPilotOrigin_();
-  var allowed = String(cfg_('BRIDGE_STRUCTURED_INTAKE_QA_CHATS', '') || '').split(/[,\s]+/);
-  var chat = who && Number(who.chat);
-  if (!origin || !who || !allowed.includes(String(chat))) return { ok: false, error: 'unavailable' };
+  var who = tgApiWho_(p), chat = who && Number(who.chat);
+  if (!who || !brStructuredIntakeAllowed_(chat)) return { ok: false, error: 'unavailable' };
+  var origin = brPilotOrigin_();
   var target = brLeadHandoffState_(chat, true);
   if (!target) return { ok: false, error: 'missing_request' };
   var cacheKey = 'bsi:';

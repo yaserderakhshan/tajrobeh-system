@@ -1604,12 +1604,68 @@ if (!r) return showErr(w, null, noMatchAgain);
 if (!r.ok) return showErr(w, r, noMatchAgain);
 buzz('success');
 w.innerHTML = '<div class="ok">🙏</div><h1 class="center">رسید</h1><p class="sub center">همکاران پذیرش با همین ترجیح‌ها هماهنگ می‌کنند و نتیجه را در گفت‌وگوی بات می‌فرستیم.</p>' +
+(r.structuredReview === true ? '<button class="btn" id="tjIntakeStart" type="button">مرور پاسخ‌ها برای ادامه در بریج</button>' : '') +
 '<button class="btn" id="tjDone" type="button">برگشت به خانه</button>';
 $('tjDone').onclick = function () { tap(); reset(home); };
+if (r.structuredReview === true) $('tjIntakeStart').onclick = function () { tap(); structuredIntake(w); };
 })['catch'](function () { showErr(w, null, noMatchAgain); });
 };
 function noMatchAgain() { noMatch(d); }
 main('', null);
+}
+function structuredIntake(w) {
+var services = { individual: 'فردی', couple: 'زوج', child: 'کودک یا نوجوان' };
+var attendance = { both: 'هر دو نفر', one_first: 'ابتدا یک نفر', not_sure: 'هنوز مشخص نیست' };
+w.innerHTML = '<h1>پاسخ‌های پذیرش</h1><label for="tjIntakeService">نوع درخواست</label>' +
+'<select id="tjIntakeService" class="tjin"><option value="">انتخاب کنید</option>' +
+'<option value="individual">فردی</option><option value="couple">زوج</option><option value="child">کودک یا نوجوان</option></select>' +
+'<div id="tjIntakeDetails"></div><button id="tjIntakeReview" class="btn" type="button">پیش‌نمایش پاسخ‌ها</button>' +
+'<p id="tjIntakeStatus" role="status"></p><button class="btn ghost" id="tjIntakeHome" type="button">برگشت به خانه</button>';
+var service = $('tjIntakeService'), details = $('tjIntakeDetails'), review = $('tjIntakeReview'), status = $('tjIntakeStatus');
+$('tjIntakeHome').onclick = function () { reset(home); };
+service.onchange = function () {
+var value = service.value;
+details.innerHTML = value === 'couple' ?
+'<label for="tjIntakeAttendance">چه کسانی شرکت می‌کنند؟</label><select class="tjin" id="tjIntakeAttendance"><option value="">انتخاب کنید</option><option value="both">هر دو نفر</option><option value="one_first">ابتدا یک نفر</option><option value="not_sure">هنوز مشخص نیست</option></select>' :
+value === 'child' ? '<label for="tjIntakeAge">ردهٔ سنی دریافت‌کنندهٔ خدمت</label><select class="tjin" id="tjIntakeAge"><option value="">انتخاب کنید</option><option value="child">کودک</option><option value="teen">نوجوان</option></select><label><input id="tjIntakeGuardian" type="checkbox"> سرپرست قانونی هستم</label>' :
+value === 'individual' ? '<label><input id="tjIntakeAdult" type="checkbox"> دریافت‌کنندهٔ خدمت بزرگسال است</label>' : '';
+};
+review.onclick = function () {
+var answers = { service: service.value };
+if (!answers.service) { status.textContent = 'نوع درخواست را انتخاب کنید.'; return; }
+if (answers.service === 'couple') answers.attendance = $('tjIntakeAttendance').value || undefined;
+if (answers.service === 'child') {
+answers.childAgeBand = $('tjIntakeAge').value || undefined;
+if ($('tjIntakeGuardian').checked) answers.guardianConfirmed = true;
+}
+if (answers.service === 'individual' && $('tjIntakeAdult').checked) answers.adultConfirmed = true;
+review.disabled = true;
+call('need.review', { revision: 0, answers: answers }).then(function (r) {
+if (!r || !r.ok || !r.review) {
+status.textContent = 'پیش‌نمایش در دسترس نیست. پس از تأیید درخواست و پیوند حساب دوباره تلاش کنید.';
+review.disabled = false;
+return;
+}
+var a = r.review.answers;
+var summary = [services[a.service]];
+if (a.attendance) summary.push(attendance[a.attendance]);
+if (a.childAgeBand) summary.push(a.childAgeBand === 'teen' ? 'نوجوان' : 'کودک');
+if (a.guardianConfirmed === true) summary.push('سرپرست قانونی تأیید شد');
+if (a.adultConfirmed === true) summary.push('دریافت‌کننده بزرگسال است');
+w.innerHTML = '<h1>تأیید پاسخ‌ها</h1><ul>' + summary.filter(Boolean).map(function (item) { return '<li>' + esc(item) + '</li>'; }).join('') +
+'</ul><button class="btn" id="tjIntakeConfirm" type="button">تأیید و ثبت پاسخ‌ها</button>' +
+'<p id="tjIntakeStatus" role="status"></p><button class="btn ghost" id="tjIntakeBack" type="button">بازگشت به پاسخ‌ها</button>';
+var confirm = $('tjIntakeConfirm');
+$('tjIntakeBack').onclick = function () { structuredIntake(w); };
+confirm.onclick = function () {
+confirm.disabled = true;
+call('need.confirm', { actionId: r.review.actionId, confirmed: true }).then(function (result) {
+$('tjIntakeStatus').textContent = result && result.ok ? 'پاسخ‌ها برای ادامه در بریج ثبت شد.' : 'نتیجه هنوز مشخص نیست. وضعیت همین ثبت را دوباره بررسی کنید.';
+if (!result || !result.ok) { confirm.textContent = 'بررسی وضعیت ثبت'; confirm.disabled = false; }
+})['catch'](function () { $('tjIntakeStatus').textContent = 'ارتباط قطع شد. وضعیت همین ثبت را دوباره بررسی کنید.'; confirm.disabled = false; });
+};
+})['catch'](function () { status.textContent = 'پیش‌نمایش خوانده نشد. دوباره تلاش کنید.'; review.disabled = false; });
+};
 }
 function pickSlot(s, t, from) {
 S.pick = s; S.ther = t || null; S.from = from || 'match';
