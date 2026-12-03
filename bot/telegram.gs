@@ -2325,6 +2325,7 @@ function tgHandle(update, requireReceipt) {
       update.callback_query._ans = 1;
       try { tgApi_('answerCallbackQuery', { callback_query_id: update.callback_query.id }); } catch (eAq) {}
     }
+    if (update.callback_query && !tgCallbackHasChat_(update.callback_query)) return;
     TG_CUR = '';
     if (!TG_DRY) TG_OUT_BUF = [];   /* v162: دفتر خروجی آخر کار یک‌جا نوشته می‌شود */
     tgSeen_(update);
@@ -4647,8 +4648,16 @@ function crTests() {
 
 try { if (TG_SUITES.every(function (s) { return s[1] !== 'crTests'; })) TG_SUITES.splice(TG_SUITES.length - 1, 0, ['لیدهای بحران قدیمی و 🆘 (v170.23.20)', 'crTests']); } catch (eCr) {}
 
+/* Bot API 10.5 can supply only inline_message_id. Legacy actions require an accessible chat message. */
+function tgCallbackHasChat_(cq) {
+  return Boolean(cq && cq.from && cq.message && cq.message.date !== 0 &&
+    cq.message.chat && cq.message.chat.id);
+}
+
 function tgOnCallback_(cq) {
+  if (!cq) return;
   if (cq.id && !cq._ans) { cq._ans = 1; tgApi_('answerCallbackQuery', { callback_query_id: cq.id }); }
+  if (!tgCallbackHasChat_(cq)) return;
   if (brSchoolInterestCallback_(cq)) return;
   const chat  = cq.message.chat.id;
   const name  = [cq.from.first_name, cq.from.last_name].filter(String).join(' ').trim() || 'بدون نام';
@@ -11082,7 +11091,7 @@ function tgDayChart() {
 
 /* ---------- یک بار در روز ---------- */
 
-function tgDaily(e) {
+function tgDaily(e, countedByWatchdog) {
   if (ciPaused_(e, 'tgDaily', 'defer')) return;
   /* v170.76: قفل روز (TG_DAILY_DAY) فقط بعد از فرستادن گزارش. پیش از این اول کار گذاشته می‌شد و اجرایی که در سقف ۶ دقیقه
      کشته می‌شد جلوی اجرای دوبارهٔ نگهبان (tgDailyTick_) را هم می‌گرفت. شروع هر تلاش در TG_DAILY_TRY (روز|شمار|زمان). */
@@ -11111,7 +11120,7 @@ function tgDaily(e) {
   if (Date.now() - TG_DAILY_T0 > TG_DAILY_EXTRA_MS) { try { if (pd) pd.setProperty('TG_DAILY_EXTRA', dd); } catch (eX) {} }
   else tgDailyExtra_();
   return sent ? txt : 'هیچ ناظری با chat_id ثبت نشده؛ گزارش فقط در تب نوشته شد.\n\n' + txt;
-  } finally { TG_DAILY_T0 = 0; tgRunStat_('tgDaily', rs0); }
+  } finally { TG_DAILY_T0 = 0; if (!countedByWatchdog) tgRunStat_('tgDaily', rs0); }
 }
 /** کارهای پایان روز که پیش از v170.76 پیش از گزارش می‌رفتند */
 function tgDailyExtra_() {
@@ -28497,7 +28506,7 @@ function tgDailyTick_() {
     if (Number(Utilities.formatDate(new Date(), TG_TZ, 'H')) < 21) return;
     if (!tgDailyMayTry_(p, day)) return;   /* v170.76: قفل روز بعد از فرستادن گزارش؛ تلاش ناتمام تا ۳ بار دوباره */
     tgDailyTryMark_(p, day);
-    tgDaily();
+    tgDaily(null, true); // tgWatchdog already accounts for the complete execution.
   } catch (e) { tgErr_('tgDailyTick_: ' + e); }
 }
 function tgStatTick_() {
@@ -35841,12 +35850,27 @@ function tgThPush_() {
   if (!pub || !pub.list || !pub.list.length) return 'فهرست خالی';
   var sig = tgHash_(JSON.stringify(pub.list));
   if (!tgThPushDue_(sig, P.getProperty('TH_PUSH_H'), now, lastAt)) return 'بی‌تغییر';
-  var r = ssCampFetch_(TG_TH_WP_PUSH, { at: pub.at, list: pub.list });
+  var accepted;
+  function verifyReceipt(response) {
+    if (accepted !== undefined) return accepted;
+    try {
+      var body = JSON.parse(response.getContentText());
+      accepted = !!body && body.ok === true && body.n === pub.list.length;
+    } catch (e) { accepted = false; }
+    return accepted;
+  }
+  var r = ssCampFetch_(TG_TH_WP_PUSH, { at: pub.at, list: pub.list }, verifyReceipt);
+  if (!r) return 'بدون رمز';
   var code = r.getResponseCode();
-  if (code === 200) { P.setProperty('TH_PUSH_H', sig); P.setProperty('TH_PUSH_AT', String(now)); P.deleteProperty('TH_PUSH_404'); return '200'; }
+  if (code === 200 && verifyReceipt(r)) {
+    P.setProperties({ TH_PUSH_H: sig, TH_PUSH_AT: String(now) });
+    P.deleteProperty('TH_PUSH_404');
+    return '200';
+  }
   if (code === 404) { P.setProperty('TH_PUSH_404', String(now)); return '۴۰۴ (اسنیپت سایت هنوز منتشر نشده)'; }
-  tgErr_('tgThPush_: ' + code + ' ' + String(r.getContentText()).slice(0, 120));
-  return String(code);
+  var reason = code === 200 ? 'رسید نامعتبر وردپرس' : String(code);
+  tgErr_('tgThPush_: ' + reason);
+  return reason;
 }
 function tgThPushDue_(sig, lastSig, now, lastAt) { return sig !== lastSig || now - lastAt >= 60 * 60000; }
 
