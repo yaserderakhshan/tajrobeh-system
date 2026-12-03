@@ -261,14 +261,21 @@ function ciRunDeferred() {
    گزارش: ci 'stats' (در هر دیپلوی در Summary اجرا چاپ می‌شود). */
 function tgRunStat_(fn, t0) {
   if (typeof TG_DRY !== 'undefined' && TG_DRY) return;
+  var lock, acquired = false;
   try {
-    var ms = Date.now() - t0, p = PropertiesService.getScriptProperties();
-    var day = Utilities.formatDate(new Date(), 'Asia/Tehran', 'yyyy-MM-dd'), k = 'RS:' + day, o = {};
+    var ended = new Date(), ms = Math.max(0, ended.getTime() - t0);
+    lock = LockService.getScriptLock();
+    acquired = lock.tryLock(250);
+    if (!acquired) return;
+    var p = PropertiesService.getScriptProperties();
+    var day = Utilities.formatDate(ended, 'Asia/Tehran', 'yyyy-MM-dd'), k = 'RS:' + day, o = {};
     try { o = JSON.parse(p.getProperty(k) || '{}'); } catch (e) { o = {}; }
     var x = o[fn] || [0, 0, 0]; x[0]++; x[1] += ms; if (ms > x[2]) x[2] = ms; o[fn] = x;
+    var first = !o._c;
+    if (first) o._c = 1;
     p.setProperty(k, JSON.stringify(o));
-    if (!o._c) { o._c = 1; p.setProperty(k, JSON.stringify(o)); ciRunStatTrim_(p, day); }
-  } catch (e) {}
+    if (first) ciRunStatTrim_(p, day);
+  } catch (e) {} finally { if (acquired) lock.releaseLock(); }
 }
 function ciRunStatTrim_(p, day) {
   var keys = p.getKeys().filter(function (k) { return k.indexOf('RS:') === 0; }).sort();

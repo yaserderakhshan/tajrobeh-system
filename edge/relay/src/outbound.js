@@ -11,7 +11,11 @@ const STALE_ATTEMPT_MS = 60 * 1000;
 const BOT_TOKEN = /^\d+:[A-Za-z0-9_-]+$/;
 const reply = (data, status) => Response.json(data, {
   status,
-  headers: { 'cache-control': 'no-store' },
+  headers: {
+    'cache-control': 'no-store',
+    ...(status === 429 && data.parameters?.retry_after
+      ? { 'retry-after': String(data.parameters.retry_after) } : {}),
+  },
 });
 
 export async function outboundHealth(request, env) {
@@ -104,7 +108,13 @@ async function forwardTelegram(method, body, env, fetchTelegram) {
       await upstream.body?.cancel();
       return unknown();
     }
-    if (upstream.status === 429) return reply({ ok: false, error_code: 429 }, 429);
+    if (upstream.status === 429) {
+      const rateLimit = await upstream.json().catch(() => null);
+      const retryAfter = Number(rateLimit?.parameters?.retry_after ?? upstream.headers.get('retry-after'));
+      const body = { ok: false, error_code: 429 };
+      if (Number.isSafeInteger(retryAfter) && retryAfter > 0) body.parameters = { retry_after: retryAfter };
+      return reply(body, 429);
+    }
     const result = await upstream.json();
     if (result?.ok === false && Number.isInteger(result.error_code)) {
       if (result.error_code < 400 || result.error_code >= 500 || result.error_code === 408
@@ -132,6 +142,10 @@ export class OutboundReceipts {
       id TEXT PRIMARY KEY, digest TEXT NOT NULL, created INTEGER NOT NULL,
       status INTEGER, receipt TEXT
     )`);
+    const columns = sql.exec('PRAGMA table_info(outbound_receipts)').toArray();
+    if (!columns.some(column => column.name === 'accepted_attempt_ms')) {
+      sql.exec('ALTER TABLE outbound_receipts ADD COLUMN accepted_attempt_ms INTEGER');
+    }
     sql.exec('CREATE INDEX IF NOT EXISTS outbound_receipts_created ON outbound_receipts (created)');
     sql.exec(`CREATE TABLE IF NOT EXISTS outbound_receipt_events (
       created INTEGER NOT NULL, kind TEXT NOT NULL
@@ -155,9 +169,18 @@ export class OutboundReceipts {
       COUNT(*) FILTER (WHERE kind = 'suppressed') AS suppressed_24h,
       COUNT(*) FILTER (WHERE kind = 'rate_limited') AS rate_limited_24h
       FROM outbound_receipt_events WHERE created >= ?`, windowStart).toArray();
+    const [latency] = sql.exec(`WITH ranked AS (
+      SELECT accepted_attempt_ms, COUNT(*) OVER () AS samples,
+        ROW_NUMBER() OVER (ORDER BY accepted_attempt_ms) AS rank
+      FROM outbound_receipts WHERE created >= ? AND accepted_attempt_ms IS NOT NULL
+    )
+    SELECT COUNT(*) AS accepted_attempt_samples_24h,
+      MAX(CASE WHEN rank = (95 * samples + 99) / 100 THEN accepted_attempt_ms END)
+        AS accepted_attempt_p95_ms_24h
+    FROM ranked`, windowStart).toArray();
     const { oldest_started: oldest, ...counts } = receipts;
     return {
-      ...counts, ...events,
+      ...counts, ...events, ...latency,
       oldest_started_age_s: oldest === null ? null : Math.floor((now - oldest) / 1000),
     };
   }
@@ -169,8 +192,16 @@ export class OutboundReceipts {
     const sql = this.storage.sql;
     sql.exec('DELETE FROM outbound_receipts WHERE created < ?', now - RETENTION_MS);
     sql.exec('DELETE FROM outbound_receipt_events WHERE created < ?', now - DAY_MS);
-    const [existing] = sql.exec('SELECT digest, status, receipt FROM outbound_receipts WHERE id = ?', id).toArray();
+    const [existing] = sql.exec('SELECT digest, status, receipt, created FROM outbound_receipts WHERE id = ?', id).toArray();
     const retry = existing?.digest === digest && existing.status === 429;
+    if (retry) {
+      const previous = JSON.parse(existing.receipt);
+      const seconds = previous.parameters?.retry_after;
+      if (Number.isSafeInteger(seconds) && seconds > 0) {
+        const remaining = seconds - Math.floor(Math.max(0, now - existing.created) / 1000);
+        if (remaining > 0) return reply({ ...previous, parameters: { retry_after: remaining } }, 429);
+      }
+    }
     if (existing && !retry) {
       const replay = existing.digest === digest && existing.receipt !== null;
       sql.exec('INSERT INTO outbound_receipt_events (created, kind) VALUES (?, ?)', now, replay ? 'replayed' : 'suppressed');
@@ -185,11 +216,14 @@ export class OutboundReceipts {
       sql.exec('INSERT INTO outbound_receipts (id, digest, created) VALUES (?, ?, ?)', id, digest, now);
     }
     await this.storage.sync();
+    const started = Date.now();
     const response = await forwardTelegram(SEND, body, env, fetchTelegram);
+    const attemptMs = Math.max(0, Date.now() - started);
     const receipt = await response.json();
     const status = receipt?.error_code === 429 ? 429 : response.status;
-    sql.exec('UPDATE outbound_receipts SET status = ?, receipt = ? WHERE id = ?',
-      status, JSON.stringify(receipt), id);
+    sql.exec('UPDATE outbound_receipts SET status = ?, receipt = ?, accepted_attempt_ms = ?, created = ? WHERE id = ?',
+      status, JSON.stringify(receipt), receipt.ok === true ? attemptMs : null,
+      status === 429 ? now + attemptMs : now, id);
     if (status === 429) {
       sql.exec('INSERT INTO outbound_receipt_events (created, kind) VALUES (?, ?)', now, 'rate_limited');
     }

@@ -135,6 +135,7 @@ jobs:
         id: url
         env:
           TG: ${{ secrets.RELAY_TG_SECRET }}
+          OUTBOUND_HEALTH_KEY: ${{ secrets.RELAY_OUTBOUND_KEY }}
         run: |
           SUB=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -r '.result.subdomain')
           URL="https://tajrobeh-relay.$SUB.workers.dev"
@@ -143,6 +144,28 @@ jobs:
             if echo "$H" | jq -e '.pending != null' >/dev/null 2>&1; then
               echo "$H" | jq '{pending, oldest_age_s, recovered_24h, failed_24h, paused, uncertain_pending, gas_receipt_missing_24h, destination_mismatch_24h, last_error}'
               echo "$H" | jq -r '"- رله: در انتظار \(.pending) · قدیمی‌ترین \(.oldest_age_s) ثانیه · برگشته ۲۴ساعته \(.recovered_24h) · ناموفق ۲۴ساعته \(.failed_24h) · توقف \(.paused)"' >> "$GITHUB_STEP_SUMMARY"
+              echo "$H" | jq -r '
+                [(.inbound_latency_24h // [])[]
+                  | select(.target == "bot" or .target == "bridge")
+                  | select([.samples, .enqueue_to_ack_p95_ms, .accepted_attempt_p95_ms] | all(type == "number"))]
+                | if length == 0 then "- دریافت رله: نمونهٔ تأخیر موجود نیست" else
+                    .[] | "- دریافت رله (\(.target)): \(.samples) نمونه · P95 تا پذیرش مقصد \(.enqueue_to_ack_p95_ms) ms · P95 تلاش موفق \(.accepted_attempt_p95_ms) ms"
+                    + (if (.before_accepted_attempt_p95_ms | type) == "number" then
+                         " · P95 پیش از تلاش موفق \(.before_accepted_attempt_p95_ms) ms" else "" end)
+                  end
+              ' | tee -a "$GITHUB_STEP_SUMMARY"
+              if [ -n "$OUTBOUND_HEALTH_KEY" ]; then
+                if outbound=$(curl -fsS --max-time 8 -H "Authorization: Bearer $OUTBOUND_HEALTH_KEY" "$URL/outbound/health"); then
+                  echo "$outbound" | jq -r '
+                    if ([.accepted_attempt_samples_24h, .accepted_attempt_p95_ms_24h] | all(type == "number"))
+                      and .accepted_attempt_samples_24h > 0 then
+                      "- خروجی تلگرام: \(.accepted_attempt_samples_24h) نمونه · P95 پذیرش API \(.accepted_attempt_p95_ms_24h) ms"
+                    else "- خروجی تلگرام: نمونهٔ تأخیر موجود نیست" end
+                  ' | tee -a "$GITHUB_STEP_SUMMARY"
+                else
+                  echo '- سلامت خروجی تلگرام در دسترس نبود.' | tee -a "$GITHUB_STEP_SUMMARY"
+                fi
+              fi
               exit 0
             fi
             sleep 5
