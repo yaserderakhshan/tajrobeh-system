@@ -1636,7 +1636,7 @@ value === 'individual' ? '<label><input id="tjIntakeAdult" type="checkbox"> در
 review.onclick = function () {
 var answers = { service: service.value };
 var chosenResidence = $('tjIntakeResidence').value;
-if (Object.hasOwn(residence, chosenResidence)) answers.residence = chosenResidence;
+if (Object.prototype.hasOwnProperty.call(residence, chosenResidence)) answers.residence = chosenResidence;
 if (!answers.service) { status.textContent = 'نوع درخواست را انتخاب کنید.'; return; }
 if (answers.service === 'couple') answers.attendance = $('tjIntakeAttendance').value || undefined;
 if (answers.service === 'child') {
@@ -1656,7 +1656,7 @@ return;
 var a = r.review.answers;
 var summary = [services[a.service]];
 if (a.attendance) summary.push(attendance[a.attendance]);
-if (Object.hasOwn(residence, a.residence)) summary.push(residence[a.residence]);
+if (Object.prototype.hasOwnProperty.call(residence, a.residence)) summary.push(residence[a.residence]);
 if (a.childAgeBand) summary.push(a.childAgeBand === 'teen' ? 'نوجوان' : 'کودک');
 if (a.guardianConfirmed === true) summary.push('سرپرست قانونی تأیید شد');
 if (a.adultConfirmed === true) summary.push('دریافت‌کننده بزرگسال است');
