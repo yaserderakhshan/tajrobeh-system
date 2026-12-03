@@ -23,7 +23,7 @@ on:
         type: boolean
         default: false
       health_only:
-        description: 'فقط خواندن سلامت صف تولید، بدون انتشار یا تغییر تنظیمات'
+        description: 'فقط خواندن سلامت صف مقصد، بدون انتشار یا تغییر تنظیمات'
         type: boolean
         default: false
 
@@ -206,10 +206,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: استقرار رلهٔ مستقل پایلوت
-        working-directory: edge/relay
+      - name: کنترل تنظیم اجرای پایلوت
         env:
           SET_WEBHOOK: ${{ inputs.set_webhook }}
+        run: |
+          set -euo pipefail
+          if [ "$SET_WEBHOOK" = true ]; then
+            echo '::error::The pilot job never changes a Telegram webhook.'
+            exit 1
+          fi
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo '::error::The telegram-pilot environment lacks Cloudflare credentials.'
+            exit 1
+          fi
+      - name: استقرار رلهٔ مستقل پایلوت
+        if: ${{ !inputs.health_only }}
+        working-directory: edge/relay
+        env:
           PILOT_RELAY_TG_SECRET: ${{ secrets.PILOT_RELAY_TG_SECRET }}
           PILOT_BOT_EXEC_URL: ${{ secrets.PILOT_BOT_EXEC_URL }}
           PILOT_BRIDGE_LINK_ENDPOINT: ${{ secrets.PILOT_BRIDGE_LINK_ENDPOINT }}
@@ -225,14 +238,6 @@ jobs:
           PILOT_MINI_APP_BOT_USERNAME: ${{ vars.PILOT_MINI_APP_BOT_USERNAME }}
         run: |
           set -euo pipefail
-          if [ "$SET_WEBHOOK" = true ]; then
-            echo '::error::The pilot job never changes a Telegram webhook.'
-            exit 1
-          fi
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo '::error::The telegram-pilot environment lacks Cloudflare credentials.'
-            exit 1
-          fi
           file=$(mktemp)
           trap 'rm -f "$file"' EXIT
           node scripts/pilot-bindings.mjs "$file"
