@@ -85,14 +85,14 @@
 ## ۶. خودکار از کد
 
 <!-- AUTO:START (node .github/scripts/bot-map.mjs) -->
-نسخهٔ کد: `v170.168`
+نسخهٔ کد: `v170.169`
 
 ### فایل‌ها (به ترتیب اجرا)
 
 | فایل | خط | تابع |
 |---|---|---|
 | `Code.gs` | ۳۹۸ | ۳۱ |
-| `telegram.gs` | ۳۹۱۲۶ | ۲۰۹۸ |
+| `telegram.gs` | ۳۹۱۳۵ | ۲۰۹۸ |
 | `building.gs` | ۲۰۵۰ | ۱۶۹ |
 | `social.gs` | ۴۸۹ | ۳۳ |
 | `partners.gs` | ۱۹۱۹ | ۱۶۱ |
@@ -120,7 +120,7 @@
 | `leadmodel.gs` | ۸۲۱ | ۴۴ |
 | `comments.gs` | ۱۰۸۰ | ۶۸ |
 | `dq.gs` | ۶۰۳ | ۴۹ |
-| `cfg.gs` | ۲۲۴ | ۱۴ |
+| `cfg.gs` | ۲۲۷ | ۱۴ |
 | `ops.gs` | ۱۱۳۱ | ۱۰۰ |
 | `social_ig.gs` | ۳۲۹ | ۱۴ |
 | `v17013.gs` | ۵۵۷ | ۴۰ |
@@ -159,7 +159,8 @@
 | `biz.gs` | ۱۰۹ | ۱۲ |
 | `prq.gs` | ۶۰۱ | ۴۶ |
 | `hubro.gs` | ۹۲ | ۲۶ |
-| `schoolreg.gs` | ۹۲ | ۷ |
+| `schoolreg.gs` | ۱۰۳ | ۸ |
+| `schoolentry.gs` | ۱۶۳ | ۱۲ |
 
 ### کارهای زمان‌دار
 

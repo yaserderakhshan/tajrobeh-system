@@ -55,3 +55,10 @@ test('network boundary is claimed before submission and a legacy sheet is never 
  assert.throws(()=>old.register(context,id(2)),/isolated_qa_sheet/);
  assert.deepEqual(old.snapshot(),legacy);
 });
+
+test('only one pre-network claim is granted and restart cannot reclaim unknown',()=>{
+ let h=openQaHub();h.register(context,id(2));h.prepare(context,id(2),intent);
+ assert.equal(h.claim(context,id(2),intent.actionId),true);
+ assert.equal(h.claim(context,id(2),intent.actionId),false);
+ h=openQaHub(h.snapshot());assert.equal(h.claim(context,id(2),intent.actionId),false);
+});

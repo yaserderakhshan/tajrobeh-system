@@ -9,13 +9,14 @@ function srContext_(c) {
 function srHub_(sheet, context, localId, create) {
   var key = srContext_(context), header = 'school_bridge_qa_v1';
   if (!sheet || !srUuid_(localId)) throw Error('qa_sheet_and_local_id_required');
-  var lock = LockService.getScriptLock(); if (!lock.tryLock(1000)) throw Error('qa_hub_busy');
+  var lock = (typeof TG_LOCK_HELD !== 'undefined' && TG_LOCK_HELD) ? null : LockService.getScriptLock(); if (lock && !lock.tryLock(1000)) throw Error('qa_hub_busy');
   try {
     if (!sheet.getLastRow()) sheet.appendRow([header]);
     if (sheet.getRange(1, 1).getValue() !== header || sheet.getLastColumn() !== 1) throw Error('isolated_qa_sheet_required');
     var values = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues() : [];
     var found = null;
     values.forEach(function (row, index) {
+      if (!row[0]) return;
       var item = JSON.parse(String(row[0]));
       if (item.localId === localId || item.contextKey === key) {
         if (found || item.localId !== localId || item.contextKey !== key) throw Error('qa_hub_identity_conflict');
@@ -29,19 +30,19 @@ function srHub_(sheet, context, localId, create) {
     var row = sheet.getLastRow();
     if (sheet.getRange(row, 1).getValue() !== JSON.stringify(value)) throw Error('qa_hub_write_unconfirmed');
     return { row: row, value: value };
-  } finally { lock.releaseLock(); }
+  } finally { if (lock) lock.releaseLock(); }
 }
 function srHubUpdate_(sheet, context, localId, mutate) {
   /* Script lock is reentrant only through this owner: read before acquiring, then compare under lock. */
-  var before = srHub_(sheet, context, localId, false), lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) throw Error('qa_hub_busy');
+  var before = srHub_(sheet, context, localId, false), lock = (typeof TG_LOCK_HELD !== 'undefined' && TG_LOCK_HELD) ? null : LockService.getScriptLock();
+  if (lock && !lock.tryLock(1000)) throw Error('qa_hub_busy');
   try {
     if (sheet.getRange(before.row, 1).getValue() !== JSON.stringify(before.value)) throw Error('qa_hub_version_conflict');
     var next = mutate(before.value), raw = JSON.stringify(next);
     sheet.getRange(before.row, 1).setValue(raw); SpreadsheetApp.flush();
     if (sheet.getRange(before.row, 1).getValue() !== raw) throw Error('qa_hub_write_unconfirmed');
     return next;
-  } finally { lock.releaseLock(); }
+  } finally { if (lock) lock.releaseLock(); }
 }
 function srHubPrepare_(sheet, context, localId, intent) {
   if (!intent || srContext_(intent.context) !== srContext_(context) || !srUuid_(intent.actionId) ||
@@ -88,4 +89,14 @@ function srHubObserve_(sheet, context, localId, review) {
     v.observedCurrent = { registrationId: c.registrationId || null, version: c.version, status: c.status, channel: c.channel || null };
     return v;
   });
+}
+/* One durable claim across concurrent callback executions. Unknown is never claimed again. */
+function srHubClaim_(sheet, context, localId, actionId) {
+  var claimed = false;
+  srHubUpdate_(sheet, context, localId, function (v) {
+    if (!v.action || v.action.id !== actionId) throw Error('qa_action_not_current');
+    if (v.action.state === 'prepared') { v.action.state = 'unknown'; claimed = true; }
+    return v;
+  });
+  return claimed;
 }
