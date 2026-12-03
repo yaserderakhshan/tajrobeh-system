@@ -113,7 +113,7 @@
 | `magseo.gs` | ۶۱۶ | ۴۴ |
 | `panel.gs` | ۲۰۹ | ۱۹ |
 | `secrets.gs` | ۱۹۵ | ۱۱ |
-| `bridge.gs` | ۱۳۳۰ | ۹۷ |
+| `bridge.gs` | ۱۳۴۲ | ۹۸ |
 | `login.gs` | ۷۴۳ | ۴۱ |
 | `wink.gs` | ۱۷۹ | ۱۱ |
 | `stuck.gs` | ۵۰۹ | ۳۳ |

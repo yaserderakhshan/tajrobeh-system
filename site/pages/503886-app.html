@@ -1648,6 +1648,20 @@ if ($('tjIntakeAdult').checked) answers.adultConfirmed = true;
 }
 review.disabled = true;
 call('need.review', { revision: 0, answers: answers }).then(function (r) {
+if (r) {
+if (r.ok) {
+if (r.receipt) {
+status.textContent = 'پاسخ‌های قبلی این درخواست ثبت شده‌اند.';
+return;
+}
+}
+if (r.error === 'unknown') {
+status.textContent = 'نتیجهٔ ثبت قبلی هنوز مشخص نیست. دوباره وضعیت را بررسی کنید.';
+review.textContent = 'بررسی وضعیت ثبت';
+review.disabled = false;
+return;
+}
+}
 if (!r || !r.ok || !r.review) {
 status.textContent = 'پیش‌نمایش در دسترس نیست. پس از تأیید درخواست و پیوند حساب دوباره تلاش کنید.';
 review.disabled = false;

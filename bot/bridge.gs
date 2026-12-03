@@ -488,6 +488,14 @@ function brStructuredIntakeClaim_(chat, preview) {
   } finally { lock.releaseLock(); }
 }
 
+function brStructuredIntakeSaved_(chat, origin, target) {
+  try {
+    var intent = JSON.parse(PropertiesService.getScriptProperties().getProperty('BR_STRUCTURED_INTAKE_QA:' + chat) || 'null');
+    return intent && intent.origin === origin && intent.requestId === target.requestId &&
+      intent.sourceLeadCode === target.sourceLeadCode ? intent : null;
+  } catch (e) { return null; }
+}
+
 function brStructuredIntakeAllowed_(chat) {
   return !!brPilotOrigin_() &&
     String(cfg_('BRIDGE_STRUCTURED_INTAKE_QA_CHATS', '') || '').split(/[,\s]+/).includes(String(chat));
@@ -502,6 +510,11 @@ function brStructuredIntakeApi_(p, confirm) {
   if (!target) return { ok: false, error: 'missing_request' };
   var cacheKey = 'bsi:';
   if (!confirm) {
+    var previous = brStructuredIntakeSaved_(chat, origin, target);
+    if (previous && previous.expectedRevision === p.revision) {
+      var readback = brStructuredIntakeReadReceipt_(chat, previous);
+      return readback ? { ok: true, receipt: readback } : { ok: false, error: 'unknown' };
+    }
     var a = p.answers || {}, answers = { service: a.service };
     if (a.service === 'couple') answers.attendance = a.attendance;
     if (a.service === 'child') { answers.childAgeBand = a.childAgeBand; answers.guardianConfirmed = a.guardianConfirmed; }
@@ -517,9 +530,8 @@ function brStructuredIntakeApi_(p, confirm) {
   }
   if (p.confirmed !== true) return { ok: false, error: 'confirmation_required' };
   try {
-    var intent = JSON.parse(PropertiesService.getScriptProperties().getProperty('BR_STRUCTURED_INTAKE_QA:' + chat) || 'null');
-    if (intent && intent.origin === origin && intent.requestId === target.requestId &&
-        intent.sourceLeadCode === target.sourceLeadCode && intent.actionId === p.actionId) {
+    var intent = brStructuredIntakeSaved_(chat, origin, target);
+    if (intent && intent.actionId === p.actionId) {
       var readback = brStructuredIntakeReadReceipt_(chat, intent);
       return readback ? { ok: true, receipt: readback } : { ok: false, error: 'unknown' };
     }
