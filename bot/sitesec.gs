@@ -174,7 +174,7 @@ function ssRotList_(k, curOverride) {
 /* فرستادن به سایت با رمز کمپین؛ null یعنی رمزی نیست. پاسخ ۴۰۱/۴۰۳ رمز تازه خطا ثبت نمی‌کند، فقط با رمز فعلی دوباره می‌رود */
 var SS_CAMP_PROP = 'CP_WP_SECRET';
 function ssCampHas_() { return !!(ssRotGet_(SS_CAMP_PROP) || ssRotGet_(SS_CAMP_PROP + '_NEXT')); }
-function ssCampFetch_(url, body) {
+function ssCampFetch_(url, body, acceptReceipt) {
   var cur = ssRotGet_(SS_CAMP_PROP), nx = ssRotGet_(SS_CAMP_PROP + '_NEXT');
   if (!cur && !nx) return null;
   function go(sec) {
@@ -183,7 +183,10 @@ function ssCampFetch_(url, body) {
   }
   if (nx && nx !== cur) {
     var r = go(nx), c = r.getResponseCode();
-    if (c === 200) { ssRotPromote_(SS_CAMP_PROP); return r; }
+    if (c === 200) {
+      if (!acceptReceipt || acceptReceipt(r)) ssRotPromote_(SS_CAMP_PROP);
+      return r;
+    }
     if ((c !== 401 && c !== 403) || !cur) return r;
   }
   return go(cur);
