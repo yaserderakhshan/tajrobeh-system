@@ -91,7 +91,7 @@ function sqliteStorage() {
   return {
     sql: { exec(query, ...args) {
       const statement = db.prepare(query);
-      if (query.startsWith('SELECT')) return { toArray: () => statement.all(...args) };
+      if (/^(SELECT|PRAGMA|WITH)\b/.test(query)) return { toArray: () => statement.all(...args) };
       statement.run(...args);
       return { toArray: () => [] };
     } },
@@ -123,7 +123,7 @@ test('outbound health is private, uncached and served by the outbound ledger', a
   assert.deepEqual(await response.json(), {
     receipt_required: true,
     accepted_24h: 0, rejected_24h: 0, unknown_24h: 0, in_progress_24h: 0, stale_started_24h: 0,
-    replayed_24h: 0, suppressed_24h: 0, rate_limited_24h: 0, oldest_started_age_s: null,
+    replayed_24h: 0, suppressed_24h: 0, rate_limited_24h: 0, accepted_attempt_samples_24h: 0, accepted_attempt_p95_ms_24h: null, oldest_started_age_s: null,
   });
 });
 
@@ -222,11 +222,63 @@ test('outbound health separates outcomes, replay events and unfinished attempts 
   }, now);
   await started;
   assert.equal(ledger.health(now).in_progress_24h, 1);
-  assert.deepEqual(ledger.health(now + 61_000), {
+  const { accepted_attempt_p95_ms_24h: latency, ...health } = ledger.health(now + 61_000);
+  assert.ok(Number.isInteger(latency) && latency >= 0);
+  assert.deepEqual(health, {
+    accepted_attempt_samples_24h: 1,
     accepted_24h: 1, rejected_24h: 1, unknown_24h: 1, in_progress_24h: 0, stale_started_24h: 1,
     replayed_24h: 1, suppressed_24h: 1, rate_limited_24h: 1, oldest_started_age_s: 61,
   });
   finish(Response.json(upstreamReceipt));
   await pending;
   assert.equal(ledger.health(now + 61_000).accepted_24h, 2);
+  assert.equal(ledger.health(now + 61_000).accepted_attempt_samples_24h, 2);
+});
+
+test('Telegram retry_after survives ledger restart and prevents an early network retry', async () => {
+  const storage = sqliteStorage();
+  const id = 'e'.repeat(32);
+  const body = JSON.stringify(payload);
+  const started = Date.now();
+  const rateLimited = await new OutboundReceipts(storage).send(id, body, env,
+    () => Response.json({ ok: false, error_code: 429, parameters: { retry_after: 12 } }, { status: 429 }),
+    started);
+  assert.equal(rateLimited.status, 429);
+  assert.equal(rateLimited.headers.get('retry-after'), '12');
+  assert.equal((await rateLimited.json()).parameters.retry_after, 12);
+  const restarted = new OutboundReceipts(storage);
+  const early = await restarted.send(id, body, env, () => assert.fail('early network retry'), started + 3000);
+  assert.equal(early.status, 429);
+  const remaining = (await early.json()).parameters.retry_after;
+  assert.ok(remaining >= 9 && remaining <= 12);
+  assert.equal(early.headers.get('retry-after'), String(remaining));
+  const due = await restarted.send(id, body, env, () => Response.json(upstreamReceipt), started + 20_000);
+  assert.equal((await due.json()).ok, true);
+});
+
+test('upgrading a legacy receipt ledger preserves accepted receipts without inventing latency samples', async () => {
+  const storage = sqliteStorage();
+  storage.sql.exec(`CREATE TABLE outbound_receipts (
+    id TEXT PRIMARY KEY, digest TEXT NOT NULL, created INTEGER NOT NULL,
+    status INTEGER, receipt TEXT
+  )`);
+  const body = JSON.stringify(payload);
+  const { sha256Hex } = await import('../src/core.js');
+  const id = 'f'.repeat(32);
+  const now = Date.now();
+  storage.sql.exec('INSERT INTO outbound_receipts VALUES (?, ?, ?, ?, ?)',
+    id, await sha256Hex(body), now, 200, JSON.stringify(upstreamReceipt));
+  const upgraded = new OutboundReceipts(storage);
+  let emitted = 0;
+  const result = await upgraded.send(id, body, env, () => {
+    emitted++;
+    return Response.json(upstreamReceipt);
+  }, now);
+  assert.deepEqual(await result.json(), upstreamReceipt);
+  assert.equal(emitted, 0);
+  assert.equal(upgraded.health(now).accepted_24h, 1);
+  assert.equal(upgraded.health(now).accepted_attempt_samples_24h, 0);
+  assert.equal(upgraded.health(now).accepted_attempt_p95_ms_24h, null);
+  const restarted = new OutboundReceipts(storage);
+  assert.equal(restarted.health(now).replayed_24h, 1);
 });
