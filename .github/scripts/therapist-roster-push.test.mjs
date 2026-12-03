@@ -60,3 +60,26 @@ test('only the exact WordPress roster receipt advances freshness and promotes th
     { component: 'therapist-roster-push', result: 'receipt-verified', http: 200 },
   ])
 })
+
+test('a scheduler tick just before the roster deadline leaves the next tick available', () => {
+  const { ctx } = loadBot(root)
+  const start = Date.UTC(2026, 11, 3, 10)
+  ctx.TG_DRY = true
+  ctx.TG_MEM = {
+    'bgp:BG_CP_ACTIVE': '0',
+    'v16810:BG_TH_AT': String(start),
+    'v16810:TH_PUSH_AT': String(start + 350),
+  }
+  ctx.bgOk_ = () => true
+  function runsRosterAfter(elapsed) {
+    ctx.TG_MEM['v16810:now'] = String(start + elapsed)
+    ctx.TG_MEM['v16810:calls'] = []
+    ctx.tgTick5({})
+    return ctx.TG_MEM['v16810:calls'].includes('tgThPush_')
+  }
+
+  assert.equal(runsRosterAfter(59.75 * 60000), false)
+  assert.equal(runsRosterAfter(60 * 60000), false)
+  assert.equal(runsRosterAfter(64.75 * 60000), true)
+  assert.equal(runsRosterAfter(69.75 * 60000), false)
+})
