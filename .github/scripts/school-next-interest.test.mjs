@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { loadBot } from './gas-local.mjs';
 
 const origin = 'https://bridge.example.test';
-const secret = 'synthetic-only-school-interest';
+const secret = 'fixture';
 const availabilityPath = '/api/v2/public/school/course-funnels/lacan-qa/availability';
 const interestPath = '/api/v2/school/bot/course-funnel-next-interest';
 const state = {
