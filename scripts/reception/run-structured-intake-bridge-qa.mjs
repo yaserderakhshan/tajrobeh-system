@@ -32,7 +32,9 @@ function run() {
   const chat = Number(BRIDGE_QA_CHAT)
   const revision = Number(BRIDGE_QA_REVISION)
   assert.ok(baseUrl && key && Number.isSafeInteger(chat) && chat > 0)
-  const { ctx } = loadBot(fileURLToPath(new URL('../../bot', import.meta.url)))
+  const bot = loadBot(fileURLToPath(new URL('../../bot', import.meta.url)))
+  assert.deepEqual(bot.loadErrors, [])
+  const { ctx } = bot
   const target = { sourceLeadCode: BRIDGE_QA_SOURCE_LEAD, requestId: BRIDGE_QA_REQUEST }
   assert.ok(ctx.brStructuredIntakeValid_(chat, { ...target, actionId: BRIDGE_QA_REQUEST, expectedRevision: revision }))
   ctx.TG_DRY = true
@@ -40,6 +42,8 @@ function run() {
   ctx.brPilotOrigin_ = () => pilot
   ctx.cfg_ = () => String(chat)
   ctx.brHandoffSecret_ = () => key
+  ctx.Utilities.newBlob = raw => ({ getBytes: () => Buffer.from(raw) })
+  ctx.tgLock_ = () => ({ tryLock: () => true, releaseLock() {} })
   ctx.tgApiWho_ = () => ({ chat })
   ctx.brLeadHandoffState_ = () => ({ ...target })
   const properties = new Map()
@@ -69,7 +73,7 @@ function run() {
   assert.equal(first.ok, true, JSON.stringify(calls))
   // Advance the clock before the same signed body is read again.
   const after = Date.now() + 1500
-  ctx.Date.now = () => after
+  bot.run('Date.now = () => ' + after)
   ctx.TG_MEM = {}
   const replay = ctx.brStructuredIntakeApi_(confirmation, true)
   assert.equal(replay.ok, true, JSON.stringify(calls))
