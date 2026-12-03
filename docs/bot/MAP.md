@@ -92,7 +92,7 @@
 | فایل | خط | تابع |
 |---|---|---|
 | `Code.gs` | ۳۹۸ | ۳۱ |
-| `telegram.gs` | ۳۹۱۳۵ | ۲۰۹۹ |
+| `telegram.gs` | ۳۹۱۳۷ | ۲۰۹۹ |
 | `building.gs` | ۲۰۵۰ | ۱۶۹ |
 | `social.gs` | ۴۸۹ | ۳۳ |
 | `partners.gs` | ۱۹۱۹ | ۱۶۱ |
@@ -113,7 +113,7 @@
 | `magseo.gs` | ۶۱۶ | ۴۴ |
 | `panel.gs` | ۲۰۹ | ۱۹ |
 | `secrets.gs` | ۱۹۵ | ۱۱ |
-| `bridge.gs` | ۱۲۶۴ | ۹۴ |
+| `bridge.gs` | ۱۳۱۷ | ۹۶ |
 | `login.gs` | ۷۴۳ | ۴۱ |
 | `wink.gs` | ۱۷۹ | ۱۱ |
 | `stuck.gs` | ۵۰۹ | ۳۳ |

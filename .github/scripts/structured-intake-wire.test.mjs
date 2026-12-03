@@ -72,3 +72,32 @@ test('structured intake requires the verified receipt for the same lead row and 
   assert.equal(ctx.brLeadHandoffReady_(chat), true)
   assert.equal(ctx.brLeadHandoffState_(chat, true), null)
 })
+
+test('repeated confirmation uses the stored action and never issues a second record', () => {
+  const { ctx } = loadBot(root)
+  const props = new Map()
+  const calls = []
+  ctx.TG_DRY = true
+  ctx.TG_MEM = {}
+  ctx.cfg_ = () => String(chat)
+  ctx.tgApiWho_ = () => ({ chat })
+  ctx.brPilotOrigin_ = () => origin
+  ctx.brLeadHandoffState_ = () => ({ sourceLeadCode: edit.sourceLeadCode, requestId: edit.requestId })
+  ctx.Utilities.getUuid = () => edit.actionId
+  ctx.tgLock_ = () => ({ tryLock: () => true, releaseLock() {} })
+  ctx.PropertiesService = { getScriptProperties: () => ({
+    getProperty: key => props.get(key), setProperty: (key, value) => props.set(key, value),
+  }) }
+  ctx.brStructuredIntakeHttp_ = (kind, body) => {
+    calls.push(kind)
+    if (kind === 'preview') return { value: { ...identity, answers: body.edit.answers, revision: 3, reviewToken: 'SYNTHETIC_PROOF' } }
+    return kind === 'record' ? null : { value: receipt }
+  }
+  assert.equal(ctx.brStructuredIntakeApi_({ revision: 3, answers: edit.answers }, false).ok, true)
+  assert.equal(ctx.brStructuredIntakeApi_({ actionId: edit.actionId }, true).ok, false)
+  const confirmation = { actionId: edit.actionId, confirmed: true }
+  assert.equal(ctx.brStructuredIntakeApi_(confirmation, true).receipt.actionId, edit.actionId)
+  assert.equal(ctx.brStructuredIntakeApi_(confirmation, true).receipt.actionId, edit.actionId)
+  assert.deepEqual(calls, ['preview', 'record', 'receipt', 'receipt'])
+  assert.doesNotMatch([...props.values()][0], /answers|reviewToken|SYNTHETIC_PROOF/)
+})

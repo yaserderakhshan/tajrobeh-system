@@ -470,6 +470,59 @@ function brStructuredIntakeReadReceipt_(chat, edit) {
   }), edit);
 }
 
+function brStructuredIntakeClaim_(chat, preview) {
+  var edit = JSON.parse(preview.edit), key = 'BR_STRUCTURED_INTAKE_QA:' + chat;
+  var lock = tgLock_();
+  if (!lock.tryLock(250)) return null;
+  try {
+    var properties = PropertiesService.getScriptProperties();
+    var saved = JSON.parse(properties.getProperty(key) || 'null');
+    if (saved && saved.origin === preview.origin && saved.requestId === edit.requestId &&
+        saved.expectedRevision === edit.expectedRevision) return { edit: saved, submit: false };
+    var intent = { origin: preview.origin, requestId: edit.requestId, sourceLeadCode: edit.sourceLeadCode,
+      actionId: edit.actionId, expectedRevision: edit.expectedRevision };
+    properties.setProperty(key, JSON.stringify(intent));
+    return { edit: intent, submit: true };
+  } finally { lock.releaseLock(); }
+}
+
+/* The linked account is taken from Telegram initData, and the request from its accepted lead row. */
+function brStructuredIntakeApi_(p, confirm) {
+  var who = tgApiWho_(p), origin = brPilotOrigin_();
+  var allowed = String(cfg_('BRIDGE_STRUCTURED_INTAKE_QA_CHATS', '') || '').split(/[,\s]+/);
+  var chat = who && Number(who.chat);
+  if (!origin || !who || !allowed.includes(String(chat))) return { ok: false, error: 'unavailable' };
+  var target = brLeadHandoffState_(chat, true);
+  if (!target) return { ok: false, error: 'missing_request' };
+  var cacheKey = 'bsi:';
+  if (!confirm) {
+    var a = p.answers || {}, answers = { service: a.service };
+    if (a.service === 'couple') answers.attendance = a.attendance;
+    if (a.service === 'child') { answers.childAgeBand = a.childAgeBand; answers.guardianConfirmed = a.guardianConfirmed; }
+    if (a.service === 'individual') answers.adultConfirmed = a.adultConfirmed;
+    answers.residence = a.residence;
+    if (!['couple', 'child', 'individual'].includes(answers.service)) return { ok: false, error: 'invalid_answers' };
+    var edit = Object.assign(target, { actionId: Utilities.getUuid(), expectedRevision: p.revision, answers: answers });
+    var preview = brStructuredIntakePreview_(chat, edit);
+    if (!preview) return { ok: false, error: 'review_unavailable' };
+    preview.reviewedAt = Date.now();
+    tgSetVal_(cacheKey, chat, JSON.stringify(preview));
+    return { ok: true, review: { actionId: edit.actionId, revision: edit.expectedRevision, answers: preview.review.answers } };
+  }
+  if (p.confirmed !== true) return { ok: false, error: 'confirmation_required' };
+  try {
+    var saved = JSON.parse(tgGetVal_(cacheKey, chat) || 'null');
+    if (!saved || saved.origin !== origin || saved.chatId !== chat || saved.review.actionId !== p.actionId ||
+        saved.review.requestId !== target.requestId || JSON.parse(saved.edit).sourceLeadCode !== target.sourceLeadCode ||
+        Date.now() - saved.reviewedAt >= 5 * 60000) return { ok: false, error: 'review_expired' };
+    var claim = brStructuredIntakeClaim_(chat, saved);
+    if (!claim) return { ok: false, error: 'busy' };
+    var receipt = claim.submit ? brStructuredIntakeRecord_(chat, saved, true) : null;
+    if (!receipt) receipt = brStructuredIntakeReadReceipt_(chat, claim.edit);
+    return receipt ? { ok: true, receipt: receipt } : { ok: false, error: 'unknown' };
+  } catch (e) { return { ok: false, error: 'unknown' }; }
+}
+
 function brLeadDeliveryState_(value) {
   var parts = /^منتظر بریج\|(\d+)\|(\d+)(?:\|[a-zA-Z0-9-]+)?$/.exec(String(value || ''));
   return parts ? { due: Number(parts[1]), attempts: Number(parts[2]) } : null;

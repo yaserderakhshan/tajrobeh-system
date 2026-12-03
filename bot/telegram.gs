@@ -8044,6 +8044,8 @@ function tgApiRoute_(p) {
     else if (api === 'desk.duty') out = tgApiGuard_(p, 'پذیرش') || tgApiT_(p, 'پذیرش', TG_DUTY_BTN);
     else if (api === 'match') out = tgApiMatch_(p);
     else if (api === 'need') out = tgApiNeed_(p);
+    else if (api === 'need.review') out = brStructuredIntakeApi_(p, false);
+    else if (api === 'need.confirm') out = brStructuredIntakeApi_(p, true);
     else if (api === 'rm') out = tgApiRm_(p);
     else if (api === 'rm.act') out = tgApiRmAct_(p);
     else if (api === 'ev') out = tgApiEv_(p);
