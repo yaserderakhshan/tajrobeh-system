@@ -94,7 +94,7 @@ test('an HTTP success with a receipt for another action, campaign or channel sta
 });
 
 test('private QA Telegram start previews; only the same active button posts or retries', () => {
-  const { ctx, writes, setReceipt } = setup();
+  const { ctx, writes, setAvailability, setReceipt } = setup();
   ctx.TG_OUTBOX = [];
   const message = {
     message_id: 1, chat: { id: 901, type: 'private' },
@@ -114,15 +114,21 @@ test('private QA Telegram start previews; only the same active button posts or r
   ctx.tgHandle({ update_id: 3, callback_query: { ...callback, from: { id: 902 } } });
   ctx.tgHandle({ update_id: 4, callback_query: { ...callback, message: { ...message, date: 0 } } });
   assert.equal(writes.length, 0);
+  ctx.TG_CFG_.BRIDGE_SCHOOL_INTEREST_QA_SLUG = 'other-qa';
+  ctx.tgHandle({ update_id: 9, callback_query: { ...callback } });
+  assert.equal(writes.length, 0);
+  ctx.TG_CFG_.BRIDGE_SCHOOL_INTEREST_QA_SLUG = 'lacan-qa';
   setReceipt(null);
   ctx.tgHandle({ update_id: 5, callback_query: { ...callback } });
   assert.equal(writes.length, 1);
   assert.ok(ctx.TG_OUTBOX.some(row => /هنوز تأیید نشده/.test(row.text)));
+  setAvailability({ ...state, nextInterestId: receipt.interestId });
   setReceipt(body => ({ ...receipt, actionId: body.actionId }));
   ctx.tgHandle({ update_id: 6, callback_query: { ...callback } });
   assert.equal(writes.length, 2);
   assert.equal(writes[1].actionId, writes[0].actionId);
   assert.notEqual(writes[1].requestId, writes[0].requestId);
+  assert.equal(writes[1].nextInterestId, state.nextInterestId);
   assert.ok(ctx.TG_OUTBOX.some(row => String(row.text).includes(receipt.interestId)));
   ctx.tgHandle({ update_id: 7, message });
   ctx.tgHandle({ update_id: 8, callback_query: { ...callback } });

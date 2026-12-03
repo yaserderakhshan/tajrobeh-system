@@ -212,19 +212,23 @@ function brSchoolInterestAvailability_(slug) {
     return { slug: slug, campaignId: state.campaignId, nextInterestId: state.nextInterestId };
   } catch (e) { return null; }
 }
-function brSchoolInterestRecord_(chat, expected, actionId) {
+function brSchoolInterestRecord_(chat, expected, actionId, replay) {
   var origin = brPilotOrigin_(), secret = brHandoffSecret_();
   chat = String(chat);
   if (!origin || !secret || !/^[1-9][0-9]{0,15}$/.test(chat) || !brSchoolInterestId_(actionId) ||
-      !expected || !brSchoolInterestId_(expected.campaignId) || !brSchoolInterestId_(expected.nextInterestId)) {
+      !expected || typeof expected.slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(expected.slug) ||
+      !brSchoolInterestId_(expected.campaignId) || !brSchoolInterestId_(expected.nextInterestId)) {
     return { state: 'unavailable' };
   }
-  var current = brSchoolInterestAvailability_(expected.slug);
-  if (!current || current.campaignId !== expected.campaignId || current.nextInterestId !== expected.nextInterestId) {
-    return { state: 'unavailable' };
+  if (!replay) {
+    var current = brSchoolInterestAvailability_(expected.slug);
+    if (!current || current.campaignId !== expected.campaignId || current.nextInterestId !== expected.nextInterestId) {
+      return { state: 'unavailable' };
+    }
   }
-  var body = JSON.stringify({ slug: current.slug, chatId: chat, actionId: actionId,
-    requestId: Utilities.getUuid(), nextInterestId: current.nextInterestId });
+  // Bridge resolves a recorded action before checking the current destination. Recover that receipt after remapping.
+  var body = JSON.stringify({ slug: expected.slug, chatId: chat, actionId: actionId,
+    requestId: Utilities.getUuid(), nextInterestId: expected.nextInterestId });
   var ts = String(Math.floor(Date.now() / 1000));
   try {
     var response = UrlFetchApp.fetch(origin + '/api/v2/school/bot/course-funnel-next-interest', {
@@ -235,7 +239,7 @@ function brSchoolInterestRecord_(chat, expected, actionId) {
     if (response.getResponseCode() === 200) {
       var receipt = JSON.parse(response.getContentText());
       if (receipt && receipt.actionId === actionId && receipt.channel === 'Telegram' &&
-          receipt.closedCampaignId === current.campaignId && receipt.nextInterestId === current.nextInterestId &&
+          receipt.closedCampaignId === expected.campaignId && receipt.nextInterestId === expected.nextInterestId &&
           brSchoolInterestId_(receipt.interestId) && typeof receipt.capturedAtUtc === 'string' &&
           !isNaN(Date.parse(receipt.capturedAtUtc))) return { state: 'recorded', receipt: receipt };
     }
@@ -272,16 +276,21 @@ function brSchoolInterestStart_(message) {
 function brSchoolInterestCallback_(query) {
   var data = String(query.data || '');
   if (data.indexOf('nxi:') !== 0) return false;
-  var message = query.message;
+  var message = query.message, slug = String(cfg_('BRIDGE_SCHOOL_INTEREST_QA_SLUG', ''));
   if (!message || message.date === 0 || !message.chat ||
-      !brSchoolInterestPilot_(message, query.from, String(cfg_('BRIDGE_SCHOOL_INTEREST_QA_SLUG', '')))) return true;
+      !brSchoolInterestPilot_(message, query.from, slug)) return true;
   var chat = message.chat.id, actionId = data.slice(4), pending;
   try { pending = JSON.parse(tgGetVal_('nxi:', chat)); } catch (e) {}
-  if (!pending || pending.actionId !== actionId || pending.origin !== brPilotOrigin_()) {
+  if (!pending || pending.actionId !== actionId || pending.origin !== brPilotOrigin_() ||
+      !pending.expected || pending.expected.slug !== slug) {
     tgSend_(chat, 'این دکمه منقضی شده. پیوند پیش‌ثبت‌نام را دوباره باز کنید.');
     return true;
   }
-  var result = brSchoolInterestRecord_(chat, pending.expected, actionId);
+  var result = brSchoolInterestRecord_(chat, pending.expected, actionId, pending.replay === true);
+  if (!pending.replay && result.state !== 'unavailable') {
+    pending.replay = true;
+    tgSetVal_('nxi:', chat, JSON.stringify(pending));
+  }
   if (result.state === 'recorded') {
     tgSend_(chat, 'درخواست دورهٔ بعد ثبت شد.\nکد پیگیری ' + result.receipt.interestId);
   } else if (result.state === 'unavailable') {
