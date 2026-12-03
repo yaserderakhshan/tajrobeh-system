@@ -1616,10 +1616,13 @@ main('', null);
 function structuredIntake(w) {
 var services = { individual: 'فردی', couple: 'زوج', child: 'کودک یا نوجوان' };
 var attendance = { both: 'هر دو نفر', one_first: 'ابتدا یک نفر', not_sure: 'هنوز مشخص نیست' };
+var residence = { domestic: 'داخل ایران', abroad: 'خارج از ایران' };
 w.innerHTML = '<h1>پاسخ‌های پذیرش</h1><label for="tjIntakeService">نوع درخواست</label>' +
 '<select id="tjIntakeService" class="tjin"><option value="">انتخاب کنید</option>' +
 '<option value="individual">فردی</option><option value="couple">زوج</option><option value="child">کودک یا نوجوان</option></select>' +
-'<div id="tjIntakeDetails"></div><button id="tjIntakeReview" class="btn" type="button">پیش‌نمایش پاسخ‌ها</button>' +
+'<div id="tjIntakeDetails"></div><label for="tjIntakeResidence">محل اقامت</label>' +
+'<select id="tjIntakeResidence" class="tjin"><option value="">هنوز مشخص نکرده‌ام</option><option value="domestic">داخل ایران</option><option value="abroad">خارج از ایران</option></select>' +
+'<button id="tjIntakeReview" class="btn" type="button">پیش‌نمایش پاسخ‌ها</button>' +
 '<p id="tjIntakeStatus" role="status"></p><button class="btn ghost" id="tjIntakeHome" type="button">برگشت به خانه</button>';
 var service = $('tjIntakeService'), details = $('tjIntakeDetails'), review = $('tjIntakeReview'), status = $('tjIntakeStatus');
 $('tjIntakeHome').onclick = function () { reset(home); };
@@ -1632,6 +1635,8 @@ value === 'individual' ? '<label><input id="tjIntakeAdult" type="checkbox"> در
 };
 review.onclick = function () {
 var answers = { service: service.value };
+var chosenResidence = $('tjIntakeResidence').value;
+if (Object.hasOwn(residence, chosenResidence)) answers.residence = chosenResidence;
 if (!answers.service) { status.textContent = 'نوع درخواست را انتخاب کنید.'; return; }
 if (answers.service === 'couple') answers.attendance = $('tjIntakeAttendance').value || undefined;
 if (answers.service === 'child') {
@@ -1651,6 +1656,7 @@ return;
 var a = r.review.answers;
 var summary = [services[a.service]];
 if (a.attendance) summary.push(attendance[a.attendance]);
+if (Object.hasOwn(residence, a.residence)) summary.push(residence[a.residence]);
 if (a.childAgeBand) summary.push(a.childAgeBand === 'teen' ? 'نوجوان' : 'کودک');
 if (a.guardianConfirmed === true) summary.push('سرپرست قانونی تأیید شد');
 if (a.adultConfirmed === true) summary.push('دریافت‌کننده بزرگسال است');

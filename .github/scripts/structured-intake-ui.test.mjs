@@ -23,9 +23,11 @@ test('Mini App shows the reviewed branch and reuses the same confirmation after 
   elt('tjIntakeService').value = 'couple'
   elt('tjIntakeService').onchange()
   elt('tjIntakeAttendance').value = 'one_first'
+  elt('tjIntakeResidence').value = 'abroad'
   elt('tjIntakeReview').onclick()
   await flush()
-  assert.match(panel.innerHTML, /زوج.*ابتدا یک نفر/)
+  assert.match(panel.innerHTML, /زوج.*ابتدا یک نفر.*خارج از ایران/)
+  assert.equal(requests[0].body.answers.residence, 'abroad')
   assert.equal(requests.length, 1)
   elt('tjIntakeConfirm').onclick()
   await flush()
