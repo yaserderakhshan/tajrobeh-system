@@ -2325,6 +2325,7 @@ function tgHandle(update, requireReceipt) {
       update.callback_query._ans = 1;
       try { tgApi_('answerCallbackQuery', { callback_query_id: update.callback_query.id }); } catch (eAq) {}
     }
+    if (update.callback_query && !tgCallbackHasChat_(update.callback_query)) return;
     TG_CUR = '';
     if (!TG_DRY) TG_OUT_BUF = [];   /* v162: دفتر خروجی آخر کار یک‌جا نوشته می‌شود */
     tgSeen_(update);
@@ -4646,8 +4647,16 @@ function crTests() {
 
 try { if (TG_SUITES.every(function (s) { return s[1] !== 'crTests'; })) TG_SUITES.splice(TG_SUITES.length - 1, 0, ['لیدهای بحران قدیمی و 🆘 (v170.23.20)', 'crTests']); } catch (eCr) {}
 
+/* Bot API 10.5 can supply only inline_message_id. Legacy actions require an accessible chat message. */
+function tgCallbackHasChat_(cq) {
+  return Boolean(cq && cq.from && cq.message && cq.message.date !== 0 &&
+    cq.message.chat && cq.message.chat.id);
+}
+
 function tgOnCallback_(cq) {
+  if (!cq) return;
   if (cq.id && !cq._ans) { cq._ans = 1; tgApi_('answerCallbackQuery', { callback_query_id: cq.id }); }
+  if (!tgCallbackHasChat_(cq)) return;
   const chat  = cq.message.chat.id;
   const name  = [cq.from.first_name, cq.from.last_name].filter(String).join(' ').trim() || 'بدون نام';
   const uname = cq.from.username ? '@' + cq.from.username : '';
@@ -11080,7 +11089,7 @@ function tgDayChart() {
 
 /* ---------- یک بار در روز ---------- */
 
-function tgDaily(e) {
+function tgDaily(e, countedByWatchdog) {
   if (ciPaused_(e, 'tgDaily', 'defer')) return;
   /* v170.76: قفل روز (TG_DAILY_DAY) فقط بعد از فرستادن گزارش. پیش از این اول کار گذاشته می‌شد و اجرایی که در سقف ۶ دقیقه
      کشته می‌شد جلوی اجرای دوبارهٔ نگهبان (tgDailyTick_) را هم می‌گرفت. شروع هر تلاش در TG_DAILY_TRY (روز|شمار|زمان). */
@@ -11109,7 +11118,7 @@ function tgDaily(e) {
   if (Date.now() - TG_DAILY_T0 > TG_DAILY_EXTRA_MS) { try { if (pd) pd.setProperty('TG_DAILY_EXTRA', dd); } catch (eX) {} }
   else tgDailyExtra_();
   return sent ? txt : 'هیچ ناظری با chat_id ثبت نشده؛ گزارش فقط در تب نوشته شد.\n\n' + txt;
-  } finally { TG_DAILY_T0 = 0; tgRunStat_('tgDaily', rs0); }
+  } finally { TG_DAILY_T0 = 0; if (!countedByWatchdog) tgRunStat_('tgDaily', rs0); }
 }
 /** کارهای پایان روز که پیش از v170.76 پیش از گزارش می‌رفتند */
 function tgDailyExtra_() {
@@ -28495,7 +28504,7 @@ function tgDailyTick_() {
     if (Number(Utilities.formatDate(new Date(), TG_TZ, 'H')) < 21) return;
     if (!tgDailyMayTry_(p, day)) return;   /* v170.76: قفل روز بعد از فرستادن گزارش؛ تلاش ناتمام تا ۳ بار دوباره */
     tgDailyTryMark_(p, day);
-    tgDaily();
+    tgDaily(null, true); // tgWatchdog already accounts for the complete execution.
   } catch (e) { tgErr_('tgDailyTick_: ' + e); }
 }
 function tgStatTick_() {
