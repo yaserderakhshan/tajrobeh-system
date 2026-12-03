@@ -251,3 +251,30 @@ test('Telegram retry_after survives ledger restart and prevents an early network
   const due = await restarted.send(id, body, env, () => Response.json(upstreamReceipt), started + 20_000);
   assert.equal((await due.json()).ok, true);
 });
+
+test('upgrading a legacy receipt ledger preserves accepted receipts without inventing latency samples', async () => {
+  const storage = sqliteStorage();
+  storage.sql.exec(`CREATE TABLE outbound_receipts (
+    id TEXT PRIMARY KEY, digest TEXT NOT NULL, created INTEGER NOT NULL,
+    status INTEGER, receipt TEXT
+  )`);
+  const body = JSON.stringify(payload);
+  const { sha256Hex } = await import('../src/core.js');
+  const id = 'f'.repeat(32);
+  const now = Date.now();
+  storage.sql.exec('INSERT INTO outbound_receipts VALUES (?, ?, ?, ?, ?)',
+    id, await sha256Hex(body), now, 200, JSON.stringify(upstreamReceipt));
+  const upgraded = new OutboundReceipts(storage);
+  let emitted = 0;
+  const result = await upgraded.send(id, body, env, () => {
+    emitted++;
+    return Response.json(upstreamReceipt);
+  }, now);
+  assert.deepEqual(await result.json(), upstreamReceipt);
+  assert.equal(emitted, 0);
+  assert.equal(upgraded.health(now).accepted_24h, 1);
+  assert.equal(upgraded.health(now).accepted_attempt_samples_24h, 0);
+  assert.equal(upgraded.health(now).accepted_attempt_p95_ms_24h, null);
+  const restarted = new OutboundReceipts(storage);
+  assert.equal(restarted.health(now).replayed_24h, 1);
+});
