@@ -16,6 +16,8 @@ on:
       - 'site/pages/294-school.html'
       - 'site/pages/505409-events.html'
       - 'site/snippets/505452.php'
+      - 'site/snippets/505131.php'
+      - 'site/tools/test/therapist-roster-cache.test.php'
       - 'site/tools/test/school-calendar-publisher.test.php'
       - 'site/tools/test/school-public-calendar.test.mjs'
       - 'site/tools/test/deploy-baseline.test.mjs'
@@ -43,6 +45,7 @@ jobs:
         run: |
           php --version
           php site/tools/test/school-calendar-publisher.test.php
+          php site/tools/test/therapist-roster-cache.test.php
           node --test site/tools/test/school-public-calendar.test.mjs
           node --test site/tools/test/bridge-profile-city.test.mjs
           node --test site/tools/test/deploy-baseline.test.mjs site/tools/test/health-policy.test.mjs

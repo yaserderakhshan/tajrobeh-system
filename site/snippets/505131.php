@@ -46,6 +46,9 @@ function tj_gtw_thers_push($req) {
     $pack = array('at' => time(), 'list' => $b['list']);
     set_transient('tjgtw_thers', $pack, 30 * DAY_IN_SECONDS);
     update_option('tj_gtw_thers_bk', $pack, false);
+    if (get_transient('tjgtw_thers') !== $pack || get_option('tj_gtw_thers_bk') !== $pack) {
+        return new WP_REST_Response(array('ok' => false, 'error' => 'cache_not_confirmed'), 503);
+    }
     return new WP_REST_Response(array('ok' => true, 'n' => count($b['list'])), 200);
 }
 add_action('rest_api_init', function () {
