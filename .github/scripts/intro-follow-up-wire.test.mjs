@@ -11,7 +11,7 @@ const actionId = '00000000-0000-7000-8000-000000000002';
 const receipt = {
   meetingId, revision: 3, actionId, side: 'Client', choice: 'Continue', recordedAtUtc: '2026-12-03T11:00:00Z',
 };
-const review = { state: { meetingId, revision: 3, canRespond: true }, reviewToken: 'fixture-review' };
+const review = { state: { meetingId, revision: 3, canRespond: true }, reviewToken: 'fixture' };
 
 function fixture(serve) {
   const { ctx, loadErrors } = loadBot(fileURLToPath(new URL('../../bot', import.meta.url)));
@@ -88,4 +88,49 @@ test('a different or explicitly rejected receipt does not prompt a second POST',
   assert.equal(ctx.brIntroFollowUpRead_('901', meetingId, 3, actionId, 'Continue'), null);
   assert.equal(ctx.brIntroFollowUpRead_('901', meetingId, 3, actionId, 'Alternative'), null);
   assert.deepEqual(calls.map(call => call.opts.method), ['get', 'get']);
+});
+
+test('private QA chat binds the shown card and recovers a lost reply using GET, even without the preview cache', () => {
+  let saved;
+  const { ctx, calls } = fixture((method, n) => {
+    if (method === 'post') {
+      const body = JSON.parse(calls[n - 1].opts.payload);
+      saved = { ...receipt, actionId: body.actionId, choice: body.choice };
+      throw Error('synthetic response lost');
+    }
+    return { body: saved ? { ...review, state: { ...review.state, myResponse: saved } } : review };
+  });
+  const actor = { id: 901, first_name: 'Synthetic account' };
+  const msg = { date: 1, message_id: 1, chat: { id: 901, type: 'private' }, from: actor, text: '/introqa' };
+  ctx.TG_OUTBOX = [];
+  ctx.tgHandle({ update_id: 1, message: msg });
+  assert.equal(calls.length, 0);
+  ctx.TG_CFG_.BRIDGE_INTRO_FOLLOW_UP_QA_TARGET = { meetingId, revision: 3 };
+  ctx.TG_CFG_.BRIDGE_INTRO_FOLLOW_UP_QA_CHATS = ['901'];
+  ctx.tgHandle({ update_id: 2, message: msg });
+  assert.deepEqual(calls.map(call => call.opts.method), ['get']);
+  const keyboard = ctx.TG_OUTBOX.find(row => row.markup?.inline_keyboard)?.markup.inline_keyboard;
+  assert.ok(keyboard);
+  const data = keyboard[0][0].callback_data;
+  assert.ok(Buffer.byteLength(data) <= 64);
+  const callback = { id: 'qa-choice', message: { ...msg }, from: actor, data };
+  ctx.tgHandle({ update_id: 3, callback_query: { ...callback, from: { id: 902 } } });
+  ctx.tgHandle({ update_id: 4, callback_query: { ...callback, message: { ...msg, date: 0 } } });
+  ctx.TG_CFG_.BRIDGE_INTRO_FOLLOW_UP_QA_TARGET = { meetingId, revision: 4 };
+  ctx.tgHandle({ update_id: 5, callback_query: { ...callback } });
+  assert.deepEqual(calls.map(call => call.opts.method), ['get']);
+  ctx.TG_CFG_.BRIDGE_INTRO_FOLLOW_UP_QA_TARGET = { meetingId, revision: 3 };
+  const cached = JSON.parse(ctx.tgGetVal_('iq:', '901'));
+  ctx.tgSetVal_('iq:', '901', JSON.stringify({ ...cached, review: { ...cached.review, reviewedAt: 0 } }));
+  ctx.tgHandle({ update_id: 8, callback_query: { ...callback } });
+  assert.deepEqual(calls.map(call => call.opts.method), ['get']);
+  ctx.tgSetVal_('iq:', '901', JSON.stringify(cached));
+  ctx.tgHandle({ update_id: 6, callback_query: { ...callback } });
+  assert.deepEqual(calls.map(call => call.opts.method), ['get', 'post']);
+  assert.ok(ctx.TG_OUTBOX.some(row => /هنوز تأیید نشده/.test(row.text)));
+  ctx.tgDel_('iq:', '901');
+  ctx.tgHandle({ update_id: 7, callback_query: { ...callback, data: keyboard[1][0].callback_data } });
+  assert.deepEqual(calls.map(call => call.opts.method), ['get', 'post', 'get']);
+  assert.equal(new URL(calls[2].url).searchParams.get('actionId'), saved.actionId);
+  assert.ok(ctx.TG_OUTBOX.some(row => /ثبت شد.*مایلم ادامه بدهم/.test(row.text)));
 });

@@ -235,7 +235,7 @@ function brIntroFollowUpRead_(chat, meetingId, revision, actionId, choice) {
   if (state.myResponse != null && !brIntroFollowUpReceipt_(state.myResponse, state)) return null;
   // The host may omit a null myResponse before any choice has been recorded.
   state = Object.assign({}, state, { myResponse: state.myResponse == null ? null : state.myResponse });
-  return { chatId: String(chat), origin: brPilotOrigin_(), state: state, reviewToken: review.reviewToken };
+  return { chatId: String(chat), origin: brPilotOrigin_(), state: state, reviewToken: review.reviewToken, reviewedAt: Date.now() };
 }
 function brIntroFollowUpSubmit_(chat, review, actionId, choice) {
   var state = review && review.state;
@@ -249,6 +249,103 @@ function brIntroFollowUpSubmit_(chat, review, actionId, choice) {
   var receipt = brIntroFollowUpHttp_('post', request);
   return brIntroFollowUpReceipt_(receipt, state, actionId, choice)
     ? { state: 'recorded', receipt: receipt } : { state: 'unconfirmed' };
+}
+
+function brIntroFollowUpPilotTarget_(message, from) {
+  if (!message || !message.chat || message.chat.type !== 'private' || !from || from.is_bot ||
+      String(message.chat.id) !== String(from.id) || !brPilotOrigin_()) return null;
+  try {
+    var allowed = cfg_('BRIDGE_INTRO_FOLLOW_UP_QA_CHATS', []);
+    var target = cfg_('BRIDGE_INTRO_FOLLOW_UP_QA_TARGET', '');
+    if (typeof allowed === 'string') allowed = JSON.parse(allowed);
+    if (typeof target === 'string') target = JSON.parse(target);
+    if (Array.isArray(allowed) && allowed.indexOf(String(from.id)) >= 0 && target &&
+        brIntroFollowUpTarget_(from.id, target.meetingId, target.revision)) return target;
+  } catch (e) {}
+  return null;
+}
+function brIntroFollowUpSaved_(chat) {
+  return JSON.parse(PropertiesService.getScriptProperties().getProperty('BR_INTRO_FOLLOW_UP_QA_' + chat) || 'null');
+}
+function brIntroFollowUpSame_(record, target) {
+  return record && record.origin === brPilotOrigin_() &&
+    record.meetingId === target.meetingId && record.revision === target.revision;
+}
+function brIntroFollowUpClaim_(chat, target, actionId, choice) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(250)) return { state: 'busy' };
+  try {
+    var saved = brIntroFollowUpSaved_(chat);
+    if (brIntroFollowUpSame_(saved, target)) return { state: 'read', saved: saved };
+    var intent = { origin: brPilotOrigin_(), meetingId: target.meetingId, revision: target.revision,
+      actionId: actionId, choice: choice };
+    PropertiesService.getScriptProperties().setProperty('BR_INTRO_FOLLOW_UP_QA_' + chat, JSON.stringify(intent));
+    return { state: 'submit', saved: intent };
+  } finally { lock.releaseLock(); }
+}
+function brIntroFollowUpFeedback_(chat, receipt, actionId) {
+  if (receipt) {
+    var label = receipt.choice === 'Continue' ? 'مایلم ادامه بدهم' : 'گزینهٔ دیگری می‌خواهم';
+    return tgSend_(chat, 'پاسخ معارفه ثبت شد: ' + label);
+  }
+  return tgSend_(chat, 'ثبت پاسخ هنوز تأیید نشده است.', {
+    inline_keyboard: [[{ text: 'بررسی وضعیت پاسخ', callback_data: 'iq:' + actionId + ':r' }]]
+  });
+}
+function brIntroFollowUpStart_(message) {
+  if (String(message.text || '').trim() !== '/introqa') return false;
+  var target = brIntroFollowUpPilotTarget_(message, message.from);
+  if (!target) return true;
+  var chat = message.chat.id, saved = brIntroFollowUpSaved_(chat);
+  if (brIntroFollowUpSame_(saved, target)) {
+    brIntroFollowUpFeedback_(chat, brIntroFollowUpRead_(chat, saved.meetingId, saved.revision, saved.actionId, saved.choice), saved.actionId);
+    return true;
+  }
+  var review = brIntroFollowUpRead_(chat, target.meetingId, target.revision);
+  if (review && review.state.myResponse) brIntroFollowUpFeedback_(chat, review.state.myResponse, review.state.myResponse.actionId);
+  else if (!review || !review.state.canRespond) tgSend_(chat, 'ثبت پاسخ برای این نسخهٔ معارفه در دسترس نیست.');
+  else {
+    var actionId = Utilities.getUuid();
+    tgSetVal_('iq:', chat, JSON.stringify({ actionId: actionId, review: review }));
+    tgSend_(chat, 'بعد از معارفه مایلید چه‌کار کنید؟', {
+      inline_keyboard: [[{ text: 'مایلم ادامه بدهم', callback_data: 'iq:' + actionId + ':c' }],
+        [{ text: 'گزینهٔ دیگری می‌خواهم', callback_data: 'iq:' + actionId + ':a' }]]
+    });
+  }
+  return true;
+}
+function brIntroFollowUpCallback_(query) {
+  var match = /^iq:([a-f0-9-]{36}):([car])$/.exec(String(query.data || ''));
+  if (!match) return String(query.data || '').indexOf('iq:') === 0;
+  var message = query.message;
+  var target = message && message.date !== 0 && brIntroFollowUpPilotTarget_(message, query.from);
+  if (!target) return true;
+  var chat = message.chat.id, actionId = match[1], saved = brIntroFollowUpSaved_(chat);
+  if (brIntroFollowUpSame_(saved, target)) {
+    brIntroFollowUpFeedback_(chat, brIntroFollowUpRead_(chat, saved.meetingId, saved.revision, saved.actionId, saved.choice), saved.actionId);
+    return true;
+  }
+  var pending;
+  try { pending = JSON.parse(tgGetVal_('iq:', chat)); } catch (e) {}
+  var preview = pending && pending.review;
+  if (!pending || pending.actionId !== actionId || match[2] === 'r' || !preview ||
+      !Number.isFinite(preview.reviewedAt) || Date.now() - preview.reviewedAt >= 5 * 60000 ||
+      preview.origin !== brPilotOrigin_() ||
+      preview.state.meetingId !== target.meetingId || preview.state.revision !== target.revision) {
+    tgSend_(chat, 'این دکمه دیگر قابل استفاده نیست. معارفه را دوباره باز کنید.');
+    return true;
+  }
+  var choice = match[2] === 'c' ? 'Continue' : 'Alternative';
+  var claimed = brIntroFollowUpClaim_(chat, target, actionId, choice);
+  if (claimed.state === 'busy') tgSend_(chat, 'لطفاً دوباره همان دکمه را بزنید.');
+  else if (claimed.state === 'read') {
+    saved = claimed.saved;
+    brIntroFollowUpFeedback_(chat, brIntroFollowUpRead_(chat, saved.meetingId, saved.revision, saved.actionId, saved.choice), saved.actionId);
+  } else {
+    var result = brIntroFollowUpSubmit_(chat, preview, actionId, choice);
+    brIntroFollowUpFeedback_(chat, result.receipt, actionId);
+  }
+  return true;
 }
 
 /** v170.114 (E55): امضای قرارداد پل: «v1=» و هگز کوچک HMAC-SHA256 با راز handoff */
