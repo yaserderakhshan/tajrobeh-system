@@ -8,8 +8,9 @@ const root = fileURLToPath(new URL('../../bot', import.meta.url))
 test('only the exact WordPress roster receipt advances freshness and promotes the signing key', () => {
   const { ctx } = loadBot(root)
   const props = new Map()
-  const errors = []
-  let posts = 0, promotions = 0, body = '', status = 200
+  const errors = [], events = []
+  ctx.Logger = { log: value => events.push(JSON.parse(value)) }
+  let posts = 0, promotions = 0, body = '', status = 200, networkError = false
   ctx.TG_DRY = false
   ctx.PropertiesService = { getScriptProperties: () => ({
     getProperty: key => props.get(key),
@@ -24,6 +25,7 @@ test('only the exact WordPress roster receipt advances freshness and promotes th
   ctx.tgErr_ = value => errors.push(value)
   ctx.UrlFetchApp = { fetch() {
     posts++
+    if (networkError) throw new Error('synthetic transport detail')
     return { getResponseCode: () => status, getContentText: () => body }
   } }
 
@@ -35,11 +37,26 @@ test('only the exact WordPress roster receipt advances freshness and promotes th
   }
   assert.equal(posts, 3)
   assert.ok(errors.every(error => !error.includes('Example')))
+  body = '{"ok":false,"error":"cache_not_confirmed"}'
+  status = 503
+  assert.equal(ctx.tgThPush_(), '503')
+  assert.equal(props.has('TH_PUSH_AT'), false)
+  networkError = true
+  assert.throws(() => ctx.tgThPush_(), /synthetic transport detail/)
+  assert.equal(props.has('TH_PUSH_AT'), false)
+  networkError = false
   body = '{"ok":true,"n":1}'
+  status = 200
   assert.equal(ctx.tgThPush_(), '200')
   assert.equal(props.get('TH_PUSH_H'), 'fixture-hash')
   assert.ok(Number(props.get('TH_PUSH_AT')) > 0)
   assert.equal(promotions, 1)
   assert.equal(ctx.tgThPush_(), 'بی‌تغییر')
-  assert.equal(posts, 4)
+  assert.equal(posts, 6)
+  assert.deepEqual(events, [
+    ...Array.from({ length: 3 }, () => ({ component: 'therapist-roster-push', result: 'receipt-invalid', http: 200 })),
+    { component: 'therapist-roster-push', result: 'http-rejected', http: 503 },
+    { component: 'therapist-roster-push', result: 'request-failed' },
+    { component: 'therapist-roster-push', result: 'receipt-verified', http: 200 },
+  ])
 })

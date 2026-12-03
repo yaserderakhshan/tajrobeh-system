@@ -35841,11 +35841,16 @@ var TG_TH_WP_PUSH = 'https://tajrobeh.life/wp-json/tj/v1/thers-push';
 function tgThPush_() {
   if (TG_DRY) { TG_OUTBOX.push({ kind: 'thpush' }); return 'dry'; }
   var P = PropertiesService.getScriptProperties();
-  if (!ssCampHas_()) return 'بدون رمز';   /* v170.16.1 */
+  function observe(result, status) {
+    var event = { component: 'therapist-roster-push', result: result };
+    if (status !== undefined) event.http = status;
+    try { Logger.log(JSON.stringify(event)); } catch (e) {}
+  }
+  if (!ssCampHas_()) { observe('configuration-missing'); return 'بدون رمز'; }   /* v170.16.1 */
   var now = Date.now(), lastAt = Number(P.getProperty('TH_PUSH_AT') || 0), miss = Number(P.getProperty('TH_PUSH_404') || 0);
   if (miss && now - miss < 6 * 3600000) return 'بی‌تغییر';
   var pub = tgApiThPub_();
-  if (!pub || !pub.list || !pub.list.length) return 'فهرست خالی';
+  if (!pub || !pub.list || !pub.list.length) { observe('empty-source'); return 'فهرست خالی'; }
   var sig = tgHash_(JSON.stringify(pub.list));
   if (!tgThPushDue_(sig, P.getProperty('TH_PUSH_H'), now, lastAt)) return 'بی‌تغییر';
   var accepted;
@@ -35857,14 +35862,18 @@ function tgThPush_() {
     } catch (e) { accepted = false; }
     return accepted;
   }
-  var r = ssCampFetch_(TG_TH_WP_PUSH, { at: pub.at, list: pub.list }, verifyReceipt);
-  if (!r) return 'بدون رمز';
+  var r;
+  try { r = ssCampFetch_(TG_TH_WP_PUSH, { at: pub.at, list: pub.list }, verifyReceipt); }
+  catch (e) { observe('request-failed'); throw e; }
+  if (!r) { observe('configuration-missing'); return 'بدون رمز'; }
   var code = r.getResponseCode();
   if (code === 200 && verifyReceipt(r)) {
     P.setProperties({ TH_PUSH_H: sig, TH_PUSH_AT: String(now) });
     P.deleteProperty('TH_PUSH_404');
+    observe('receipt-verified', code);
     return '200';
   }
+  observe(code === 200 ? 'receipt-invalid' : 'http-rejected', code);
   if (code === 404) { P.setProperty('TH_PUSH_404', String(now)); return '۴۰۴ (اسنیپت سایت هنوز منتشر نشده)'; }
   var reason = code === 200 ? 'رسید نامعتبر وردپرس' : String(code);
   tgErr_('tgThPush_: ' + reason);
