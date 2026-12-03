@@ -2127,8 +2127,9 @@ function tgTick5(e) {
     v16810Prop_('V16810_CP_AT', v16810Now_());
     try { run('tgCpCheck', bgCpCheck_); } catch (x9) { tgErr_('tgTick5 bgCpCheck_', x9); }
   }
-  if (!cpOn && v16810Due_('BG_TH_AT', BG_TH_MIN) && bgOk_('light', 'tgThPush_')) {
-    v16810Prop_('BG_TH_AT', v16810Now_());
+  var rosterAt = v16810Now_();
+  if (!cpOn && bgRosterDue_(rosterAt) && bgOk_('light', 'tgThPush_')) {
+    v16810Prop_('BG_TH_AT', rosterAt);
     try { run('tgThPush_', function () { return tgThPush_(); }); } catch (x10) { tgErr_('tgTick5 tgThPush_', x10); }
   }
   if (v16810Due_('BG_SO_AT', BG_SO_MIN)) {
@@ -2372,6 +2373,12 @@ var BG_DUTY_SAFE_MIN = 180;  /* بی هیچ نشانه‌ای هم هر ۳ سا�
 var BG_CP_ACTIVE_MIN = 30;   /* tgCpTick وقتی کمپین فعال است */
 var BG_CP_CHECK_MIN = 120;   /* بی کمپین فعال: هر ۲ ساعت فقط وضعیت کمپین‌ها (پنجرهٔ تأخیر رویداد ۶ ساعت است) */
 var BG_TH_MIN = 60;          /* فهرست همکاران به سایت، بی کمپین فعال */
+function bgRosterDue_(now) {
+  /* تلورانس تیک عمومی می‌تواند پیش از موعد رسید، نوبت ساعتی را مصرف کند. */
+  var interval = BG_TH_MIN * 60000;
+  var lastAttempt = Number(v16810Prop_('BG_TH_AT') || 0);
+  return now - lastAttempt >= interval && now - Number(v16810Prop_('TH_PUSH_AT') || 0) >= interval;
+}
 var BG_SO_MIN = 30;          /* صف ارسال سوشال (v170.106: ۱۰ ← ۳۰، سهمیه) */
 var BG_MEMO = null;
 
