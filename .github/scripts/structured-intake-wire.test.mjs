@@ -53,3 +53,22 @@ test('requires explicit same-chat confirmation and reads the exact action after 
   assert.equal(ctx.brStructuredIntakePreview_(chat, edit), null)
   assert.equal(requests.length, 3)
 })
+
+test('structured intake requires the verified receipt for the same lead row and chat', () => {
+  const { ctx } = loadBot(root)
+  let memo = 'chat_id: ' + chat
+  let value = ctx.BR_LEAD_CONFIRMED + '|L-1|' + edit.requestId
+  ctx.tgFindLead_ = () => 2
+  ctx.tgLeadCode_ = () => 'L-1'
+  ctx.tgLeadHeadMap_ = () => ({ [ctx.BR_LEAD_DELIVERY_HEAD]: 13 })
+  ctx.tgSS_ = () => ({
+    getSheetByName: () => ({ getRange: () => ({ getValues: () => [[memo, value]] }) }),
+  })
+  assert.deepEqual({ ...ctx.brLeadHandoffState_(chat, true) }, { sourceLeadCode: 'L-1', requestId: edit.requestId })
+  assert.equal(ctx.brLeadHandoffState_(chat + 1, true), null)
+  value = value.replace('|L-1|', '|L-2|')
+  assert.equal(ctx.brLeadHandoffState_(chat, true), null)
+  value = ctx.BR_LEAD_CONFIRMED
+  assert.equal(ctx.brLeadHandoffReady_(chat), true)
+  assert.equal(ctx.brLeadHandoffState_(chat, true), null)
+})

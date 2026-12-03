@@ -321,18 +321,33 @@ var BR_LEAD_PENDING = 'منتظر بریج|0|0';
 var BR_LEAD_CONFIRMED = 'تأیید در بریج';
 var BR_LEAD_SHEET_BATCH = 4;
 
-function brLeadHandoffReady_(chat) {
+function brLeadConfirmedRequest_(state, code) {
+  var parts = String(state || '').split('|');
+  var id = parts[2];
+  return parts.length === 3 && parts[0] === BR_LEAD_CONFIRMED && /^L-\d{1,16}$/.test(code) && parts[1] === code &&
+    id !== '00000000-0000-0000-0000-000000000000' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ? id : '';
+}
+
+function brLeadHandoffState_(chat, requireRequest) {
   try {
     var row = tgFindLead_(chat);
-    if (row < 2) return false;
+    if (row < 2) return null;
     var sheet = tgSS_().getSheetByName(TG_LEADS);
     var noteIndex = 12;
     var deliveryIndex = tgLeadHeadMap_(sheet)[BR_LEAD_DELIVERY_HEAD];
-    if (deliveryIndex === undefined || deliveryIndex <= noteIndex) return false;
+    if (deliveryIndex === undefined || deliveryIndex <= noteIndex) return null;
     var width = deliveryIndex - noteIndex + 1;
     var fields = sheet.getRange(row, noteIndex + 1, 1, width).getValues()[0];
-    return tgLeadChat_(fields[0]) === String(chat) && fields[width - 1] === BR_LEAD_CONFIRMED;
-  } catch (e) { return false; }
+    if (tgLeadChat_(fields[0]) !== String(chat)) return null;
+    var saved = fields[width - 1];
+    if (!requireRequest && saved === BR_LEAD_CONFIRMED) return {};
+    var code = tgLeadCode_(row), id = brLeadConfirmedRequest_(saved, code);
+    return id ? { sourceLeadCode: code, requestId: id } : null;
+  } catch (e) { return null; }
+}
+
+function brLeadHandoffReady_(chat) {
+  return !!brLeadHandoffState_(chat, false);
 }
 
 function brLeadTracked_(note) {
@@ -385,7 +400,9 @@ function brVerifiedLeadSend_(job, secret, pending) {
     var receipt = JSON.parse(content);
     if (receipt && receipt.sourceLeadCode === job.code && typeof receipt.leadId === 'string' &&
         /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receipt.leadId) &&
-        receipt.leadId !== '00000000-0000-0000-0000-000000000000') return BR_LEAD_CONFIRMED;
+        receipt.leadId !== '00000000-0000-0000-0000-000000000000') {
+      return BR_LEAD_CONFIRMED + '|' + job.code + '|' + receipt.leadId.toLowerCase();
+    }
   } catch (e) {}
   return pending;
 }
@@ -515,7 +532,7 @@ function brLeadSheetTick_() {
       if (String(job.cell.getValue()) !== job.lease) return;
       job.cell.setValue(next);
       SpreadsheetApp.flush();
-      if (next === BR_LEAD_CONFIRMED) confirmed++;
+      if (next === BR_LEAD_CONFIRMED || brLeadConfirmedRequest_(next, job.code)) confirmed++;
     } finally { lock.releaseLock(); }
   });
   return confirmed;

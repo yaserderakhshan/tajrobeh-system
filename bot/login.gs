@@ -569,7 +569,8 @@ function lgTests() {
     TG_MEM['br:verifiedResponse'].content = '{"sourceLeadCode":"L-901","leadId":"11111111-2222-4333-8444-555555555555"}'; // pii:ok رسید ساختگی
     ok('قطع پاسخ و رسید بی‌ربط صف را باز می‌گذارند و رسید همان کد آن را می‌بندد',
       brLeadDeliveryState_(afterLoss) && brLeadDeliveryState_(wrongReceipt) &&
-      brLeadSheetRetry_(verifiedJob, BR_LEAD_URL_DEF, verifiedSecret) === 'تأیید در بریج' &&
+      brLeadConfirmedRequest_(brLeadSheetRetry_(verifiedJob, BR_LEAD_URL_DEF, verifiedSecret), verifiedJob.code) ===
+        '11111111-2222-4333-8444-555555555555' && // pii:ok رسید ساختگی
       TG_MEM['br:verifiedRequests'].every(function (request) { return request.body === signedRequest.body; }));
     var verifiedChat = brVerifiedLeadSnapshot_(Object.assign({}, verifiedLead, { source: 'Telegram bot' }));
     var chatJob = { code: 'L-903', verified: verifiedChat, attempts: 0 };
