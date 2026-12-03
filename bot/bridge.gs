@@ -193,6 +193,64 @@ function tgRelayHealth_(hookUrl) {
 /* ─────────────────────────── آزمون ─────────────────────────── */
 try { TG_SUITES.push(['پیوند با پل: رونوشت، صف مشترک و پشتیبان v170.109', 'brTests']); } catch (eSu) {}
 
+/* قرارداد آزمایشی پاسخ معارفه. هنوز از هیچ دستور یا callback عمومی فراخوانی نمی‌شود. */
+function brIntroFollowUpId_(value) {
+  return typeof value === 'string' && value !== '00000000-0000-0000-0000-000000000000' &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+}
+function brIntroFollowUpTarget_(chat, meetingId, revision) {
+  return /^[1-9][0-9]{0,18}$/.test(String(chat)) && brIntroFollowUpId_(meetingId) &&
+    Number.isInteger(revision) && revision >= 0 && revision <= 2147483647;
+}
+function brIntroFollowUpReceipt_(value, expected, actionId, choice) {
+  return !!(value && value.meetingId === expected.meetingId && value.revision === expected.revision &&
+    brIntroFollowUpId_(value.actionId) && (!actionId || value.actionId === actionId) &&
+    ['Client', 'Provider'].indexOf(value.side) >= 0 &&
+    ['Continue', 'Alternative'].indexOf(value.choice) >= 0 && (!choice || value.choice === choice) &&
+    typeof value.recordedAtUtc === 'string' && !isNaN(Date.parse(value.recordedAtUtc)));
+}
+function brIntroFollowUpHttp_(method, payload) {
+  var origin = brPilotOrigin_(), secret = brHandoffSecret_();
+  if (!origin || !secret) return null;
+  var ts = String(Math.floor(Date.now() / 1000)), isRead = method === 'get';
+  var signature = brSign_('reception-bot-intro-follow-up.' + (isRead ? 'read' : 'write') + '.v1:' + ts + ':' + payload, secret);
+  var options = { method: method, muteHttpExceptions: true, followRedirects: false,
+    headers: { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': signature } };
+  if (!isRead) { options.contentType = 'application/json'; options.payload = payload; }
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/reception/bot/intro-follow-up' + (isRead ? '?' + payload : ''), options);
+    if (response.getResponseCode() !== 200) return null;
+    var text = response.getContentText();
+    return text.length <= 8192 ? JSON.parse(text) : null;
+  } catch (e) { return null; }
+}
+function brIntroFollowUpRead_(chat, meetingId, revision, actionId, choice) {
+  if (!brIntroFollowUpTarget_(chat, meetingId, revision) || (actionId != null && !brIntroFollowUpId_(actionId))) return null;
+  var query = 'meetingId=' + meetingId + '&revision=' + revision + '&chatId=' + chat + '&requestId=' + Utilities.getUuid();
+  if (actionId) query += '&actionId=' + actionId;
+  var review = brIntroFollowUpHttp_('get', query), state = review && review.state;
+  if (!state || state.meetingId !== meetingId || state.revision !== revision || typeof state.canRespond !== 'boolean' ||
+      typeof review.reviewToken !== 'string' || !review.reviewToken || review.reviewToken.length > 768) return null;
+  if (actionId) return brIntroFollowUpReceipt_(state.myResponse, state, actionId, choice) ? state.myResponse : null;
+  if (state.myResponse != null && !brIntroFollowUpReceipt_(state.myResponse, state)) return null;
+  // The host may omit a null myResponse before any choice has been recorded.
+  state = Object.assign({}, state, { myResponse: state.myResponse == null ? null : state.myResponse });
+  return { chatId: String(chat), origin: brPilotOrigin_(), state: state, reviewToken: review.reviewToken };
+}
+function brIntroFollowUpSubmit_(chat, review, actionId, choice) {
+  var state = review && review.state;
+  if (!state || state.canRespond !== true || state.myResponse !== null ||
+      !brIntroFollowUpTarget_(chat, state.meetingId, state.revision) || !brIntroFollowUpId_(actionId) ||
+      review.chatId !== String(chat) || review.origin !== brPilotOrigin_() ||
+      ['Continue', 'Alternative'].indexOf(choice) < 0 || typeof review.reviewToken !== 'string' ||
+      !review.reviewToken || review.reviewToken.length > 768) return { state: 'unavailable' };
+  var request = JSON.stringify({ meetingId: state.meetingId, chatId: String(chat), requestId: Utilities.getUuid(),
+    expectedRevision: state.revision, actionId: actionId, choice: choice, reviewToken: review.reviewToken });
+  var receipt = brIntroFollowUpHttp_('post', request);
+  return brIntroFollowUpReceipt_(receipt, state, actionId, choice)
+    ? { state: 'recorded', receipt: receipt } : { state: 'unconfirmed' };
+}
+
 /** v170.114 (E55): امضای قرارداد پل: «v1=» و هگز کوچک HMAC-SHA256 با راز handoff */
 /* v170.126 (E17/E18، ریشهٔ ۴۰۱ همهٔ بدنه‌های فارسی): بدون charset اپس‌اسکریپت نویسهٔ غیر ASCII را UTF-8 امضا نمی‌کند و پل UTF-8 امضا می‌کند (PublicLeadSignature.Compute). کلید هم UTF-8 */
 function brSign_(text, sec) { return 'v1=' + brHex_(Utilities.computeHmacSha256Signature(text, sec, Utilities.Charset.UTF_8)); }
