@@ -193,6 +193,56 @@ function tgRelayHealth_(hookUrl) {
 /* ─────────────────────────── آزمون ─────────────────────────── */
 try { TG_SUITES.push(['پیوند با پل: رونوشت، صف مشترک و پشتیبان v170.109', 'brTests']); } catch (eSu) {}
 
+/* پیش‌ثبت‌نام دورهٔ بعد. این قرارداد آزمایشی فقط از مقصد غیرتولید استفاده می‌کند. */
+function brSchoolInterestId_(value) {
+  return typeof value === 'string' && value !== '00000000-0000-0000-0000-000000000000' &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+}
+function brSchoolInterestAvailability_(slug) {
+  var origin = brPilotOrigin_();
+  if (!origin || typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(slug)) return null;
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/public/school/course-funnels/' + slug + '/availability', {
+      method: 'get', followRedirects: false, muteHttpExceptions: true
+    });
+    if (response.getResponseCode() !== 200) return null;
+    var state = JSON.parse(response.getContentText());
+    if (!state || state.slug !== slug || state.canRegister !== false ||
+        !brSchoolInterestId_(state.campaignId) || !brSchoolInterestId_(state.nextInterestId)) return null;
+    return { slug: slug, campaignId: state.campaignId, nextInterestId: state.nextInterestId };
+  } catch (e) { return null; }
+}
+function brSchoolInterestRecord_(chat, expected, actionId) {
+  var origin = brPilotOrigin_(), secret = brHandoffSecret_();
+  chat = String(chat);
+  if (!origin || !secret || !/^[1-9][0-9]{0,15}$/.test(chat) || !brSchoolInterestId_(actionId) ||
+      !expected || !brSchoolInterestId_(expected.campaignId) || !brSchoolInterestId_(expected.nextInterestId)) {
+    return { state: 'unavailable' };
+  }
+  var current = brSchoolInterestAvailability_(expected.slug);
+  if (!current || current.campaignId !== expected.campaignId || current.nextInterestId !== expected.nextInterestId) {
+    return { state: 'unavailable' };
+  }
+  var body = JSON.stringify({ slug: current.slug, chatId: chat, actionId: actionId,
+    requestId: Utilities.getUuid(), nextInterestId: current.nextInterestId });
+  var ts = String(Math.floor(Date.now() / 1000));
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/school/bot/course-funnel-next-interest', {
+      method: 'post', contentType: 'application/json', payload: body, followRedirects: false, muteHttpExceptions: true,
+      headers: { 'Tajrobeh-Timestamp': ts,
+        'Tajrobeh-Signature': brSign_('school-bot-course-funnel-next-interest.v1:' + ts + ':' + body, secret) }
+    });
+    if (response.getResponseCode() === 200) {
+      var receipt = JSON.parse(response.getContentText());
+      if (receipt && receipt.actionId === actionId && receipt.channel === 'Telegram' &&
+          receipt.closedCampaignId === current.campaignId && receipt.nextInterestId === current.nextInterestId &&
+          brSchoolInterestId_(receipt.interestId) && typeof receipt.capturedAtUtc === 'string' &&
+          !isNaN(Date.parse(receipt.capturedAtUtc))) return { state: 'recorded', receipt: receipt };
+    }
+  } catch (e) {}
+  return { state: 'unconfirmed' };
+}
+
 /** v170.114 (E55): امضای قرارداد پل: «v1=» و هگز کوچک HMAC-SHA256 با راز handoff */
 /* v170.126 (E17/E18، ریشهٔ ۴۰۱ همهٔ بدنه‌های فارسی): بدون charset اپس‌اسکریپت نویسهٔ غیر ASCII را UTF-8 امضا نمی‌کند و پل UTF-8 امضا می‌کند (PublicLeadSignature.Compute). کلید هم UTF-8 */
 function brSign_(text, sec) { return 'v1=' + brHex_(Utilities.computeHmacSha256Signature(text, sec, Utilities.Charset.UTF_8)); }
