@@ -85,7 +85,7 @@
 ## ۶. خودکار از کد
 
 <!-- AUTO:START (node .github/scripts/bot-map.mjs) -->
-نسخهٔ کد: `v170.191`
+نسخهٔ کد: `v170.192`
 
 ### فایل‌ها (به ترتیب اجرا)
 
@@ -113,7 +113,7 @@
 | `magseo.gs` | ۶۱۶ | ۴۴ |
 | `panel.gs` | ۲۰۹ | ۱۹ |
 | `secrets.gs` | ۱۹۵ | ۱۱ |
-| `bridge.gs` | ۱۱۸۴ | ۸۶ |
+| `bridge.gs` | ۱۱۸۵ | ۸۶ |
 | `login.gs` | ۷۴۲ | ۴۱ |
 | `wink.gs` | ۱۷۹ | ۱۱ |
 | `stuck.gs` | ۵۰۹ | ۳۳ |

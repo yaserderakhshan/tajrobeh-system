@@ -49,7 +49,7 @@ jobs:
         run: node --test .github/scripts/therapist-roster-push.test.mjs
 
       - name: Site desk quota isolation
-        run: node --test .github/scripts/ws-quota.test.mjs
+        run: node --test .github/scripts/ws-quota.test.mjs .github/scripts/cutover-idle.test.mjs
 
       # v170.23 کار ۸ (۱۸ مهر ۱۴۰۵): مرور امنیتی خودکار فقط روی خط‌های تازهٔ فایل‌های عوض‌شده؛ خطا یعنی مرج نه
       - name: مرور امنیتی فایل‌های عوض‌شده

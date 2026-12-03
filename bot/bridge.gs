@@ -1007,9 +1007,10 @@ function coTick_() {
     st[S.s] = x; done.push(S.s + ' ' + code);
     if (code === 404 || code === 429 || code === 401) { if (code === 404) st._down = now + 6 * 3600; break; }   /* رابط هنوز نیست، نرخ یا امضا: بقیه بماند */
   }
-  if (done.length && !(st._down && now < st._down)) delete st._down;
+  if (!done.length) return 'same';
+  if (!(st._down && now < st._down)) delete st._down;
   lgProp_('BRC', JSON.stringify(st));
-  return done.join(' · ') || 'same';
+  return done.join(' · ');
 }
 /* v170.125: خلاصهٔ وضع خوراک برش از BRC؛ فقط نام بخش، کد HTTP، errorCode پل و شمار ردیف (بی دادهٔ شخصی) */
 function coSummary_() {
