@@ -1,0 +1,55 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { loadBot } from './gas-local.mjs'
+
+const root = fileURLToPath(new URL('../../bot', import.meta.url))
+const origin = 'https://bridge-qa.example.test'
+const secret = 'synthetic-intake-only'
+const chat = 1234001 // pii:ok synthetic chat
+const edit = {
+  sourceLeadCode: 'QA-TELEGRAM-1',
+  requestId: '11111111-1111-4111-8111-111111111111', // pii:ok synthetic UUID
+  actionId: '22222222-2222-4222-8222-222222222222', // pii:ok synthetic UUID
+  expectedRevision: 3,
+  answers: { service: 'couple', attendance: 'one_first' },
+}
+const identity = { requestId: edit.requestId, actionId: edit.actionId }
+const receipt = { ...identity, status: 'recorded', revision: 4 }
+
+test('requires explicit same-chat confirmation and reads the exact action after a lost response', () => {
+  const { ctx } = loadBot(root)
+  const requests = []
+  ctx.brPilotOrigin_ = () => origin
+  ctx.brHandoffSecret_ = () => secret
+  ctx.Utilities.newBlob = raw => ({ getBytes: () => Buffer.from(raw) })
+  ctx.UrlFetchApp = { fetch(url, opts) {
+    const kind = url.slice(url.lastIndexOf('/') + 1)
+    assert.equal(url, origin + '/api/v2/reception/bot/structured-intake/' + kind)
+    assert.equal(opts.followRedirects, false)
+    const raw = opts.payload
+    const signed = 'reception-bot-structured-intake.' + kind + '.v1:' + opts.headers['Tajrobeh-Timestamp'] + ':' + raw
+    assert.equal(opts.headers['Tajrobeh-Signature'], 'v1=' + createHmac('sha256', secret).update(signed).digest('hex'))
+    requests.push([kind, JSON.parse(raw)])
+    if (kind === 'record') throw Error('synthetic lost response')
+    const value = kind === 'preview' ? { ...identity, revision: 3, answers: edit.answers, reviewToken: 'SYNTHETIC_PROOF' } : receipt
+    return { getResponseCode: () => 200, getContentText: () => JSON.stringify(value) }
+  } }
+
+  const preview = ctx.brStructuredIntakePreview_(chat, edit)
+  assert.ok(preview)
+  assert.equal(ctx.brStructuredIntakeRecord_(chat, preview, false), null)
+  assert.equal(ctx.brStructuredIntakeRecord_(chat + 1, preview, true), null)
+  assert.equal(requests.length, 1)
+  assert.equal(ctx.brStructuredIntakeRecord_(chat, preview, true), null)
+  assert.deepEqual({ ...ctx.brStructuredIntakeReadReceipt_(chat, edit) }, receipt)
+  assert.deepEqual(requests, [
+    ['preview', { chatId: chat, edit }],
+    ['record', { chatId: chat, edit, reviewToken: 'SYNTHETIC_PROOF' }],
+    ['receipt', { chatId: chat, sourceLeadCode: edit.sourceLeadCode, ...identity }],
+  ])
+  ctx.brPilotOrigin_ = () => null
+  assert.equal(ctx.brStructuredIntakePreview_(chat, edit), null)
+  assert.equal(requests.length, 3)
+})

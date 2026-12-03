@@ -390,6 +390,69 @@ function brVerifiedLeadSend_(job, secret, pending) {
   return pending;
 }
 
+/* Structured intake pilot. The UI owns explicit confirmation and durable action state. */
+function brStructuredIntakeHttp_(kind, body) {
+  if (!['preview', 'record', 'receipt'].includes(kind)) return null;
+  var origin = brPilotOrigin_(), secret = origin && brHandoffSecret_();
+  if (!secret) return null;
+  var raw = JSON.stringify(body);
+  if (!raw || Utilities.newBlob(raw).getBytes().length > 4096) return null;
+  var ts = String(Math.floor(Date.now() / 1000));
+  var purpose = 'reception-bot-structured-intake.' + kind + '.v1:';
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/reception/bot/structured-intake/' + kind, {
+      method: 'post', contentType: 'application/json', payload: raw, muteHttpExceptions: true, followRedirects: false,
+      headers: { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(purpose + ts + ':' + raw, secret) }
+    });
+    var code = response.getResponseCode();
+    if (code !== 200) return { code: code };
+    var text = response.getContentText();
+    if (text.length > 8192) return null;
+    return { code: code, value: JSON.parse(text) };
+  } catch (e) { return null; }
+}
+
+function brStructuredIntakeValid_(chat, edit) {
+  var uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  var empty = '00000000-0000-0000-0000-000000000000';
+  return Number.isSafeInteger(chat) && chat > 0 && edit &&
+    typeof edit.sourceLeadCode === 'string' && edit.sourceLeadCode.length > 0 && edit.sourceLeadCode.length <= 64 &&
+    uuid.test(edit.requestId) && edit.requestId !== empty && uuid.test(edit.actionId) && edit.actionId !== empty &&
+    Number.isInteger(edit.expectedRevision) && edit.expectedRevision >= 0 && edit.expectedRevision < 2147483647;
+}
+
+function brStructuredIntakePreview_(chat, edit) {
+  if (!brStructuredIntakeValid_(chat, edit) || !edit.answers) return null;
+  var response = brStructuredIntakeHttp_('preview', { chatId: chat, edit: edit });
+  var review = response && response.value;
+  if (!review || review.requestId !== edit.requestId || review.actionId !== edit.actionId ||
+      review.revision !== edit.expectedRevision || !review.answers ||
+      typeof review.reviewToken !== 'string' || !review.reviewToken || review.reviewToken.length > 1800) return null;
+  return { chatId: chat, origin: brPilotOrigin_(), edit: JSON.stringify(edit), review: review };
+}
+
+function brStructuredIntakeReceipt_(response, edit) {
+  var r = response && response.value;
+  return r && r.requestId === edit.requestId && r.actionId === edit.actionId &&
+    r.revision === edit.expectedRevision + 1 && r.status === 'recorded' ? r : null;
+}
+
+function brStructuredIntakeRecord_(chat, preview, confirmed) {
+  if (confirmed !== true || !preview || preview.chatId !== chat || preview.origin !== brPilotOrigin_()) return null;
+  var edit = JSON.parse(preview.edit);
+  if (!brStructuredIntakeValid_(chat, edit)) return null;
+  return brStructuredIntakeReceipt_(brStructuredIntakeHttp_('record', {
+    chatId: chat, edit: edit, reviewToken: preview.review.reviewToken
+  }), edit);
+}
+
+function brStructuredIntakeReadReceipt_(chat, edit) {
+  if (!brStructuredIntakeValid_(chat, edit)) return null;
+  return brStructuredIntakeReceipt_(brStructuredIntakeHttp_('receipt', {
+    chatId: chat, sourceLeadCode: edit.sourceLeadCode, requestId: edit.requestId, actionId: edit.actionId
+  }), edit);
+}
+
 function brLeadDeliveryState_(value) {
   var parts = /^منتظر بریج\|(\d+)\|(\d+)(?:\|[a-zA-Z0-9-]+)?$/.exec(String(value || ''));
   return parts ? { due: Number(parts[1]), attempts: Number(parts[2]) } : null;
