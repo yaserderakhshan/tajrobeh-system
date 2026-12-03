@@ -336,7 +336,7 @@ test('ورکر: بات پایین، آپدیت‌ها می‌مانند و /heal
     assert.ok(h.oldest_age_s >= 0);
     assert.ok(E.ctxDo.storage.alarm > Date.now(), 'آلارم برای تلاش بعدی ست شده');
     assert.deepEqual(Object.keys(h).sort(),
-      ['destination_mismatch_24h', 'failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'last_error', 'oldest_age_s', 'paused', 'pending', 'recovered_24h', 'uncertain_pending']);
+      ['destination_mismatch_24h', 'failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'inbound_latency_24h', 'last_error', 'oldest_age_s', 'paused', 'pending', 'recovered_24h', 'uncertain_pending']);
     assert.equal(h.gas_receipt_required, false);
     down = false;
     E.obj.store.setBreaker(0, 0);
@@ -633,4 +633,37 @@ test('ورکر فرمان پروفایل را پس از ثبت صف با بدن�
     assert.equal(app.calls[0].url.href, endpoint);
     assert.deepEqual(JSON.parse(app.calls[0].body), update);
   });
+});
+
+test('inbound latency separates successful HTTP time from time waiting in queue', async () => {
+  const store = new Store(memSql());
+  const now = clock();
+  add(store, upd(1, 3), now.t);
+  now.t += 2000;
+  await drain(store, async () => { now.t += 125; return OK; }, now);
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, [{
+    target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 2125, accepted_attempt_p95_ms: 125,
+  }]);
+});
+
+test('pruning preserves late acknowledgements for the full completion-based latency window', async () => {
+  const hour = 3600_000;
+  const store = new Store(memSql());
+  const now = clock();
+  const enqueued = now.t;
+  add(store, upd(1, 3), enqueued);
+  now.t += 6 * hour;
+  await drain(store, async () => { now.t += 125; return OK; }, now);
+  const completed = now.t;
+
+  now.t = enqueued + 27 * hour;
+  store.prune(now.t);
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, [{
+    target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 6 * hour + 125, accepted_attempt_p95_ms: 125,
+  }]);
+
+  now.t = completed + 24 * hour;
+  store.prune(now.t);
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, []);
+  assert.equal(store.rows('SELECT COUNT(*) AS n FROM q')[0].n, 0);
 });

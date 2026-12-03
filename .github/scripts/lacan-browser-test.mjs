@@ -1,11 +1,23 @@
 // E62: ثبت آزمایشی فرم ۱۹ لکان در مرورگر واقعی (ضداسپم توکنی فلوئنت با جاوااسکریپت صفحه ساخته می‌شود).
 // نام «آزمون TEST»: بات آن را وارد هاب نمی‌کند ولی به ورودی مدرسهٔ پل می‌فرستد. شمارهٔ ساختگی.
 import { chromium } from 'playwright';
-const URL = process.env.PAGE_URL || 'https://tajrobeh.life/school/lacan/', FID = process.env.FORM_ID || '19';
+const target = new URL(process.env.PAGE_URL);
+const FID = process.env.FORM_ID || '19';
+if (target.protocol !== 'https:' || target.username || target.password ||
+    target.hostname === 'tajrobeh.life' || target.hostname.endsWith('.tajrobeh.life')) {
+  throw new Error('Provide a non-production HTTPS QA page through PAGE_URL');
+}
 const sum = (s) => { console.log(s); if (process.env.GITHUB_STEP_SUMMARY) import('node:fs').then((fs) => fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + '\n')); };
 const br = await chromium.launch();
-const pg = await br.newPage({ locale: 'fa-IR' });
-await pg.goto(URL, { waitUntil: 'domcontentloaded', timeout: 90000 });
+const pg = await br.newPage({ locale: 'fa-IR', serviceWorkers: 'block' });
+await pg.route('**/*', route => {
+  const request = route.request();
+  if (new URL(request.url()).origin === target.origin || (!request.isNavigationRequest() && request.method() === 'GET')) {
+    return route.continue();
+  }
+  return route.abort();
+});
+await pg.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 90000 });
 await pg.waitForSelector(`form[data-form_id="${FID}"]`, { state: 'attached', timeout: 60000 }).catch(() => {});
 const f = pg.locator(`form[data-form_id="${FID}"]`).first();
 if (!(await f.count())) { sum(`::error::فرم ${FID} در صفحه نیست`); process.exit(1); }
