@@ -98,6 +98,11 @@ test('repeated confirmation uses the stored action and never issues a second rec
   const confirmation = { actionId: edit.actionId, confirmed: true }
   assert.equal(ctx.brStructuredIntakeApi_(confirmation, true).receipt.actionId, edit.actionId)
   assert.equal(ctx.brStructuredIntakeApi_(confirmation, true).receipt.actionId, edit.actionId)
-  assert.deepEqual(calls, ['preview', 'record', 'receipt', 'receipt'])
+  ctx.TG_MEM = {}
+  assert.equal(ctx.brStructuredIntakeApi_(confirmation, true).receipt.actionId, edit.actionId)
+  assert.deepEqual(calls, ['preview', 'record', 'receipt', 'receipt', 'receipt'])
+  const conflicting = { ...edit, actionId: edit.requestId }
+  const attempt = ctx.brStructuredIntakeClaim_(chat, { origin, edit: JSON.stringify(conflicting) })
+  assert.equal(attempt.conflict, true)
   assert.doesNotMatch([...props.values()][0], /answers|reviewToken|SYNTHETIC_PROOF/)
 })

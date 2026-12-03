@@ -478,7 +478,9 @@ function brStructuredIntakeClaim_(chat, preview) {
     var properties = PropertiesService.getScriptProperties();
     var saved = JSON.parse(properties.getProperty(key) || 'null');
     if (saved && saved.origin === preview.origin && saved.requestId === edit.requestId &&
-        saved.expectedRevision === edit.expectedRevision) return { edit: saved, submit: false };
+        saved.expectedRevision === edit.expectedRevision) {
+      return saved.actionId === edit.actionId ? { edit: saved, submit: false } : { conflict: true };
+    }
     var intent = { origin: preview.origin, requestId: edit.requestId, sourceLeadCode: edit.sourceLeadCode,
       actionId: edit.actionId, expectedRevision: edit.expectedRevision };
     properties.setProperty(key, JSON.stringify(intent));
@@ -515,12 +517,19 @@ function brStructuredIntakeApi_(p, confirm) {
   }
   if (p.confirmed !== true) return { ok: false, error: 'confirmation_required' };
   try {
+    var intent = JSON.parse(PropertiesService.getScriptProperties().getProperty('BR_STRUCTURED_INTAKE_QA:' + chat) || 'null');
+    if (intent && intent.origin === origin && intent.requestId === target.requestId &&
+        intent.sourceLeadCode === target.sourceLeadCode && intent.actionId === p.actionId) {
+      var readback = brStructuredIntakeReadReceipt_(chat, intent);
+      return readback ? { ok: true, receipt: readback } : { ok: false, error: 'unknown' };
+    }
     var saved = JSON.parse(tgGetVal_(cacheKey, chat) || 'null');
     if (!saved || saved.origin !== origin || saved.chatId !== chat || saved.review.actionId !== p.actionId ||
         saved.review.requestId !== target.requestId || JSON.parse(saved.edit).sourceLeadCode !== target.sourceLeadCode ||
         Date.now() - saved.reviewedAt >= 5 * 60000) return { ok: false, error: 'review_expired' };
     var claim = brStructuredIntakeClaim_(chat, saved);
     if (!claim) return { ok: false, error: 'busy' };
+    if (claim.conflict) return { ok: false, error: 'different_action' };
     var receipt = claim.submit ? brStructuredIntakeRecord_(chat, saved, true) : null;
     if (!receipt) receipt = brStructuredIntakeReadReceipt_(chat, claim.edit);
     return receipt ? { ok: true, receipt: receipt } : { ok: false, error: 'unknown' };
