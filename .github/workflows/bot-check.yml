@@ -45,6 +45,9 @@ jobs:
       - name: Telegram callback compatibility
         run: node --test .github/scripts/callback-compat.test.mjs
 
+      - name: Therapist roster push receipt
+        run: node --test .github/scripts/therapist-roster-push.test.mjs
+
       - name: Site desk quota isolation
         run: node --test .github/scripts/ws-quota.test.mjs
 
