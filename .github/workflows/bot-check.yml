@@ -45,6 +45,9 @@ jobs:
       - name: Telegram callback compatibility
         run: node --test .github/scripts/callback-compat.test.mjs
 
+      - name: Therapist roster push receipt
+        run: node --test .github/scripts/therapist-roster-push.test.mjs
+
       - name: Structured Telegram intake pilot
         run: node --test .github/scripts/structured-intake-wire.test.mjs .github/scripts/structured-intake-ui.test.mjs
 

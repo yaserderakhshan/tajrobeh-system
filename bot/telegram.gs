@@ -35852,12 +35852,27 @@ function tgThPush_() {
   if (!pub || !pub.list || !pub.list.length) return 'فهرست خالی';
   var sig = tgHash_(JSON.stringify(pub.list));
   if (!tgThPushDue_(sig, P.getProperty('TH_PUSH_H'), now, lastAt)) return 'بی‌تغییر';
-  var r = ssCampFetch_(TG_TH_WP_PUSH, { at: pub.at, list: pub.list });
+  var accepted;
+  function verifyReceipt(response) {
+    if (accepted !== undefined) return accepted;
+    try {
+      var body = JSON.parse(response.getContentText());
+      accepted = !!body && body.ok === true && body.n === pub.list.length;
+    } catch (e) { accepted = false; }
+    return accepted;
+  }
+  var r = ssCampFetch_(TG_TH_WP_PUSH, { at: pub.at, list: pub.list }, verifyReceipt);
+  if (!r) return 'بدون رمز';
   var code = r.getResponseCode();
-  if (code === 200) { P.setProperty('TH_PUSH_H', sig); P.setProperty('TH_PUSH_AT', String(now)); P.deleteProperty('TH_PUSH_404'); return '200'; }
+  if (code === 200 && verifyReceipt(r)) {
+    P.setProperties({ TH_PUSH_H: sig, TH_PUSH_AT: String(now) });
+    P.deleteProperty('TH_PUSH_404');
+    return '200';
+  }
   if (code === 404) { P.setProperty('TH_PUSH_404', String(now)); return '۴۰۴ (اسنیپت سایت هنوز منتشر نشده)'; }
-  tgErr_('tgThPush_: ' + code + ' ' + String(r.getContentText()).slice(0, 120));
-  return String(code);
+  var reason = code === 200 ? 'رسید نامعتبر وردپرس' : String(code);
+  tgErr_('tgThPush_: ' + reason);
+  return reason;
 }
 function tgThPushDue_(sig, lastSig, now, lastAt) { return sig !== lastSig || now - lastAt >= 60 * 60000; }
 

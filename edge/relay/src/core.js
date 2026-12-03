@@ -171,18 +171,22 @@ export class Store {
     const since = now - DAY_MS;
     const latency = this.rows(`
       WITH samples AS (
-        SELECT target, fin - recv AS elapsed_ms, accepted_attempt_ms AS attempt_ms
+        SELECT target, fin - recv AS elapsed_ms, accepted_attempt_ms AS attempt_ms,
+          MAX(0, fin - recv - accepted_attempt_ms) AS before_attempt_ms
         FROM q WHERE done = 1 AND fin > ? AND accepted_attempt_ms IS NOT NULL
       ), ranked AS (
-        SELECT target, elapsed_ms, attempt_ms,
+        SELECT target, elapsed_ms, attempt_ms, before_attempt_ms,
           COUNT(*) OVER (PARTITION BY target) AS samples,
           ROW_NUMBER() OVER (PARTITION BY target ORDER BY elapsed_ms) AS elapsed_rank,
-          ROW_NUMBER() OVER (PARTITION BY target ORDER BY attempt_ms) AS attempt_rank
+          ROW_NUMBER() OVER (PARTITION BY target ORDER BY attempt_ms) AS attempt_rank,
+          ROW_NUMBER() OVER (PARTITION BY target ORDER BY before_attempt_ms) AS before_attempt_rank
         FROM samples
       )
       SELECT target, MAX(samples) AS samples,
         MAX(CASE WHEN elapsed_rank = (95 * samples + 99) / 100 THEN elapsed_ms END) AS enqueue_to_ack_p95_ms,
-        MAX(CASE WHEN attempt_rank = (95 * samples + 99) / 100 THEN attempt_ms END) AS accepted_attempt_p95_ms
+        MAX(CASE WHEN attempt_rank = (95 * samples + 99) / 100 THEN attempt_ms END) AS accepted_attempt_p95_ms,
+        MAX(CASE WHEN before_attempt_rank = (95 * samples + 99) / 100 THEN before_attempt_ms END)
+          AS before_accepted_attempt_p95_ms
       FROM ranked GROUP BY target ORDER BY target`, since);
     const sum = (kind) => Number(this.rows('SELECT COALESCE(SUM(n), 0) AS s FROM ev WHERE kind = ? AND ts > ?', kind, since)[0].s);
     return {
