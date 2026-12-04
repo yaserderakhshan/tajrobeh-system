@@ -16086,7 +16086,11 @@ function tgPrKb_(p) {
   var first = p.blocked ? [{ text: '⛔ تصمیم تیم: روی سایت نمی‌رود', callback_data: 'pr:ed' + s }]
             : val.block.length ? [{ text: '🔒 تأیید قفل است؛ اول اصلاح کن', callback_data: 'pr:ed' + s }]
             : [{ text: '✅ تأیید و انتشار', callback_data: 'pr:pub' + s }];
-  return { inline_keyboard: [first, [{ text: '✏️ اصلاح', callback_data: 'pr:ed' + s }, { text: '⏭ بعدی', callback_data: 'pr:nx' + s }]] };
+  var rows = [first, [{ text: '✏️ اصلاح', callback_data: 'pr:ed' + s }, { text: '⏭ بعدی', callback_data: 'pr:nx' + s }]];
+  if (prqPublicPreviewEnabled_() && p.isT && !p.blocked) {
+    rows.push([{ text: 'پیش‌نمایش انتقال پروفایل', callback_data: 'pr:ppv' + s }]);
+  }
+  return { inline_keyboard: rows };
 }
 /* زیرمنوی «✏️ اصلاح» */
 function tgPrEditKb_(p) {
@@ -16619,6 +16623,7 @@ function tgPrCb_(cq, arg) {
   var v = r.v;
 
   if (act === 'sh') return tgPrShow_(chat, r.row, cq.message.photo ? 0 : msgId);
+  if (act === 'ppv') return tgSend_(chat, prqPublicProfileText_(prqPublicProfilePreview_(r)));
   if (act === 'ed') { var pE = tgPrPlan_(r); return tgSend_(chat, '✏️ <b>اصلاح</b> · ' + tgEsc_(pE.name) + '\nکدام را عوض کنم؟', tgPrEditKb_(pE)); }   /* v170.23.6 */
   if (act === 'pub') {   /* v170.23.6: تأیید؛ اگر قفل است انتشار نمی‌شود، اگر چیزی برای انتشار نیست فقط بازبینی ثبت می‌شود */
     var pP = tgPrPlan_(r), vP = tgPrValid_(pP);

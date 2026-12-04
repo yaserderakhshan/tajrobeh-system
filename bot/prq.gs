@@ -618,3 +618,141 @@ function tgPqApiSaveEducation_(chat, p) {
   var result = prqEducationSubmit_(chat, prqEducationItem_(chat, source, text));
   return result.ok ? { ok: true, status: result.receipt.state } : result;
 }
+
+/* B16: پیش‌نمایش فقط‌خواندنیِ صفحهٔ تأییدشده و کارت‌های پیوندخورده. */
+cfg_('BRIDGE_PUBLIC_PROFILE_PREVIEW', '');
+var PRQ_PUBLIC_PROFILE_URL = BR_ORIGIN_DEF + '/api/v2/legacy/bot-confirmed-public-profile-preview';
+var PRQ_PUBLIC_PROFILE_FIELDS = {
+  displayName: ['نام نمایشی', ['site_name'], 'display', 'name'],
+  approach: ['رویکرد', ['site_sp', 'approach'], 'sp', 'sp'],
+  topics: ['حوزه‌های کار', ['focus'], 'focus'],
+  languages: ['زبان‌ها', ['langs'], 'langs'],
+  city: ['شهر', ['site_city', 'city'], 'city', 'city'],
+  country: ['کشور', []],
+  sessionModes: ['شیوهٔ جلسه', ['mode'], 'mode'],
+  education: ['تحصیلات', ['degree'], 'degree'],
+  bio: ['معرفی', []]
+};
+
+function prqPublicPreviewEnabled_() {
+  return String(cfg_('BRIDGE_PUBLIC_PROFILE_PREVIEW', '')) === '1';
+}
+
+function prqPublicValue_(raw) {
+  if (typeof raw !== 'string') return null;
+  var value = raw.trim();
+  return value && value.length <= 4000 && !/[<>]/.test(value) && !tgOkBad_(value) ? value : null;
+}
+
+function prqPublicRevision_(value) {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
+function prqPublicBridgeRead_(chat) {
+  var url = brScopedUrl_(PRQ_PUBLIC_PROFILE_URL);
+  var headers = prqEducationHeaders_(chat, 'legacy-confirmed-public-profile-preview.v1:', 'chatId=' + chat);
+  if (!url || !headers) return null;
+  var response = prqHttp_('get', url, '', headers);
+  if (response.code !== 200 || response.text.length > 20000) return null;
+  var value = praJ_(response.text);
+  return value && prqEducationGuid_(value.providerUserId) && value.fields && value.fields.userId === value.providerUserId &&
+    /^[A-Z]{2}$/.test(value.regionCode) && Number.isSafeInteger(value.pageId) && value.pageId > 0 &&
+    prqPublicRevision_(value.revision) ? value : null;
+}
+
+function prqPublicHubPath_(url) {
+  var match = /^https:\/\/tajrobeh\.life(\/team\/[^/?#\s]+)\/?$/i.exec(String(url || '').trim());
+  if (!match) return '';
+  try {
+    var path = decodeURIComponent(match[1]) + '/';
+    return /^\/team\/[^/\s?#]+\/$/.test(path) ? path : '';
+  } catch (error) { return ''; }
+}
+
+function prqPublicProfilePreview_(selected) {
+  if (!prqPublicPreviewEnabled_() || !selected || !selected.v) return { state: 'unavailable' };
+  if (!selected.v.id) return { state: 'identity_conflict' };
+  var requested = selected.v;
+  var members = String(requested.chat || '').trim().split(/[,،;\s]+/).filter(Boolean);
+  if (members.length !== 1 || !/^[1-9]\d{0,15}$/.test(members[0])) return { state: 'identity_conflict' };
+  var chat = members[0];
+  var rows = tgPrAll_().filter(function (row) {
+    return String(row.v.chat || '').trim().split(/[,،;\s]+/).indexOf(chat) >= 0;
+  });
+  if (rows.length !== 1 || rows[0].v.id !== requested.id || rows[0].row !== selected.row)
+    return { state: 'identity_conflict' };
+  var v = rows[0].v;
+  if (!/T/.test(v.roles || '') || /نمی‌رود/.test(v.status || '') || /فقط برای تیم/.test(v.consent || ''))
+    return { state: 'not_public' };
+  var hubPath = prqPublicHubPath_(v.page);
+  if (!hubPath) return { state: 'page_unmapped' };
+  var confirmed = prqPublicBridgeRead_(chat);
+  if (!confirmed) return { state: 'bridge_unavailable' };
+  var site;
+  try { site = tgDir_('confirmed_profile_preview', { providerUserId: confirmed.providerUserId, pageId: confirmed.pageId }); }
+  catch (error) { return { state: 'site_unavailable' }; }
+  if (!site || site.providerUserId !== confirmed.providerUserId || site.pageId !== confirmed.pageId ||
+      site.path !== hubPath || !prqPublicRevision_(site.revision) || !site.values || !Array.isArray(site.cardPages))
+    return { state: 'page_conflict' };
+
+  var cards = [];
+  for (var i = 0; i < site.cardPages.length; i++) {
+    var page = site.cardPages[i];
+    if (!page || !Number.isSafeInteger(page.pageId) || page.pageId <= 0 || !prqPublicRevision_(page.revision) ||
+        !Array.isArray(page.cards) || ['matched', 'conflict'].indexOf(page.state) < 0 ||
+        cards.some(function (item) { return item.pageId === page.pageId; })) return { state: 'page_conflict' };
+    if (page.state === 'matched' && page.cards.length !== 1) return { state: 'page_conflict' };
+    var card = page.state === 'matched' ? page.cards[0] : null;
+    if (card && ['thc', 'p3', 'supc'].indexOf(card.kind) < 0) return { state: 'page_conflict' };
+    cards.push({ pageId: page.pageId, revision: page.revision, state: page.state,
+      kind: card ? card.kind : null, values: card ? card.values : null });
+  }
+  cards.sort(function (a, b) { return a.pageId - b.pageId; });
+  var fields = Object.keys(PRQ_PUBLIC_PROFILE_FIELDS).map(function (key) {
+    var field = PRQ_PUBLIC_PROFILE_FIELDS[key];
+    var approved = prqPublicValue_(confirmed.fields[key]);
+    var candidate = null;
+    field[1].some(function (hubKey) { candidate = prqPublicValue_(v[hubKey]); return candidate !== null; });
+    var published = field[2] ? prqPublicValue_(site.values[field[2]]) : null;
+    return { key: key, label: field[0], candidate: candidate, approved: approved, page: published,
+      state: !approved ? 'needs_confirmation' : !field[2] ? 'unmapped' :
+        approved === published ? 'same' : (candidate && candidate !== approved ? 'source_conflict' : 'different'),
+      cards: field[3] ? cards.map(function (entry) {
+        var current = entry.values ? prqPublicValue_(entry.values[field[3]]) : null;
+        return { pageId: entry.pageId, current: current, state: entry.state === 'conflict' ? 'conflict' :
+          current === null ? 'unobserved' : !approved ? 'needs_confirmation' : approved === current ? 'same' : 'different' };
+      }) : [] };
+  });
+  var baseline = { bridge: confirmed.revision, page: site.revision, cards: cards.map(function (entry) {
+    return [entry.pageId, entry.revision];
+  }), hub: brHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
+      JSON.stringify(fields.map(function (field) { return [field.key, field.candidate]; })), Utilities.Charset.UTF_8)) };
+  return { state: 'preview', pageId: confirmed.pageId, region: confirmed.regionCode, baseline: baseline,
+    fields: fields, cardCoverage: cards.length ? 'linked_only' : 'unknown' };
+}
+
+function prqPublicProfileText_(preview) {
+  var errors = {
+    unavailable: 'پیش‌نمایش در دسترس نیست.',
+    not_public: 'این پروفایل برای انتشار عمومی مجاز نیست.',
+    identity_conflict: 'شناسهٔ تلگرام این پروفایل در هاب یکتا نیست.',
+    page_unmapped: 'نشانی صفحهٔ تیم روی ردیف هاب ثبت نشده یا معتبر نیست.',
+    bridge_unavailable: 'بریج پروفایل عمومی تأییدشده و صفحهٔ یکتا را برنگرداند.',
+    site_unavailable: 'بازخوانی صفحه و کارت‌ها از سایت ممکن نشد.',
+    page_conflict: 'شناسه یا نسخهٔ صفحه و کارت‌ها با پیش‌نمایش نمی‌خواند.'
+  };
+  if (preview.state !== 'preview') return errors[preview.state] || errors.unavailable;
+  var lines = ['<b>پیش‌نمایش انتقال پروفایل</b>', 'صفحهٔ تیم و کارت‌های دارای پیوند مستقیم بررسی شدند.', ''];
+  var status = { same: 'یکسان', different: 'متفاوت', needs_confirmation: 'نیاز به تأیید', unmapped: 'بدون نگاشت',
+    source_conflict: 'اختلاف هاب و بریج' };
+  preview.fields.forEach(function (f) {
+    lines.push('• ' + f.label + ' · ' + status[f.state]);
+    if (f.approved && f.state !== 'same') {
+      lines.push('  بریج: ' + tgEsc_(tgPrCut_(f.approved, 100)) + '  |  سایت: ' + tgEsc_(tgPrCut_(f.page || 'بدون شاهد', 100)));
+    }
+    var changed = f.cards.filter(function (c) { return c.state === 'different' || c.state === 'conflict'; });
+    if (changed.length) lines.push('  کارت‌های دارای اختلاف: ' + tgFa_(changed.length));
+  });
+  if (preview.cardCoverage === 'unknown') lines.push('', 'کارتِ دارای پیوند قطعی پیدا نشد.');
+  return lines.join('\n');
+}
