@@ -13,7 +13,7 @@ function tj_school_live_events() {
 		$j = json_decode( wp_remote_retrieve_body( $r ), true );
 		if ( is_array( $j ) && ! empty( $j['ok'] ) && isset( $j['events'] ) && is_array( $j['events'] ) ) {
 			$ok = true;
-			$keep = array( 'code', 'title', 'topic', 'dateIso', 'time', 'kind', 'presenter', 'register', 'poster', 'instagram', 'intro', 'perm', 'rec', 'highlights', 'stage', 'slug', 'desc', 'botLink', 'contribLink', 'access', 'mins', 'place', 'feedbackLink', 'status', 'revision' );
+			$keep = array( 'code', 'title', 'topic', 'dateIso', 'time', 'kind', 'presenter', 'register', 'poster', 'instagram', 'intro', 'perm', 'rec', 'highlights', 'stage', 'slug', 'desc', 'botLink', 'contribLink', 'access', 'mins', 'place', 'feedbackLink', 'status', 'revision', 'journalBridge' );
 			foreach ( $j['events'] as $e ) {
 				if ( ! is_array( $e ) || empty( $e['code'] ) || empty( $e['dateIso'] ) ) { continue; }
 				$o = array();

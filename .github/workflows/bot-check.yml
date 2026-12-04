@@ -48,8 +48,20 @@ jobs:
       - name: Therapist roster push receipt
         run: node --test .github/scripts/therapist-roster-push.test.mjs
 
+      - name: آمار منطقه‌ای تلگرام با دادهٔ ساختگی
+        run: node --test .github/scripts/telegram-activity.test.mjs
+
+      - name: Telegram personal tickets pilot entry
+        run: node --test .github/scripts/ticket-entry.test.mjs
+
+      - name: Telegram widget pilot
+        run: node --test .github/scripts/widget-pilot.test.mjs
+
+      - name: Structured Telegram intake pilot
+        run: node --test .github/scripts/structured-intake-wire.test.mjs .github/scripts/structured-intake-ui.test.mjs
+
       - name: Site desk quota isolation
-        run: node --test .github/scripts/ws-quota.test.mjs
+        run: node --test .github/scripts/ws-quota.test.mjs .github/scripts/cutover-idle.test.mjs
 
       # v170.23 کار ۸ (۱۸ مهر ۱۴۰۵): مرور امنیتی خودکار فقط روی خط‌های تازهٔ فایل‌های عوض‌شده؛ خطا یعنی مرج نه
       - name: مرور امنیتی فایل‌های عوض‌شده

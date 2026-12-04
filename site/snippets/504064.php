@@ -38,7 +38,8 @@ add_action('rest_api_init', function () {
         'permission_callback' => function () { return current_user_can('manage_options'); },
     ));
     register_rest_route('tj/v1', '/dir', array(
-        'methods' => 'POST', 'callback' => 'tjd_route', 'permission_callback' => 'tjd_auth',
+        'methods' => 'POST', 'callback' => function (WP_REST_Request $r) { return tjd_route($r, true); },
+        'permission_callback' => 'tjd_auth',
     ));
     register_rest_route('tj/v1', '/dir/pair', array(
         'methods' => 'POST', 'callback' => 'tjd_pair', 'permission_callback' => '__return_true',
@@ -91,7 +92,7 @@ function tjd_auth(WP_REST_Request $r) {
 }
 
 /* ───── مسیر اصلی ───── */
-function tjd_route(WP_REST_Request $r) {
+function tjd_route(WP_REST_Request $r, $paired = false) {
     $d = json_decode($r->get_body(), true);
     if (!is_array($d)) return new WP_Error('tjd_json', 'bad json', array('status' => 400));
     $op = isset($d['op']) ? $d['op'] : '';
@@ -101,8 +102,26 @@ function tjd_route(WP_REST_Request $r) {
         }
         if ($op === 'find') return tjd_find($d);
         if ($op === 'preview') return tjd_preview($d);
+        if (($op === 'confirmed_profile_preview' || $op === 'confirmed_profile_receipt') && isset($d['nonce'])) {
+            if (!is_string($d['nonce']) || !preg_match('/\A[a-f0-9-]{36}\z/', $d['nonce']))
+                return new WP_Error('tjd_profile_preview', 'invalid nonce', array('status' => 400));
+            unset($d['nonce']);
+        }
+        if ($op === 'confirmed_profile_preview') {
+            if (!function_exists('tjp_confirmed_profile_preview')) return new WP_Error('tjd_profile_preview', 'preview unavailable', array('status' => 404));
+            return tjp_confirmed_profile_preview($d);
+        }
+        if ($op === 'confirmed_profile_publish' || $op === 'confirmed_profile_receipt') {
+            if (!$paired) return new WP_Error('tjd_profile_auth', 'paired bot required', array('status' => 403));
+            if (!function_exists('tjp_public_profile_publish')) return new WP_Error('tjd_profile_publish', 'publication unavailable', array('status' => 404));
+            return tjp_public_profile_publish($d, $op === 'confirmed_profile_publish');
+        }
         if ($op === 'publish') return tjd_publish($d);
         if ($op === 'evlite') return tjd_evlite($d);   /* v1.2: رویداد سبک J-07 */
+        if ($op === 'person_photo_receipt') {
+            $receipt = function_exists('tjp_read_photo_receipt') ? tjp_read_photo_receipt((int) ($d['postId'] ?? 0), $d['actionId'] ?? null) : null;
+            return $receipt ?? new WP_Error('tjd_receipt', 'receipt unavailable', array('status' => 404));
+        }
         if ($op === 'person') {
             if (!function_exists('tjp_upsert')) throw new Exception('people snippet missing');
             return tjp_upsert(isset($d['person']) ? (array) $d['person'] : array());

@@ -592,6 +592,39 @@ test('تیکت مالی به نقش و گفت‌وگوی خصوصی اصلی م�
   assert.equal(describeTelegram(JSON.stringify(unknownAudience), unknownAudience, false, true).target, 'bot');
 });
 
+test('رله نشان نسخه‌دار تیکت و شکل قدیمی آن را بدون تغییر به بریج می‌رساند', () => {
+  for (const prefix of ['k_', 'h_c_', 'h_t_']) {
+    const ticket = prefix + 'a'.repeat(32);
+    const quote = upd(1, 2, 'پاسخ آزمایشی');
+    quote.message.reply_to_message = {
+      chat: { id: 2, type: 'private' },
+      from: { is_bot: true, username: 'sample_bot' },
+      text: '',
+    };
+    for (const suffix of ['', '~Signed_Review-0', '~' + 'a'.repeat(512)]) {
+      const marker = ticket + suffix;
+      quote.message.reply_to_message.text = 'Ticket messages\n/ticket_reply ' + marker;
+      const raw = JSON.stringify(quote);
+      const routed = describeTelegram(raw, quote, false, true);
+      assert.equal(routed.target, 'bridge');
+      assert.equal(routed.body, raw);
+      const manual = upd(2, 2, '/ticket_reply ' + marker + ' synthetic reply');
+      assert.equal(describeTelegram(JSON.stringify(manual), manual, false, true).target, 'bridge');
+      if (suffix) {
+        const open = upd(3, 2, '/start ' + marker);
+        assert.equal(describeTelegram(JSON.stringify(open), open, false, true).target, 'bot');
+      }
+    }
+    for (const suffix of ['~', '~a/b', '~' + 'a'.repeat(513)]) {
+      quote.message.reply_to_message.text = 'Ticket messages\n/ticket_reply ' + ticket + suffix;
+      assert.equal(describeTelegram(JSON.stringify(quote), quote, false, true).target, 'bot');
+    }
+    quote.message.reply_to_message.text = 'Ticket messages\n/ticket_reply ' + ticket + '~Signed_Review-0';
+    quote.message.reply_to_message.chat.id = 3;
+    assert.equal(describeTelegram(JSON.stringify(quote), quote, false, true).target, 'bot');
+  }
+});
+
 test('رسید همان سفارش تتر فقط از چت خصوصی به بریج می‌رود', () => {
   const update = upd(1, 2, '/start tu_' + 'b'.repeat(32));
   const route = (enabled) => describeTelegram(JSON.stringify(update), update, false, enabled).target;

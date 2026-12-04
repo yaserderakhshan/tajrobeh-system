@@ -47,8 +47,10 @@ var CFG_NOTE = {
   LEAD_SPEED_ENABLED: 'روشن بودن پاسخ زیر ۱۰ دقیقه و فهرست اولویت ۹:۳۰ پذیرش (leadspeed.gs): «بله» = روشن (v170.23.12)',
   LEAD_SCORE_WEIGHTS: 'وزن‌های امتیاز فهرست اولویت: {"fresh": 3, "complete": 2, "intro": 2, "channel": 1, "noans": -1, "due": 3} (JSON، اختیاری؛ v170.23.12)',
   BRIDGE_CONTINUE: 'ادامهٔ اختیاری مسیر مراجع در بریج (بله = روشن؛ خالی = خاموش)',
+  BRIDGE_TELEGRAM_ACTIVITY: 'ثبت دسته‌ای فعالیت احرازشده و آمار منطقه‌ای ناظر (بله = روشن؛ خالی = خاموش)',
   BRIDGE_LEAD_RECEIPTS: 'ثبت لید تلگرام را با استعلام کد از پل تأیید کن (بله = روشن؛ خالی = خاموش)',
   BRIDGE_VERIFIED_TELEGRAM_INTAKE: 'ارسال لید مینی‌اپ بدون شماره یا نام کاربری از مسیر امضاشدهٔ بریج، همراه با کلید رسید لید (بله = روشن؛ خالی = خاموش)',
+  BRIDGE_RECEPTION_EVENT_FEED: 'ارسال رخداد ثبت صحبت شد از پذیرش بات به خوراک بریج (بله = روشن؛ خالی = خاموش)',
   BRIDGE_NURTURE_SYNC: 'پیش از ارسال پیگیری فرم، وضعیت رزرو همان کد از پل خوانده شود (بله = روشن؛ خالی = خاموش)',
   NURTURE_ENABLED: 'روشن بودن پیگیری گیرکرده‌ها (nurture.gs): «بله» = روشن؛ ارسال واقعی فقط با «بفرست» یاسر یا پس از سه تأیید پشت‌سرهم (v170.23.13)',
   NURTURE_1: 'متن پیام ۱ «فرم بی‌معارفه» با جای {name}؛ حداکثر دو جمله (اختیاری؛ خالی = پیش‌نویس nurture.gs؛ v170.23.13)',
@@ -81,10 +83,23 @@ var CFG_NOTE = {
   TG_FEAT_TIME: 'قالب زمان تلگرام برای مراجع خارج از ایران (v170.124؛ 1 = روشن، خالی = خاموش)', TG_FEAT_BTN: 'دکمهٔ رنگی (v170.124؛ 1 = روشن)', TG_FEAT_RICH: 'پیام غنی با بخش بازشونده (v170.124؛ 1 = روشن)',
   TG_FEAT_POLL: 'نظرسنجی کارکنان /poll (v170.124؛ 1 = روشن؛ allowed_updates با ثبت دوبارهٔ وبهوک عوض می‌شود)', TG_FEAT_CARD: 'کارت زنده (ویجت) فقط چت خصوصی (v170.124؛ 1 = روشن)',
   TG_FEAT_BIZ: 'پذیرش update های حساب رسمی Business (v170.124؛ 1 = روشن؛ پاسخ واقعی فقط با TG_BIZ_LIVE)', TG_BIZ_LIVE: 'پاسخ واقعی بات روی حساب‌های رسمی (v170.124؛ 1 = روشن؛ فقط با اجازهٔ یاسر)',
+  TG_CARD_QA_CHATS: 'چت‌های خصوصی مجاز برای نمونهٔ ساختگی ویجت؛ خالی = هیچ‌کس',
+  BRIDGE_SCHOOL_INTEREST_QA_SLUG: 'کد دورهٔ مجاز برای آزمون پیش‌ثبت‌نام نوبت بعد',
+  BRIDGE_SCHOOL_INTEREST_QA_CHATS: 'چت‌های خصوصی مجاز آزمون پیش‌ثبت‌نام؛ خالی = هیچ‌کس',
+  BRIDGE_INTRO_FOLLOW_UP_QA_TARGET: 'شناسه و نسخهٔ معارفهٔ QA برای آزمون پاسخ',
+  BRIDGE_INTRO_FOLLOW_UP_QA_CHATS: 'چت‌های خصوصی مجاز آزمون معارفه؛ خالی = هیچ‌کس',
   TG_POLL_CHAT: 'چت هدف نظرسنجی کارکنان (v170.124؛ خالی = همان چت سازنده)', TG_CAL_GENERAL: 'شناسهٔ تقویم عمومی مدرسه (v170.124؛ خالی = تقویم ردیف MODERN-۱)',
   BRIDGE_SCHOOL_READ: 'خواندن امضاشدهٔ برنامهٔ مدرسه از پل (v170.124، K390.3؛ 1 = روشن)', BRIDGE_SCHOOL_URL: 'نشانی برنامهٔ مدرسه در پل (v170.124؛ خالی = پیش‌فرض، off = خاموش)',
+  BRIDGE_SCHOOL_JOURNAL_MINI_APP: 'ورود ژورنال کلاب از منوی دانشجو به مینی‌اپ بریج؛ 1 = روشن، خالی = خاموش',
+  BRIDGE_SCHOOL_REGISTRATION_QA: 'ثبت‌نام و رضایت مدرسه فقط برای QA صریح؛ پیش‌فرض خاموش',
+  BRIDGE_SCHOOL_REGISTRATION_QA_CHATS: 'آرایهٔ چت‌های خصوصی مجاز QA؛ خالی = هیچ‌کس',
+  BRIDGE_SCHOOL_REGISTRATION_QA_OCCURRENCES: 'نگاشت یک‌به‌یک کد رویداد به UUID وقوع مجاز QA؛ خالی = هیچ رویداد',
+  BRIDGE_PAYPAL_MINI_APP: 'ورود پی‌پال به Telegram WebApp بریج؛ پیش‌فرض خاموش',
+  BRIDGE_PAYPAL_MINI_APP_CHATS: 'چت‌های خصوصی مجاز پایلوت پی‌پال؛ خالی = هیچ‌کس',
   BRIDGE_SCHOOL_PERSONAL_READ: 'برنامهٔ شخصی مدرسه با پیوند و عضویت جاری در بریج؛ فقط پس از پذیرش قرارداد chatId/requestId و همراه BRIDGE_SCHOOL_READ؛ پیش‌فرض خاموش',
   BRIDGE_CONFIRMED_PROFILE_EDUCATION: 'مصرف قرارداد نسخه‌دار تحصیلات بریج؛ پیش‌فرض خاموش',
+  BRIDGE_PUBLIC_PROFILE_PREVIEW: 'خواندن پیش‌نمایش پروفایل عمومی تأییدشده از بریج و سایت؛ پیش‌فرض خاموش',
+  BRIDGE_PUBLIC_PROFILE_PUBLISH: 'انتشار نسخه‌دار از کارت بازبینی تیم؛ پیش‌فرض خاموش',
   BRIDGE_CONFIRMED_PROFILE_EDUCATION_WRITE_CHATS: 'چت‌های مجاز پایلوت ویرایش تحصیلات نسخه‌دار، جداشده با ویرگول',
   BRIDGE_CONFIRMED_PROFILE_CITY_WRITE_CHATS: 'شناسه‌های چت پایلوت ثبت نسخه‌دار شهر در بریج، جداشده با ویرگول',
   BRIDGE_CONFIRMED_PROFILE_CITY: 'نمایش شهر تأییدشدهٔ بریج هنگام باز کردن سؤال شهر در بات؛ 1 = روشن',
@@ -92,7 +107,7 @@ var CFG_NOTE = {
   BR_FEED_MIN: 'فاصلهٔ ساخت خوراک مچ برای پل، دقیقه (v170.124؛ پیش‌فرض ۶۰)'
 };
 /* کلیدهایی که خالی بودنشان مجاز است (جایگزین دارند) */
-var CFG_OPTIONAL = ['TG_PILOT_MINI_APP_URL', 'RECEPTION_USER', 'SCHOOL_CHIEF_USER', 'RM_FOLDER_ID', 'TG_INP_SEED', 'TG_INP_MIG68', 'PT_M0924', 'TG_RELAY_BASE', 'CM_FIX_HINTS', 'CM_FIX_SKIP', 'CM_FIX_FORCE', 'CM_FIX_CALL', 'TG_ROUTE', 'TG_CONTRACT_VER', 'MIG_HUB', 'MIG_ENABLED', 'MIG_CHECKLIST', 'MIG_INVITE_TEXT', 'MIG_V2_LOGIN_URL', 'MIG_V2DEV_MSG', 'GEMINI_PAID', 'PSY_WELCOME', 'PSY_NATIONAL_NET', 'PSY_FIRST_MIN', 'PSY_FOLLOW_MIN', 'ASSIST_ENABLED', 'ASSIST_MODE', 'ASSIST_GEMINI_PAID', 'ASSIST_MATCH_MIN', 'ASSIST_RATE', 'ASSIST_KB_TEAMS', 'ASSIST_TOOLS', 'ASSIST_WEEKLY', 'ASSIST_REWRITE', 'ASSIST_GEMINI_DAILY', 'ASSIST_GEMINI_DRAFT', 'ASSIST_IDX_MIN', 'ASSIST_EDGE_URL', 'LEAD_SPEED_ENABLED', 'LEAD_SCORE_WEIGHTS', 'BRIDGE_PILOT_ORIGIN', 'BRIDGE_NURTURE_SYNC', 'BRIDGE_LEAD_RECEIPTS', 'BRIDGE_VERIFIED_TELEGRAM_INTAKE', 'BRIDGE_CONTINUE', 'NURTURE_ENABLED', 'NURTURE_1', 'NURTURE_2', 'NURTURE_3', 'NURTURE_INTRO_1', 'NURTURE_INTRO_2', 'NURTURE_INTRO_3', 'REACTIVATE_ENABLED', 'REACTIVATE_TEXT', 'EVL_APPROVER', 'LEAD_SLA', 'GEM_CREDIT_USD', 'GEM_CREDIT_END', 'GEM_SPENT_ADJ_USD', 'GEM_CREDIT_EUR', 'GEM_MONTH_EUR', 'GEM_EUR_USD', 'GEM_ALERT_PCT', 'VERTEX_PROJECT', 'VERTEX_LOCATION', 'GEM_BACKEND', 'COVER_ON', 'COVER_DAILY', 'COVER_REFS', 'MAGSEO_ON', 'MAGSEO_DAILY', 'BRIDGE_TG_URL', 'BRIDGE_TEST_CHATS', 'BRIDGE_TEST_MUTE', 'BRIDGE_LEAD_URL', 'BRIDGE_WAVE_URL', 'WAVE_THER_MSG', 'BRIDGE_SCH_URL', 'BRIDGE_SCH_FORMS', 'BRIDGE_SLOTS_URL', 'BRIDGE_CUTOVER_URL', 'BRIDGE_CUTOVER_EVERY_H', 'TG_FEAT_TIME', 'TG_FEAT_BTN', 'TG_FEAT_RICH', 'TG_FEAT_POLL', 'TG_FEAT_CARD', 'TG_FEAT_BIZ', 'TG_BIZ_LIVE', 'TG_POLL_CHAT', 'TG_CAL_GENERAL', 'BRIDGE_SCHOOL_READ', 'BRIDGE_SCHOOL_PERSONAL_READ', 'BRIDGE_SCHOOL_URL', 'BRIDGE_PROFILE_QUEUE', 'BRIDGE_PROFILE_URL', 'BRIDGE_CONFIRMED_PROFILE_CITY', 'BRIDGE_CONFIRMED_PROFILE_CITY_WRITE_CHATS', 'BRIDGE_CONFIRMED_PROFILE_EDUCATION', 'BRIDGE_CONFIRMED_PROFILE_EDUCATION_WRITE_CHATS', 'BR_FEED_MIN'];
+var CFG_OPTIONAL = ['BRIDGE_SCHOOL_JOURNAL_MINI_APP', 'TG_PILOT_MINI_APP_URL', 'RECEPTION_USER', 'SCHOOL_CHIEF_USER', 'RM_FOLDER_ID', 'TG_INP_SEED', 'TG_INP_MIG68', 'PT_M0924', 'TG_RELAY_BASE', 'CM_FIX_HINTS', 'CM_FIX_SKIP', 'CM_FIX_FORCE', 'CM_FIX_CALL', 'TG_ROUTE', 'TG_CONTRACT_VER', 'MIG_HUB', 'MIG_ENABLED', 'MIG_CHECKLIST', 'MIG_INVITE_TEXT', 'MIG_V2_LOGIN_URL', 'MIG_V2DEV_MSG', 'GEMINI_PAID', 'PSY_WELCOME', 'PSY_NATIONAL_NET', 'PSY_FIRST_MIN', 'PSY_FOLLOW_MIN', 'ASSIST_ENABLED', 'ASSIST_MODE', 'ASSIST_GEMINI_PAID', 'ASSIST_MATCH_MIN', 'ASSIST_RATE', 'ASSIST_KB_TEAMS', 'ASSIST_TOOLS', 'ASSIST_WEEKLY', 'ASSIST_REWRITE', 'ASSIST_GEMINI_DAILY', 'ASSIST_GEMINI_DRAFT', 'ASSIST_IDX_MIN', 'ASSIST_EDGE_URL', 'LEAD_SPEED_ENABLED', 'LEAD_SCORE_WEIGHTS', 'BRIDGE_PILOT_ORIGIN', 'BRIDGE_NURTURE_SYNC', 'BRIDGE_LEAD_RECEIPTS', 'BRIDGE_TELEGRAM_ACTIVITY', 'BRIDGE_VERIFIED_TELEGRAM_INTAKE', 'BRIDGE_RECEPTION_EVENT_FEED', 'BRIDGE_CONTINUE', 'NURTURE_ENABLED', 'NURTURE_1', 'NURTURE_2', 'NURTURE_3', 'NURTURE_INTRO_1', 'NURTURE_INTRO_2', 'NURTURE_INTRO_3', 'REACTIVATE_ENABLED', 'REACTIVATE_TEXT', 'EVL_APPROVER', 'LEAD_SLA', 'GEM_CREDIT_USD', 'GEM_CREDIT_END', 'GEM_SPENT_ADJ_USD', 'GEM_CREDIT_EUR', 'GEM_MONTH_EUR', 'GEM_EUR_USD', 'GEM_ALERT_PCT', 'VERTEX_PROJECT', 'VERTEX_LOCATION', 'GEM_BACKEND', 'COVER_ON', 'COVER_DAILY', 'COVER_REFS', 'MAGSEO_ON', 'MAGSEO_DAILY', 'BRIDGE_TG_URL', 'BRIDGE_TEST_CHATS', 'BRIDGE_TEST_MUTE', 'BRIDGE_LEAD_URL', 'BRIDGE_WAVE_URL', 'WAVE_THER_MSG', 'BRIDGE_SCH_URL', 'BRIDGE_SCH_FORMS', 'BRIDGE_SLOTS_URL', 'BRIDGE_CUTOVER_URL', 'BRIDGE_CUTOVER_EVERY_H', 'TG_FEAT_TIME', 'TG_FEAT_BTN', 'TG_FEAT_RICH', 'TG_FEAT_POLL', 'TG_FEAT_CARD', 'TG_FEAT_BIZ', 'TG_BIZ_LIVE', 'TG_POLL_CHAT', 'TG_CAL_GENERAL', 'BRIDGE_SCHOOL_READ', 'BRIDGE_SCHOOL_PERSONAL_READ', 'BRIDGE_SCHOOL_URL', 'BRIDGE_PROFILE_QUEUE', 'BRIDGE_PROFILE_URL', 'BRIDGE_CONFIRMED_PROFILE_CITY', 'BRIDGE_CONFIRMED_PROFILE_CITY_WRITE_CHATS', 'BRIDGE_CONFIRMED_PROFILE_EDUCATION', 'BRIDGE_CONFIRMED_PROFILE_EDUCATION_WRITE_CHATS', 'BRIDGE_PUBLIC_PROFILE_PREVIEW', 'BRIDGE_PUBLIC_PROFILE_PUBLISH', 'BR_FEED_MIN', 'BRIDGE_SCHOOL_REGISTRATION_QA', 'BRIDGE_SCHOOL_REGISTRATION_QA_CHATS', 'BRIDGE_SCHOOL_REGISTRATION_QA_OCCURRENCES', 'BRIDGE_PAYPAL_MINI_APP', 'BRIDGE_PAYPAL_MINI_APP_CHATS', 'BRIDGE_TICKETS_MINI_APP_QA', 'BRIDGE_TICKETS_MINI_APP_QA_CHATS', 'TG_CARD_QA_CHATS', 'BRIDGE_SCHOOL_INTEREST_QA_SLUG', 'BRIDGE_SCHOOL_INTEREST_QA_CHATS', 'BRIDGE_INTRO_FOLLOW_UP_QA_TARGET', 'BRIDGE_INTRO_FOLLOW_UP_QA_CHATS'];
 /* v170.9: کلیدهای لازمی که در Property خالی‌اند (فقط نام). روی دیپلوی آزمایشی سنجیده می‌شود؛ هر کدام خالی = انتشار متوقف */
 function cfgMissing_() {
   var o = cfgPropGet_();

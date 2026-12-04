@@ -742,6 +742,44 @@ body:has(#tjapp) .wp-site-blocks, body:has(#tjapp) main, body:has(#tjapp) .entry
     if (def.entry) run(def.entry, {}, true);
   }
 
+  /* tj:paypal-entry:start */
+  function paypalMiniEntry(response, initData, replace, pilot) {
+    if (pilot || !response || response.ok !== true || typeof initData !== 'string' || !initData || initData.length > 16384) throw new Error('paypal-entry-unavailable');
+    var url = new URL(response.paypalMiniAppUrl);
+    if (url.origin !== 'https://bridge.tajrobeh.life' || url.username || url.password || url.pathname !== '/auth/telegram/mini-app' || url.hash || Array.from(url.searchParams.keys()).join(',') !== 'returnTo') throw new Error('paypal-entry-target');
+    var target = url.searchParams.get('returnTo');
+    if (target !== '/wallet/paypal') {
+      if (!/^\/wallet\/paypal\?receiptId=(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(target || '')) throw new Error('paypal-entry-return');
+    }
+    var destination = 'https://bridge.tajrobeh.life/auth/telegram/mini-app?returnTo=' + encodeURIComponent(target) + '#tgWebAppData=' + encodeURIComponent(initData);
+    replace(destination);
+  }
+
+  function paymentHome(host, response, initData, pilot, replace, openInvoice) {
+    var expected = 'https://bridge.tajrobeh.life/auth/telegram/mini-app?returnTo=%2Fwallet';
+    host.innerHTML = '';
+    var unavailable = pilot || response.walletMiniAppUrl !== expected || typeof initData !== 'string' || !initData || initData.length > 16384;
+    if (!unavailable) {
+      var wallet = document.createElement('button');
+      wallet.type = 'button'; wallet.className = 'ib wide'; wallet.textContent = 'بازکردن کیف پول';
+      wallet.onclick = function () { replace(expected + '#tgWebAppData=' + encodeURIComponent(initData)); };
+      host.appendChild(wallet);
+    }
+    var form = document.createElement('form');
+    var label = document.createElement('label'); label.textContent = 'کد فاکتور';
+    var input = document.createElement('input'); input.type = 'text'; input.dir = 'ltr'; input.required = true;
+    label.appendChild(input); form.appendChild(label);
+    var open = document.createElement('button'); open.type = 'submit'; open.className = 'ib'; open.textContent = 'نمایش فاکتور';
+    form.appendChild(open);
+    form.onsubmit = function (event) {
+      event.preventDefault();
+      var code = input.value.trim();
+      if (code) openInvoice(code);
+    };
+    host.appendChild(form);
+  }
+  /* tj:paypal-entry:end */
+
   /* ─────────── کش کوتاه بخش‌ها ───────────
      هر درخواست به اپس‌اسکریپت چند ثانیه می‌گیرد؛ این گریزناپذیر است.
      پس آخرین چیزی که همین آدم در همین بخش دیده بود را فوراً نشان
@@ -824,6 +862,22 @@ body:has(#tjapp) .wp-site-blocks, body:has(#tjapp) main, body:has(#tjapp) .entry
       if (!clear()) return;
       if (!r) return flash(host, null);
       if (!r.ok) return flash(host, r);
+      if (api === 'pay.open') {
+        if (typeof r.walletMiniAppUrl === 'string') {
+          var walletSession = TG ? TG.initData : '';
+          var walletPilot = typeof PILOT_MINI_APP === 'undefined' ? false : Boolean(PILOT_MINI_APP);
+          paymentHome(host, r, walletSession, walletPilot, function (url) { location.replace(url); },
+            function (code) { run('pay.open', { code: code }); });
+          return;
+        }
+      }
+      if (api === 'paypal.open') {
+        var signedData = ''; if (TG) signedData = TG.initData;
+        var pilotMode = false; if (typeof PILOT_MINI_APP !== 'undefined') pilotMode = Boolean(PILOT_MINI_APP);
+        try { paypalMiniEntry(r, signedData, function (url) { location.replace(url); }, pilotMode); }
+        catch (e) { flash(host, { error: 'unavailable' }); }
+        return;
+      }
       if (r.out) {
         if (!r.out.length) {
           host.innerHTML = emptyBox('اینجا فعلاً خالی است', 'هر وقت چیزی برای این بخش بیاید، همین‌جا می‌بینیدش.');
@@ -1604,12 +1658,90 @@ if (!r) return showErr(w, null, noMatchAgain);
 if (!r.ok) return showErr(w, r, noMatchAgain);
 buzz('success');
 w.innerHTML = '<div class="ok">🙏</div><h1 class="center">رسید</h1><p class="sub center">همکاران پذیرش با همین ترجیح‌ها هماهنگ می‌کنند و نتیجه را در گفت‌وگوی بات می‌فرستیم.</p>' +
+(r.structuredReview === true ? '<button class="btn" id="tjIntakeStart" type="button">مرور پاسخ‌ها برای ادامه در بریج</button>' : '') +
 '<button class="btn" id="tjDone" type="button">برگشت به خانه</button>';
 $('tjDone').onclick = function () { tap(); reset(home); };
+if (r.structuredReview === true) $('tjIntakeStart').onclick = function () { tap(); structuredIntake(w); };
 })['catch'](function () { showErr(w, null, noMatchAgain); });
 };
 function noMatchAgain() { noMatch(d); }
 main('', null);
+}
+function structuredIntake(w) {
+var services = { individual: 'فردی', couple: 'زوج', child: 'کودک یا نوجوان' };
+var attendance = { both: 'هر دو نفر', one_first: 'ابتدا یک نفر', not_sure: 'هنوز مشخص نیست' };
+var residence = { domestic: 'داخل ایران', abroad: 'خارج از ایران' };
+w.innerHTML = '<h1>پاسخ‌های پذیرش</h1><label for="tjIntakeService">نوع درخواست</label>' +
+'<select id="tjIntakeService" class="tjin"><option value="">انتخاب کنید</option>' +
+'<option value="individual">فردی</option><option value="couple">زوج</option><option value="child">کودک یا نوجوان</option></select>' +
+'<div id="tjIntakeDetails"></div><label for="tjIntakeResidence">محل اقامت</label>' +
+'<select id="tjIntakeResidence" class="tjin"><option value="">هنوز مشخص نکرده‌ام</option><option value="domestic">داخل ایران</option><option value="abroad">خارج از ایران</option></select>' +
+'<button id="tjIntakeReview" class="btn" type="button">پیش‌نمایش پاسخ‌ها</button>' +
+'<p id="tjIntakeStatus" role="status"></p><button class="btn ghost" id="tjIntakeHome" type="button">برگشت به خانه</button>';
+var service = $('tjIntakeService'), details = $('tjIntakeDetails'), review = $('tjIntakeReview'), status = $('tjIntakeStatus');
+$('tjIntakeHome').onclick = function () { reset(home); };
+service.onchange = function () {
+var value = service.value;
+details.innerHTML = value === 'couple' ?
+'<label for="tjIntakeAttendance">چه کسانی شرکت می‌کنند؟</label><select class="tjin" id="tjIntakeAttendance"><option value="">انتخاب کنید</option><option value="both">هر دو نفر</option><option value="one_first">ابتدا یک نفر</option><option value="not_sure">هنوز مشخص نیست</option></select>' :
+value === 'child' ? '<label for="tjIntakeAge">ردهٔ سنی دریافت‌کنندهٔ خدمت</label><select class="tjin" id="tjIntakeAge"><option value="">انتخاب کنید</option><option value="child">کودک</option><option value="teen">نوجوان</option></select><label><input id="tjIntakeGuardian" type="checkbox"> سرپرست قانونی هستم</label>' :
+value === 'individual' ? '<label><input id="tjIntakeAdult" type="checkbox"> دریافت‌کنندهٔ خدمت بزرگسال است</label>' : '';
+};
+review.onclick = function () {
+var answers = { service: service.value };
+var chosenResidence = $('tjIntakeResidence').value;
+if (Object.prototype.hasOwnProperty.call(residence, chosenResidence)) answers.residence = chosenResidence;
+if (!answers.service) { status.textContent = 'نوع درخواست را انتخاب کنید.'; return; }
+if (answers.service === 'couple') answers.attendance = $('tjIntakeAttendance').value || undefined;
+if (answers.service === 'child') {
+answers.childAgeBand = $('tjIntakeAge').value || undefined;
+if ($('tjIntakeGuardian').checked) answers.guardianConfirmed = true;
+}
+if (answers.service === 'individual') {
+if ($('tjIntakeAdult').checked) answers.adultConfirmed = true;
+}
+review.disabled = true;
+call('need.review', { revision: 0, answers: answers }).then(function (r) {
+if (r) {
+if (r.ok) {
+if (r.receipt) {
+status.textContent = 'پاسخ‌های قبلی این درخواست ثبت شده‌اند.';
+return;
+}
+}
+if (r.error === 'unknown') {
+status.textContent = 'نتیجهٔ ثبت قبلی هنوز مشخص نیست. دوباره وضعیت را بررسی کنید.';
+review.textContent = 'بررسی وضعیت ثبت';
+review.disabled = false;
+return;
+}
+}
+if (!r || !r.ok || !r.review) {
+status.textContent = 'پیش‌نمایش در دسترس نیست. پس از تأیید درخواست و پیوند حساب دوباره تلاش کنید.';
+review.disabled = false;
+return;
+}
+var a = r.review.answers;
+var summary = [services[a.service]];
+if (a.attendance) summary.push(attendance[a.attendance]);
+if (Object.prototype.hasOwnProperty.call(residence, a.residence)) summary.push(residence[a.residence]);
+if (a.childAgeBand) summary.push(a.childAgeBand === 'teen' ? 'نوجوان' : 'کودک');
+if (a.guardianConfirmed === true) summary.push('سرپرست قانونی تأیید شد');
+if (a.adultConfirmed === true) summary.push('دریافت‌کننده بزرگسال است');
+w.innerHTML = '<h1>تأیید پاسخ‌ها</h1><ul>' + summary.filter(Boolean).map(function (item) { return '<li>' + esc(item) + '</li>'; }).join('') +
+'</ul><button class="btn" id="tjIntakeConfirm" type="button">تأیید و ثبت پاسخ‌ها</button>' +
+'<p id="tjIntakeStatus" role="status"></p><button class="btn ghost" id="tjIntakeBack" type="button">بازگشت به پاسخ‌ها</button>';
+var confirm = $('tjIntakeConfirm');
+$('tjIntakeBack').onclick = function () { structuredIntake(w); };
+confirm.onclick = function () {
+confirm.disabled = true;
+call('need.confirm', { actionId: r.review.actionId, confirmed: true }).then(function (result) {
+$('tjIntakeStatus').textContent = result ? (result.ok ? 'پاسخ‌ها برای ادامه در بریج ثبت شد.' : 'نتیجه هنوز مشخص نیست. وضعیت همین ثبت را دوباره بررسی کنید.') : 'پاسخ دریافت نشد. وضعیت ثبت را دوباره بررسی کنید.';
+if (!result || !result.ok) { confirm.textContent = 'بررسی وضعیت ثبت'; confirm.disabled = false; }
+})['catch'](function () { $('tjIntakeStatus').textContent = 'ارتباط قطع شد. وضعیت همین ثبت را دوباره بررسی کنید.'; confirm.disabled = false; });
+};
+})['catch'](function () { status.textContent = 'پیش‌نمایش خوانده نشد. دوباره تلاش کنید.'; review.disabled = false; });
+};
 }
 function pickSlot(s, t, from) {
 S.pick = s; S.ther = t || null; S.from = from || 'match';

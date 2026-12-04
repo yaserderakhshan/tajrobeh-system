@@ -4,10 +4,18 @@ on:
   pull_request:
     paths:
       - 'scripts/reception/**'
+      - 'scripts/school-publisher/**'
       - 'bot/prq.gs'
       - 'bot/brschool.gs'
+      - 'bot/bridge.gs'
+      - '.github/scripts/intro-follow-up-wire.test.mjs'
       - '.github/scripts/school-calendar.test.mjs'
+      - '.github/scripts/school-next-interest.test.mjs'
+      - 'bot/bridge.gs'
       - '.github/scripts/profile-education*.test.mjs'
+      - '.github/scripts/profile-photo-receipt.test.mjs'
+      - 'site/tools/test/profile-photo-receipt.php'
+      - 'site/snippets/504064.php'
       - 'site/snippets/504078.php'
       - 'site/snippets/index.json'
       - 'site/tools/deploy-baseline.mjs'
@@ -40,12 +48,25 @@ jobs:
         with:
           node-version: 20
       - name: Reception event, journal and reminder fixtures
-        run: node --test scripts/reception/*.test.mjs .github/scripts/profile-education*.test.mjs .github/scripts/school-calendar.test.mjs
+        run: node --test scripts/reception/*.test.mjs .github/scripts/profile-education*.test.mjs .github/scripts/school-calendar.test.mjs .github/scripts/school-next-interest.test.mjs .github/scripts/intro-follow-up-wire.test.mjs
       - name: Versioned WordPress publisher receipt fixtures
         run: |
           php --version
+          php site/tools/test/profile-photo-receipt.php
+          node --test .github/scripts/profile-photo-receipt.test.mjs
           php site/tools/test/school-calendar-publisher.test.php
           php site/tools/test/therapist-roster-cache.test.php
           node --test site/tools/test/school-public-calendar.test.mjs
           node --test site/tools/test/bridge-profile-city.test.mjs
           node --test site/tools/test/deploy-baseline.test.mjs site/tools/test/health-policy.test.mjs
+
+  source-journal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Local source commit and durable outbox fixtures
+        run: node --test scripts/school-publisher/*.test.mjs

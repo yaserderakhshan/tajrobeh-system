@@ -121,6 +121,287 @@ function tjp_bridge_field_bindings($field) {
         : (defined('TJ_BRIDGE_PROFILE_FIELD_PAGES') ? TJ_BRIDGE_PROFILE_FIELD_PAGES : array());
 }
 
+/* Read-only preview for the exact Provider page and the cards linked to that page. */
+function tjp_confirmed_profile_preview($input) {
+    if (!defined('TJ_BRIDGE_PROFILE_PREVIEW_ENABLED') || TJ_BRIDGE_PROFILE_PREVIEW_ENABLED !== true) {
+        return tjp_bridge_city_error('bridge_profile_preview_disabled', 404);
+    }
+    $account = $input['providerUserId'] ?? null;
+    $page = $input['pageId'] ?? null;
+    if (count($input) !== 3 || !tjp_bridge_city_guid($account) || !is_int($page) || $page <= 0) {
+        return tjp_bridge_city_error('bridge_profile_invalid_request', 400);
+    }
+    $binding = tjp_public_profile_binding($account, $page);
+    if ($binding !== true) return $binding;
+    $target = get_permalink($page);
+    $identity = tjp_profile_preview_path($target, $target);
+    if ($identity === null || !function_exists('tjd_cards') || !function_exists('tjd_pages')) {
+        return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+    }
+    $data = tjp_data($page, false);
+    $versions = array();
+    foreach (array('city' => 'city', 'education' => 'degree') as $field => $key) {
+        $raw = tjp_bridge_city_page_value($page, $field);
+        if ($raw === null) continue;
+        $managed = tjp_bridge_city_state($raw, $page);
+        if ($managed === null || $managed['providerUserId'] !== $account) {
+            return tjp_bridge_city_error('bridge_profile_binding_conflict', 409);
+        }
+        $data[$key] = $managed['value'];
+        $versions[$field] = $managed['revision'];
+    }
+    if (defined('TJ_BRIDGE_PROFILE_PUBLISH_ENABLED') && TJ_BRIDGE_PROFILE_PUBLISH_ENABLED === true) {
+        global $wpdb;
+        $versions['publication'] = $wpdb->get_var(tjp_bridge_city_read_sql('tjp_public_profile_generation_' . $page));
+        if ($wpdb->last_error) return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+    }
+    $keys = array('display', 'sp', 'focus', 'langs', 'city', 'mode', 'degree', 'country', 'bio');
+    $values = tjp_profile_preview_values($data, $keys);
+    $cards = array();
+    foreach (tjd_pages() as $id) {
+        $html = get_post_field('post_content', $id, 'raw');
+        $matched = array();
+        foreach (tjd_cards($html) as $card) {
+            if (!tjp_public_profile_card_links($card['html'], $identity, $target)) continue;
+            $matched[] = array('kind' => $card['kind'], 'values' => tjp_profile_preview_values($card['f'], array('name', 'sp', 'city')));
+        }
+        if ($matched) $cards[] = array('pageId' => $id, 'revision' => hash('sha256', $html),
+            'label' => wp_strip_all_tags((string) get_the_title($id)),
+            'state' => count($matched) === 1 ? 'matched' : 'conflict', 'cards' => $matched);
+    }
+    $payload = array('providerUserId' => $account, 'pageId' => $page, 'path' => $identity,
+        'revision' => hash('sha256', wp_json_encode(array($account, $page, $identity, get_the_title($page), $versions, $values))),
+        'values' => $values, 'cardPages' => $cards);
+    $response = rest_ensure_response($payload);
+    $response->header('Cache-Control', 'private, no-store');
+    return $response;
+}
+
+function tjp_public_profile_binding($account, $page) {
+    $found = false;
+    foreach (array('city', 'education') as $field) {
+        $bindings = tjp_bridge_field_bindings($field);
+        if (!is_array($bindings) || (isset($bindings[$account]) && $bindings[$account] !== $page)
+            || array_diff(array_keys($bindings, $page, true), array($account))) {
+            return tjp_bridge_city_error('bridge_profile_binding_conflict', 409);
+        }
+        $found = $found || ($bindings[$account] ?? null) === $page;
+    }
+    if (!$found || get_post_type($page) !== 'tj_person' || get_post_status($page) !== 'publish') {
+        return tjp_bridge_city_error('bridge_profile_binding_invalid', 403);
+    }
+    return true;
+}
+
+/* Only the paired bot route calls this handler, after reviewing the signed Bridge snapshot. */
+function tjp_public_profile_publish($request, $write) {
+    global $wpdb;
+    if (!defined('TJ_BRIDGE_PROFILE_PUBLISH_ENABLED') || TJ_BRIDGE_PROFILE_PUBLISH_ENABLED !== true) {
+        return tjp_bridge_city_error('bridge_profile_publish_disabled', 404);
+    }
+    $account = $request['providerUserId'] ?? null;
+    $page = $request['pageId'] ?? null;
+    $operation = $request['operationId'] ?? null;
+    if (!tjp_bridge_city_guid($account) || !is_int($page) || $page <= 0 || !tjp_bridge_city_guid($operation)
+        || count($request) !== ($write ? 8 : 4)) return tjp_bridge_city_error('bridge_profile_invalid_request', 400);
+    $binding = tjp_public_profile_binding($account, $page);
+    if ($binding !== true) return $binding;
+    $key = 'tjp_public_profile_receipt_' . $page . '_' . $operation;
+    if (!$write) {
+        $raw = $wpdb->get_var(tjp_bridge_city_read_sql($key));
+        if ($wpdb->last_error) return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+        $saved = is_string($raw) ? json_decode($raw, true) : null;
+        return ($saved['receipt']['providerUserId'] ?? null) === $account
+            ? tjp_public_profile_response($saved['receipt'])
+            : tjp_bridge_city_error('bridge_profile_receipt_not_found', 404);
+    }
+
+    $revision = $request['expectedRevision'] ?? '';
+    $source = $request['sourceRevision'] ?? '';
+    $cards = $request['cardPages'] ?? null;
+    $values = tjp_public_profile_publish_values($request['values'] ?? null);
+    if (!is_string($revision) || !preg_match('/\A[a-f0-9]{64}\z/', $revision)
+        || !is_string($source) || !preg_match('/\A[a-f0-9]{64}\z/', $source)
+        || !is_array($cards) || array_values($cards) !== $cards || count($cards) > 40 || !$values)
+        return tjp_bridge_city_error('bridge_profile_invalid_request', 400);
+    $expectedCards = array();
+    foreach ($cards as $card) {
+        if (!is_array($card) || count($card) !== 2 || !is_int($card['pageId'] ?? null) || $card['pageId'] <= 0
+            || !is_string($card['revision'] ?? null) || !preg_match('/\A[a-f0-9]{64}\z/', $card['revision'])
+            || isset($expectedCards[$card['pageId']])) return tjp_bridge_city_error('bridge_profile_invalid_request', 400);
+        $expectedCards[$card['pageId']] = $card['revision'];
+    }
+    ksort($expectedCards);
+    $fingerprint = hash('sha256', wp_json_encode(array($account, $page, $operation, $revision, $source, $expectedCards, $values)));
+    if (!tjp_public_profile_can_transact() || $wpdb->query('START TRANSACTION') === false)
+        return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+    $committed = false;
+    try {
+        $profile = $wpdb->get_row($wpdb->prepare(
+            "SELECT ID FROM {$wpdb->posts} WHERE ID = %d AND post_type = 'tj_person' AND post_status = 'publish' FOR UPDATE", $page), ARRAY_A);
+        if (!$profile) return tjp_bridge_city_error('bridge_profile_binding_invalid', 403);
+        $raw = $wpdb->get_var(tjp_bridge_city_read_sql($key));
+        if ($wpdb->last_error) return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+        if ($raw !== null) {
+            $saved = json_decode($raw, true);
+            return ($saved['fingerprint'] ?? null) === $fingerprint
+                ? tjp_public_profile_response($saved['receipt'])
+                : tjp_bridge_city_error('bridge_profile_operation_conflict', 409);
+        }
+        $meta = $wpdb->get_results($wpdb->prepare(
+            "SELECT meta_id, meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_tjp' LIMIT 2 FOR UPDATE", $page), ARRAY_A);
+        $details = count($meta ?: array()) === 1 ? json_decode($meta[0]['meta_value'], true) : null;
+        if (!is_array($details)) return tjp_bridge_city_error('bridge_profile_baseline_invalid', 409);
+        $locked = array();
+        foreach ($expectedCards as $id => $seen) {
+            $row = $wpdb->get_row($wpdb->prepare(
+                "SELECT post_content FROM {$wpdb->posts} WHERE ID = %d AND post_type = 'page' AND post_status = 'publish' FOR UPDATE", $id), ARRAY_A);
+            if (!$row || hash('sha256', $row['post_content']) !== $seen)
+                return tjp_bridge_city_error('bridge_profile_revision_conflict', 409);
+            $locked[$id] = $row['post_content'];
+            wp_cache_delete($id, 'posts');
+        }
+        wp_cache_delete($page, 'posts');
+        wp_cache_delete($page, 'post_meta');
+        $preview = tjp_confirmed_profile_preview(array('op' => 'confirmed_profile_preview', 'providerUserId' => $account, 'pageId' => $page));
+        if (!($preview instanceof WP_REST_Response)) return $preview;
+        $seen = $preview->get_data();
+        if ($seen['revision'] !== $revision) return tjp_bridge_city_error('bridge_profile_revision_conflict', 409);
+        $currentCards = array();
+        foreach ($seen['cardPages'] as $entry) {
+            if ($entry['state'] !== 'matched') return tjp_bridge_city_error('bridge_profile_binding_conflict', 409);
+            $currentCards[$entry['pageId']] = $entry['revision'];
+        }
+        ksort($currentCards);
+        if ($currentCards !== $expectedCards) return tjp_bridge_city_error('bridge_profile_revision_conflict', 409);
+
+        $cardValues = array_filter(array('name' => $values['display'] ?? null, 'sp' => $values['sp'] ?? null));
+        foreach ($locked as $id => $html) {
+            if (!$cardValues) break;
+            $updated = tjp_public_profile_patch_card($html, $seen['path'], get_permalink($page), $cardValues);
+            if ($updated === null) return tjp_bridge_city_error('bridge_profile_binding_conflict', 409);
+            if ($updated !== $html && $wpdb->update($wpdb->posts, array('post_content' => $updated), array('ID' => $id)) !== 1)
+                return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+        }
+        $details = array_replace($details, $values);
+        if (isset($values['sp'])) $details['approach'] = $values['sp'];
+        $encoded = wp_json_encode($details, JSON_UNESCAPED_UNICODE);
+        if (!is_string($encoded) || $wpdb->update($wpdb->postmeta, array('meta_value' => $encoded), array('meta_id' => (int) $meta[0]['meta_id'])) === false
+            || (isset($values['display']) && $wpdb->update($wpdb->posts, array('post_title' => $values['display']), array('ID' => $page)) === false))
+            return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+        $generation = 'tjp_public_profile_generation_' . $page;
+        if ($wpdb->query($wpdb->prepare("INSERT INTO {$wpdb->options} (option_name, option_value, autoload)
+             VALUES (%s, %s, 'no') ON DUPLICATE KEY UPDATE option_value = %s", $generation, $operation, $operation)) === false)
+            return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+        $receipt = array('providerUserId' => $account, 'pageId' => $page, 'operationId' => $operation,
+            'sourceRevision' => $source, 'previousRevision' => $revision, 'state' => 'applied',
+            'fieldKeys' => array_keys($values), 'cardPages' => $cardValues ? array_keys($expectedCards) : array());
+        $receiptRaw = wp_json_encode(array('fingerprint' => $fingerprint, 'receipt' => $receipt));
+        if (!is_string($receiptRaw) || $wpdb->insert($wpdb->options, array('option_name' => $key, 'option_value' => $receiptRaw, 'autoload' => 'no')) !== 1
+            || $wpdb->query('COMMIT') === false) return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+        $committed = true;
+        tjp_bridge_city_refresh($page, $generation);
+        foreach ($receipt['cardPages'] as $id) tjp_bridge_city_refresh($id, $generation);
+        $readback = $wpdb->get_var(tjp_bridge_city_read_sql($key));
+        if ($wpdb->last_error || $readback !== $receiptRaw) return tjp_bridge_city_error('bridge_profile_unavailable', 503);
+        return tjp_public_profile_response($receipt);
+    } finally {
+        if (!$committed) $wpdb->query('ROLLBACK');
+    }
+}
+
+function tjp_public_profile_can_transact() {
+    global $wpdb;
+    $rows = $wpdb->get_results($wpdb->prepare(
+        'SELECT TABLE_NAME AS table_name, ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s, %s, %s)',
+        $wpdb->posts, $wpdb->postmeta, $wpdb->options), ARRAY_A);
+    return count($rows ?: array()) === 3 && count(array_filter($rows, function ($row) {
+        return strcasecmp((string) $row['engine'], 'InnoDB') === 0;
+    })) === 3;
+}
+
+function tjp_public_profile_response($data) {
+    $response = rest_ensure_response($data);
+    $response->header('Cache-Control', 'private, no-store');
+    return $response;
+}
+
+function tjp_public_profile_publish_values($input) {
+    if (!is_array($input) || !$input) return null;
+    $mapping = array('displayName' => 'display', 'approach' => 'sp', 'topics' => 'focus', 'languages' => 'langs',
+        'country' => 'country', 'sessionModes' => 'mode', 'bio' => 'bio');
+    if (array_diff(array_keys($input), array_keys($mapping))) return null;
+    $out = array();
+    foreach ($mapping as $field => $key) {
+        if (!array_key_exists($field, $input)) continue;
+        $value = $input[$field];
+        if (!is_string($value) || trim($value) !== $value || $value === '' || strlen($value) > 12000
+            || preg_match('~(?:[^\P{Cc}\n]|[<>@]|https?://|www\.|(?:\p{Nd}[ +().-]*){8,})~iu', $value)) return null;
+        if ($field === 'country' && !preg_match('/\A[A-Z]{2}\z/', $value)) return null;
+        $out[$key] = $value;
+    }
+    return $out;
+}
+
+function tjp_public_profile_patch_card($html, $path, $canonical, $values) {
+    $hit = null;
+    foreach (tjd_cards($html) as $card) {
+        if (!tjp_public_profile_card_links($card['html'], $path, $canonical)) continue;
+        if ($hit !== null) return null;
+        $hit = $card;
+    }
+    if ($hit === null) return null;
+    $text = $hit['html'];
+    if (isset($values['name'])) {
+        $text = preg_replace_callback('~(<b>(?:<a\b[^>]*>)?)[^<]*(</a>)?</b>~u', function ($m) use ($values) {
+            return $m[1] . tjd_txt($values['name']) . ($m[2] ?? '') . '</b>';
+        }, $text, 1, $replaced);
+        if (!$replaced) return null;
+    }
+    if (isset($values['sp'])) {
+        list($text) = tjd_patch($hit['kind'], $text, array('sp' => $values['sp']));
+        $actual = tjp_profile_preview_values(tjd_fields($hit['kind'], $text), array('sp'));
+        if (($actual->sp ?? null) !== $values['sp']) return null;
+    }
+    if (!tjp_public_profile_card_links($text, $path, $canonical)) return null;
+    return substr_replace($html, $text, $hit['s'], $hit['e'] - $hit['s']);
+}
+
+function tjp_public_profile_card_links($html, $path, $canonical) {
+    preg_match_all('~<a\b[^>]*\bhref="([^"]*)"~i', $html, $links);
+    foreach ($links[1] as $link) {
+        if (tjp_profile_preview_path($link, $canonical) === $path) return true;
+    }
+    return false;
+}
+
+function tjp_profile_preview_path($link, $canonical) {
+    if (!is_string($link) || !is_string($canonical)) return null;
+    $parts = wp_parse_url(html_entity_decode($link, ENT_QUOTES, 'UTF-8'));
+    $site = wp_parse_url($canonical);
+    if (!is_array($parts) || !is_array($site) || !isset($site['host'])
+        || isset($parts['user']) || isset($parts['pass']) || isset($parts['port'])
+        || isset($parts['query']) || isset($parts['fragment'])
+        || (isset($parts['scheme']) && strcasecmp($parts['scheme'], 'https') !== 0)
+        || (isset($parts['host']) && strcasecmp($parts['host'], $site['host']) !== 0)
+        || !isset($parts['path'])) return null;
+    $path = rtrim(rawurldecode($parts['path']), '/');
+    return preg_match('~\A/team/[^/\s?#]+\z~u', $path) ? $path . '/' : null;
+}
+
+function tjp_profile_preview_values($data, $keys) {
+    $out = array();
+    foreach ($keys as $key) {
+        $value = $data[$key] ?? null;
+        if (!is_string($value)) continue;
+        $value = trim(html_entity_decode(wp_strip_all_tags($value), ENT_QUOTES, 'UTF-8'));
+        if ($value === '' || strlen($value) > 16000
+            || preg_match('~(?:https?://|www\.|@|(?:\p{Nd}[ +().-]*){8,})~iu', $value)) continue;
+        $out[$key] = $value;
+    }
+    return (object) $out;
+}
+
 function tjp_bridge_city_error($code, $status) {
     return new WP_Error($code, $code, array('status' => $status));
 }
@@ -710,10 +991,13 @@ function tjp_render($id) {
     $title = tjp_clean($f('title'));
     $sp = tjp_clean($f('sp'));
     $city = preg_replace('/،\s*([^،]+)$/u', ' و $1', tjp_clean($f('city')));
-    $mode = str_replace('، ', ' و ', tjp_clean($f('mode')));
-    $focus = tjp_clean($f('focus'));
+    $country = $f('country');
+    if ($country && class_exists('Locale')) $country = Locale::getDisplayRegion('und_' . $country, 'fa') ?: $country;
+    $modeLabels = array('online' => 'آنلاین', 'in_person' => 'حضوری');
+    $mode = str_replace('، ', ' و ', tjp_clean(strtr(str_replace("\n", '، ', $f('mode')), $modeLabels)));
+    $focus = tjp_clean(str_replace("\n", '، ', $f('focus')));
     $groups = tjp_clean($f('groups'));
-    $langs = tjp_clean($f('langs'));
+    $langs = tjp_clean(str_replace("\n", '، ', $f('langs')));
     $ages = tjp_clean($f('ages'));
     $since = (int) tjp_en($f('since'));
     $years = $since > 1330 ? max(0, tjp_jyear() - $since) : 0;
@@ -731,6 +1015,7 @@ function tjp_render($id) {
     }
     $facts = '';
     if ($city) $facts .= '<li>' . tjp_ic('pin') . tjp_e($city) . '</li>';
+    if ($country) $facts .= '<li>' . tjp_ic('pin') . tjp_e($country) . '</li>';
     if ($mode) $facts .= '<li>' . tjp_ic('screen') . 'جلسه ' . tjp_e($mode) . '</li>';
     if ($langs) $facts .= '<li>' . tjp_ic('lang') . tjp_e($langs) . '</li>';
     if ($years >= 1) $facts .= '<li>' . tjp_ic('clock') . tjp_fa($years) . ' سال کار بالینی</li>';
@@ -783,7 +1068,8 @@ function tjp_render($id) {
     if ($mode) $side .= $kv('screen', 'شکل جلسه', $mode);
     if ($city) $side .= $kv('pin', 'محل کار', $city);
     if ($side && $sp && $apx) $side .= '<details class="tjp-apx" id="tjp-apx"><summary tabindex="-1" aria-hidden="true"></summary><div class="ans"><div class="tjp-apx-in">' . tjp_apx_html($apx) . '</div></div></details>';
-    $body = '';
+    $body = $f('bio') ? $sec('bio', 'tjp-work', $head('معرفی', 'دربارهٔ درمانگر')
+        . '<div class="tjp-prose rv">' . tjp_paras($f('bio')) . '</div>') : '';
 
     /* ── جایگاه در هیئت علمی و دپارتمان (صفحهٔ استاد) ── */
     $bRaw = isset($d['board']) ? $d['board'] : '';
@@ -799,10 +1085,10 @@ function tjp_render($id) {
     }
     if ($bd) $body .= $sec('board', 'tjp-board', $head('مدرسهٔ تجربه', 'جایگاه در هیئت علمی و دپارتمان') . '<div class="tjp-grid rv">' . $bd . '</div>');
 
-    if ($f('method')) {
+    if ($f('method') || $side || $focus || $groups) {
         $body .= $sec('work', 'tjp-work', $head($isT ? 'روش کار' : 'نگاه و روش', $isT ? 'درمان چطور پیش می‌رود' : 'نگاه به درمان و آموزش')
             . ($side ? '<div class="tjp-kv rv" style="--n:' . $nKv . '">' . $side . '</div>' : '')
-            . '<div class="tjp-prose rv">' . tjp_paras($f('method')) . '</div>'
+            . ($f('method') ? '<div class="tjp-prose rv">' . tjp_paras($f('method')) . '</div>' : '')
             . (($focus || $groups) ? '<dl class="tjp-topics rv">'
                 . ($focus ? '<div><dt>موضوع‌های اصلی کار</dt><dd>' . tjp_pills($focus) . '</dd></div>' : '')
                 . ($groups ? '<div><dt>آشنایی ویژه</dt><dd>' . tjp_pills($groups) . '</dd></div>' : '')
@@ -1484,6 +1770,36 @@ function tjp_find_users($name) {
     return array_values(array_unique(array_merge(array($main), $all)));
 }
 
+function tjp_published_photo_receipt($id, $action, $attachments) {
+    if (!is_string($action) || !preg_match('/^[a-f0-9]{64}$/D', $action) ||
+        count($attachments) !== 3 || get_post_status($id) !== 'publish') return null;
+    $stored = json_decode((string) get_post_meta($id, '_tjp', true), true);
+    $variants = array();
+    foreach (array('hero', 'hero_s', 'avatar') as $kind) {
+        $attachment = $attachments[$kind] ?? null;
+        if (empty($attachment['id']) || empty($attachment['url']) ||
+            ($stored['img'][$kind] ?? null) !== $attachment['url']) return null;
+        $meta = wp_get_attachment_metadata($attachment['id']);
+        if (empty($meta['width']) || empty($meta['height'])) return null;
+        $variants[$kind] = array('mediaId' => (int) $attachment['id'], 'width' => (int) $meta['width'], 'height' => (int) $meta['height']);
+    }
+    return array('actionId' => $action, 'postId' => (int) $id, 'variants' => $variants);
+}
+
+function tjp_read_photo_receipt($id, $action) {
+    if ($id < 1 || !is_string($action) || !preg_match('/^[a-f0-9]{64}$/D', $action) || get_post_type($id) !== 'tj_person') return null;
+    $saved = get_post_meta($id, '_tjp_photo_receipt', true);
+    if (!is_array($saved) || ($saved['actionId'] ?? null) !== $action || empty($saved['variants'])) return null;
+    $attachments = array();
+    foreach ($saved['variants'] as $kind => $variant) {
+        $url = wp_get_attachment_url($variant['mediaId']);
+        if (!$url) return null;
+        $attachments[$kind] = array('id' => $variant['mediaId'], 'url' => wp_make_link_relative($url));
+    }
+    $current = tjp_published_photo_receipt($id, $action, $attachments);
+    return $current === $saved ? $current : null;
+}
+
 function tjp_upsert($p) {
     $name = trim((string) (isset($p['display']) ? $p['display'] : (isset($p['name']) ? $p['name'] : '')));
     if ($name === '') throw new Exception('name missing');
@@ -1551,6 +1867,7 @@ function tjp_upsert($p) {
     }
 
     /* عکس: پرتره ۷۲۰×۹۰۰ و ۳۶۰×۴۵۰ و آواتار ۱۶۰ */
+    $photo_variants = array();
     if (!empty($p['photo']) && function_exists('tjd_image')) {
         $c = isset($p['crop']) ? (array) $p['crop'] : array();
         $cp = array('x' => isset($c['x']) ? $c['x'] : 0.5, 'y' => isset($c['y']) ? $c['y'] : 0.42, 'z' => 1);
@@ -1563,6 +1880,7 @@ function tjp_upsert($p) {
         $d['img'] = array('hero' => $m1['url'], 'hero_s' => $m2['url'], 'avatar' => $m3['url'], 'hero_id' => $m1['id']);
         foreach (array('hero', 'hero_s', 'avatar') as $ik) { if (!empty($oldImg[$ik]) && $oldImg[$ik] !== $d['img'][$ik]) tjp_drop_media($oldImg[$ik]); }
         set_post_thumbnail($id, $m1['id']);
+        $photo_variants = array('hero' => $m1, 'hero_s' => $m2, 'avatar' => $m3);
     }
 
     /* صدا: با ffmpeg نویزگیری و mp3؛ اگر نبود، همان فایل و علامت «پردازش دستی». ready=1 یعنی mp3 تمیزشده از پیش (پاس بازبینی) */
@@ -1623,7 +1941,9 @@ function tjp_upsert($p) {
     clean_post_cache($id);
     if (function_exists('wpo_cache_flush')) { wpo_cache_flush(); }
     elseif (class_exists('WPO_Page_Cache') && method_exists('WPO_Page_Cache', 'delete_single_post_cache')) { WPO_Page_Cache::delete_single_post_cache($id); }
-    return array('ok' => true, 'id' => $id, 'url' => get_permalink($id), 'slug' => get_post_field('post_name', $id),
+    $photo_receipt = tjp_published_photo_receipt($id, $p['photo_action'] ?? null, $photo_variants);
+    if ($photo_receipt !== null) update_post_meta($id, '_tjp_photo_receipt', $photo_receipt);
+    return array('ok' => true, 'id' => $id, 'url' => get_permalink($id), 'slug' => get_post_field('post_name', $id), 'photo_receipt' => $photo_receipt,
                  'voice_mp3' => isset($d['voice']['mp3']) ? (int) $d['voice']['mp3'] : null, 'users' => $users, 'ffmpeg' => (bool) tjp_ffmpeg());
 }
 

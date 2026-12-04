@@ -72,7 +72,11 @@
     "card.gs",
     "biz.gs",
     "prq.gs",
-    "hubro.gs"
+    "hubro.gs",
+    "audience.gs",
+    "schoolreg.gs",
+    "schoolentry.gs",
+    "paypal.gs"
   ],
   "htmlExtensions": [
     ".html"

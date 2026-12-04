@@ -106,3 +106,58 @@ test('Mini App auth is required and an old education ticket cannot fall back to 
   bot.tgPqPut_ = () => { throw new Error('legacy_write_forbidden') }
   assert.equal(bot.tgPqApiSave_('901', { k: 'degree', v: 'Example Degree', educationTicket: 'old' }).error, 'refresh')
 })
+
+test('definite conflict with no receipt and a changed version on the same account permits a fresh edit', () => {
+  const bot = setup()
+  const item = bot.prqEducationItem_('901', snapshot(), 'Degree Example')
+  const revised = { ...snapshot(), revision: requestId, value: 'New baseline' }
+  const calls = []
+  bot.prqHttp_ = (method, url) => {
+    calls.push({ method, url })
+    if (method === 'post') return response(409, {})
+    if (url.endsWith('/' + item.key)) return response(404, {})
+    return response(200, calls.length === 1 ? snapshot() : revised)
+  }
+  assert.equal(bot.prqEducationSubmit_('901', item).error, 'revision_conflict')
+  assert.deepEqual(calls.map(call => call.method), ['get', 'post', 'get', 'get'])
+  const next = bot.prqEducationItem_('901', revised, 'Fresh Degree')
+  bot.prqHttp_ = (method, url) => {
+    assert.ok(!url.endsWith('/' + item.key))
+    return method === 'post'
+      ? response(202, { key: next.key, requestId, field: 'education', state: 'pending' })
+      : response(200, revised)
+  }
+  assert.equal(bot.prqEducationSubmit_('901', next).receipt.state, 'pending')
+})
+
+test('a replaced account or a readback failure cannot discard the recorded intent', () => {
+  for (const resultCode of [404, 503]) {
+    const bot = setup()
+    const item = bot.prqEducationItem_('901', snapshot(), 'Degree Example')
+    let posts = 0
+    bot.prqHttp_ = (method, url) => {
+      if (method === 'post') { posts++; return response(409, {}) }
+      if (url.endsWith('/' + item.key)) return response(resultCode, {})
+      return response(200, posts ? { ...snapshot(), providerUserId: other } : snapshot())
+    }
+    assert.equal(bot.prqEducationSubmit_('901', item).error, 'revision_conflict')
+    const next = bot.prqEducationItem_('901', snapshot(), 'Different Degree')
+    assert.equal(bot.prqEducationSubmit_('901', next).error, 'pending_request')
+    assert.equal(posts, 1)
+  }
+})
+
+test('a concurrent intent persisted during the read cannot be overwritten', () => {
+  const bot = setup()
+  const item = bot.prqEducationItem_('901', snapshot(), 'Degree Example')
+  const otherItem = bot.prqEducationItem_('901', snapshot(), 'Other Degree')
+  const property = 'PRQ_EDUCATION_INTENT_901'
+  const original = JSON.stringify(otherItem)
+  bot.prqHttp_ = (method) => {
+    assert.equal(method, 'get')
+    bot.prqProps_().setProperties({ [property]: original })
+    return response(200, snapshot())
+  }
+  assert.equal(bot.prqEducationSubmit_('901', item).error, 'pending_request')
+  assert.equal(bot.prqProps_().getProperty(property), original)
+})

@@ -97,6 +97,7 @@ jobs:
           BRIDGE_LINK_ENABLED: ${{ vars.BRIDGE_LINK_ENABLED || '0' }}
           BRIDGE_CHAT_ACTIONS_ENABLED: ${{ vars.BRIDGE_CHAT_ACTIONS_ENABLED || '0' }}
           BRIDGE_PROFILE_READ_ENABLED: ${{ vars.BRIDGE_PROFILE_READ_ENABLED || '0' }}
+          BRIDGE_PAYPAL_ENABLED: ${{ vars.BRIDGE_PAYPAL_ENABLED || '0' }}
           RELAY_GAS_REQUIRE_RECEIPT: ${{ vars.RELAY_GAS_REQUIRE_RECEIPT || '0' }}
           RELAY_OUTBOUND_KEY: ${{ secrets.RELAY_OUTBOUND_KEY }}
           RELAY_OUTBOUND_BOT_TOKEN: ${{ secrets.RELAY_OUTBOUND_BOT_TOKEN }}
@@ -106,7 +107,7 @@ jobs:
           # مقدار هیچ رمزی چاپ نمی‌شود: فقط از فایل موقت به wrangler می‌رسد. رمز خالی فرستاده نمی‌شود.
           set -e -o pipefail
           node -e '
-            const bridgeFlags=["BRIDGE_LINK_ENABLED","BRIDGE_CHAT_ACTIONS_ENABLED","BRIDGE_PROFILE_READ_ENABLED"];
+            const bridgeFlags=["BRIDGE_LINK_ENABLED","BRIDGE_CHAT_ACTIONS_ENABLED","BRIDGE_PROFILE_READ_ENABLED","BRIDGE_PAYPAL_ENABLED"];
             const k=["RELAY_TG_SECRET","RELAY_TG_SECRET_PREV","BOT_EXEC_URL","RELAY_WA_PATH","RELAY_WA_VERIFY","RELAY_WA_APP_SECRET","BRIDGE_LINK_ENDPOINT","BRIDGE_LINK_SECRET",...bridgeFlags,"RELAY_GAS_REQUIRE_RECEIPT","RELAY_OUTBOUND_KEY","RELAY_OUTBOUND_BOT_TOKEN","RELAY_OUTBOUND_REQUIRE_MESSAGE_ID"];
             if (bridgeFlags.some(n => !["0", "1"].includes(process.env[n]))) throw new Error("Bridge relay switches must be 0 or 1");
             if (bridgeFlags.some(n => process.env[n] === "1") && (!process.env.BRIDGE_LINK_ENDPOINT || !process.env.BRIDGE_LINK_SECRET)) throw new Error("Missing Bridge receiver configuration");
@@ -230,6 +231,7 @@ jobs:
           PILOT_BRIDGE_LINK_ENABLED: ${{ vars.PILOT_BRIDGE_LINK_ENABLED || '0' }}
           PILOT_BRIDGE_CHAT_ACTIONS_ENABLED: ${{ vars.PILOT_BRIDGE_CHAT_ACTIONS_ENABLED || '0' }}
           PILOT_BRIDGE_PROFILE_READ_ENABLED: ${{ vars.PILOT_BRIDGE_PROFILE_READ_ENABLED || '0' }}
+          PILOT_BRIDGE_PAYPAL_ENABLED: ${{ vars.PILOT_BRIDGE_PAYPAL_ENABLED || '0' }}
           PILOT_RELAY_GAS_REQUIRE_RECEIPT: ${{ vars.PILOT_RELAY_GAS_REQUIRE_RECEIPT || '0' }}
           PILOT_RELAY_OUTBOUND_KEY: ${{ secrets.PILOT_RELAY_OUTBOUND_KEY }}
           PILOT_RELAY_OUTBOUND_BOT_TOKEN: ${{ secrets.PILOT_RELAY_OUTBOUND_BOT_TOKEN }}

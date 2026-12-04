@@ -176,7 +176,7 @@ node --test 'edge/relay/test/*.test.mjs'
 
 `BRIDGE_PROFILE_READ_ENABLED=1` فقط فرمان `/bridge_profile` را از چت خصوصی خودِ فرستنده به بریج می‌دهد. گردش کار `relay-edge.yml` این پرچم را از متغیر GitHub با همان نام می‌گیرد. نخست پردازشگر بریج، قالب‌های پاسخ و `BRIDGE_LINK_ENDPOINT` و `BRIDGE_LINK_SECRET` همان محیط را آماده کنید. بدون تنظیم این دو، گردش کار فعال‌سازی مسیر را رد می‌کند. مقدار پیش‌فرض پرچم `0` است.
 
-با همین تنظیم، پاسخ متنی به کارت تیکت نیز با بدنهٔ اصلی به بریج می‌رود. رله فقط پاسخ به پیام بات با نشان تیکت در همان گفت‌وگوی خصوصی را به این مسیر می‌فرستد. گیرندهٔ بریج نام کاربری بات صادرکننده و سپس اتصال و مالکیت پرونده را بررسی می‌کند. در پایلوت ابتدا پردازشگر بریج و سپس مسیریابی رله را آماده کنید.
+با همین تنظیم، پاسخ متنی به کارت تیکت نیز با بدنهٔ اصلی به بریج می‌رود. رله پاسخ به پیام بات با نشان تیکت در همان گفت‌وگوی خصوصی را با بدنهٔ اصلی به این مسیر می‌فرستد. پسوند نسخهٔ کارت برای رله کدر است و قبلی‌ها برای درخواست کارت تازه به بریج می‌رسند. گیرندهٔ بریج نام کاربری بات صادرکننده و سپس اتصال و مالکیت پرونده را بررسی می‌کند. در پایلوت ابتدا پردازشگر بریج و سپس مسیریابی رله را آماده کنید.
 
 ### ارسال اعلان بریج به تلگرام
 
@@ -193,3 +193,13 @@ node --test 'edge/relay/test/*.test.mjs'
 پس از استقرار رله و بریج در محیط آزمون، با فرستندهٔ آزمایشی بررسی کنید که درخواست شناسه‌دار وارد دفتر می‌شود. سپس با `RELAY_OUTBOUND_REQUIRE_MESSAGE_ID=1` ارسال بی‌شناسه را در همان محیط رد کنید. برای برگشت، ورودی‌های شناسه‌دار باید همچنان از دفتر موجود عبور کنند. دفتر تا ۳۱ روز از اولین تلاش برای هر شناسه را نگه می‌دارد. مسیر مستقیم تلگرام دفتر رله را طی نمی‌کند. [مستند رفتار ذخیرهٔ Cloudflare](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)
 
 در پایلوت، `GET /outbound/health` با کلید رله در سرآیند `Authorization: Bearer …` شمارهای ۲۴ ساعت اخیر را برمی‌گرداند. این شمارها فقط ارسال‌های شناسه‌دار رله را پوشش می‌دهند. `accepted_24h` یعنی تلگرام شناسهٔ پیام داده است. `unknown_24h` یعنی تلاش با نتیجهٔ نامعلوم ثبت شده، و `stale_started_24h` یعنی ۶۰ ثانیه از ثبت شروع تلاش گذشته و هنوز نتیجه‌ای در دفتر ثبت نشده است. `replayed_24h` دفعات بازگرداندن نتیجهٔ ثبت‌شده و `suppressed_24h` دفعات جلوگیری از ارسال در صورت تلاش باز یا بدنهٔ متفاوت را می‌شمارد. `rate_limited_24h` تعداد پاسخ‌های ۴۲۹ را جداگانه نشان می‌دهد. گزارش فقط آمار تجمیعی دارد. برای پیگیری موردی، آن را با وضعیت همان ارسال در Communication تطبیق دهید.
+
+## PayPal approver routing (development; default off)
+
+`BRIDGE_PAYPAL_ENABLED=1` independently routes the existing Bridge commands `/start pa_{secret}`, `/ok_{code}` and `/no_{code}`. Only the sender's private chat is eligible. `pa_` is reserved: the generic 43-character link route must not accidentally enable PayPal when its own switch is off. This is routing, never authorization or evidence of payment. Bridge must recheck the current private actor, current link, configured approver and claim/ledger state.
+
+An own-contact message reaches Bridge only after a stored PayPal start in the same chat and with an earlier update ID. The routing lease is ten minutes from the original stored update; replay does not extend it. It survives the local SQLite store's restart, is reset by another `/start` or `/cancel`, and closes when Bridge accepts the queued contact. That transport acknowledgement is not proof of completed account linking or approval. A user who returns after expiry must reopen the link. The server independently checks its link lifetime/revocation.
+
+The queue's additive nullable `paypal_until` field stores only a deadline/reset/pending-contact marker; it adds no second copy of the link secret. Disabling the flag invalidates outstanding routing leases on the next ingress without moving/deleting already accepted queue items or changing their pinned destination. Re-enabling does not revive old leases. Ordinary contacts, unrelated commands, GAS `pay_` invoices and Bridge `tu_` receipts keep their previous routing rules.
+
+Both production and pilot workflow inputs default this flag to `0`. The existing Bridge receiver endpoint and secret must be configured before any future enablement; the pilot uses only its own `PILOT_BRIDGE_PAYPAL_ENABLED` and isolated credentials. This change does not apply any setting, deploy or webhook update. Tests use synthetic receivers and cannot prove a ledger posting, real PayPal transaction, phone delivery or notification to payer/beneficiary.

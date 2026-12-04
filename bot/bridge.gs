@@ -193,6 +193,275 @@ function tgRelayHealth_(hookUrl) {
 /* ─────────────────────────── آزمون ─────────────────────────── */
 try { TG_SUITES.push(['پیوند با پل: رونوشت، صف مشترک و پشتیبان v170.109', 'brTests']); } catch (eSu) {}
 
+/* پیش‌ثبت‌نام دورهٔ بعد. این قرارداد آزمایشی فقط از مقصد غیرتولید استفاده می‌کند. */
+function brSchoolInterestId_(value) {
+  return typeof value === 'string' && value !== '00000000-0000-0000-0000-000000000000' &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+}
+function brSchoolInterestAvailability_(slug) {
+  var origin = brPilotOrigin_();
+  if (!origin || typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(slug)) return null;
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/public/school/course-funnels/' + slug + '/availability', {
+      method: 'get', followRedirects: false, muteHttpExceptions: true
+    });
+    if (response.getResponseCode() !== 200) return null;
+    var state = JSON.parse(response.getContentText());
+    if (!state || state.slug !== slug || state.canRegister !== false ||
+        !brSchoolInterestId_(state.campaignId) || !brSchoolInterestId_(state.nextInterestId)) return null;
+    return { slug: slug, campaignId: state.campaignId, nextInterestId: state.nextInterestId };
+  } catch (e) { return null; }
+}
+function brSchoolInterestRecord_(chat, expected, actionId, replay) {
+  var origin = brPilotOrigin_(), secret = brHandoffSecret_();
+  chat = String(chat);
+  if (!origin || !secret || !/^[1-9][0-9]{0,15}$/.test(chat) || !brSchoolInterestId_(actionId) ||
+      !expected || typeof expected.slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(expected.slug) ||
+      !brSchoolInterestId_(expected.campaignId) || !brSchoolInterestId_(expected.nextInterestId)) {
+    return { state: 'unavailable' };
+  }
+  if (!replay) {
+    var current = brSchoolInterestAvailability_(expected.slug);
+    if (!current || current.campaignId !== expected.campaignId || current.nextInterestId !== expected.nextInterestId) {
+      return { state: 'unavailable' };
+    }
+  }
+  // Bridge resolves a recorded action before checking the current destination. Recover that receipt after remapping.
+  var body = JSON.stringify({ slug: expected.slug, chatId: chat, actionId: actionId,
+    requestId: Utilities.getUuid(), nextInterestId: expected.nextInterestId });
+  var ts = String(Math.floor(Date.now() / 1000));
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/school/bot/course-funnel-next-interest', {
+      method: 'post', contentType: 'application/json', payload: body, followRedirects: false, muteHttpExceptions: true,
+      headers: { 'Tajrobeh-Timestamp': ts,
+        'Tajrobeh-Signature': brSign_('school-bot-course-funnel-next-interest.v1:' + ts + ':' + body, secret) }
+    });
+    if (response.getResponseCode() === 200) {
+      var receipt = JSON.parse(response.getContentText());
+      if (receipt && receipt.actionId === actionId && receipt.channel === 'Telegram' &&
+          receipt.closedCampaignId === expected.campaignId && receipt.nextInterestId === expected.nextInterestId &&
+          brSchoolInterestId_(receipt.interestId) && typeof receipt.capturedAtUtc === 'string' &&
+          !isNaN(Date.parse(receipt.capturedAtUtc))) return { state: 'recorded', receipt: receipt };
+    }
+  } catch (e) {}
+  return { state: 'unconfirmed' };
+}
+
+function brSchoolInterestPilot_(message, actor, slug) {
+  if (!message || !message.chat || message.chat.type !== 'private' || !actor ||
+      actor.is_bot || String(actor.id) !== String(message.chat.id) || !brPilotOrigin_() ||
+      !slug || slug !== String(cfg_('BRIDGE_SCHOOL_INTEREST_QA_SLUG', ''))) return false;
+  var chats = cfg_('BRIDGE_SCHOOL_INTEREST_QA_CHATS', []);
+  try { if (typeof chats === 'string') chats = JSON.parse(chats); } catch (e) { return false; }
+  return Array.isArray(chats) && chats.indexOf(String(actor.id)) !== -1;
+}
+
+function brSchoolInterestStart_(message) {
+  var command = /^\/start(?:@\w+)?\s+schnext-([a-z0-9][a-z0-9-]{0,31})$/.exec(String(message.text || '').trim());
+  if (!command) return false;
+  if (!brSchoolInterestPilot_(message, message.from, command[1])) return true;
+  var chat = message.chat.id, available = brSchoolInterestAvailability_(command[1]);
+  if (!available) {
+    tgSend_(chat, 'پیش‌ثبت‌نام دورهٔ بعد در دسترس نیست.');
+    return true;
+  }
+  var actionId = Utilities.getUuid();
+  tgSetVal_('nxi:', chat, JSON.stringify({ actionId: actionId, origin: brPilotOrigin_(), expected: available }));
+  tgSend_(chat, 'ثبت‌نام حلقهٔ اول بسته است. برای دریافت خبر دورهٔ بعد، درخواستتان را ثبت کنید.', {
+    inline_keyboard: [[{ text: 'پیش‌ثبت‌نام دورهٔ بعد', callback_data: 'nxi:' + actionId }]]
+  });
+  return true;
+}
+
+function brSchoolInterestCallback_(query) {
+  var data = String(query.data || '');
+  if (data.indexOf('nxi:') !== 0) return false;
+  var message = query.message, slug = String(cfg_('BRIDGE_SCHOOL_INTEREST_QA_SLUG', ''));
+  if (!message || message.date === 0 || !message.chat ||
+      !brSchoolInterestPilot_(message, query.from, slug)) return true;
+  var chat = message.chat.id, actionId = data.slice(4), pending;
+  try { pending = JSON.parse(tgGetVal_('nxi:', chat)); } catch (e) {}
+  if (!pending || pending.actionId !== actionId || pending.origin !== brPilotOrigin_() ||
+      !pending.expected || pending.expected.slug !== slug) {
+    tgSend_(chat, 'این دکمه منقضی شده. پیوند پیش‌ثبت‌نام را دوباره باز کنید.');
+    return true;
+  }
+  var result = brSchoolInterestRecord_(chat, pending.expected, actionId, pending.replay === true);
+  if (!pending.replay && result.state !== 'unavailable') {
+    pending.replay = true;
+    tgSetVal_('nxi:', chat, JSON.stringify(pending));
+  }
+  if (result.state === 'recorded') {
+    tgSend_(chat, 'درخواست دورهٔ بعد ثبت شد.\nکد پیگیری ' + result.receipt.interestId);
+  } else if (result.state === 'unavailable') {
+    tgSend_(chat, 'پیش‌ثبت‌نام دورهٔ بعد در دسترس نیست.');
+  } else {
+    tgSend_(chat, 'ثبت درخواست هنوز تأیید نشده. برای بررسی دوباره همان دکمه را بزنید.');
+  }
+  return true;
+}
+
+/* قرارداد آزمایشی پاسخ معارفه. هنوز از هیچ دستور یا callback عمومی فراخوانی نمی‌شود. */
+function brIntroFollowUpId_(value) {
+  return typeof value === 'string' && value !== '00000000-0000-0000-0000-000000000000' &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+}
+function brIntroFollowUpTarget_(chat, meetingId, revision) {
+  return /^[1-9][0-9]{0,18}$/.test(String(chat)) && brIntroFollowUpId_(meetingId) &&
+    Number.isInteger(revision) && revision >= 0 && revision <= 2147483647;
+}
+function brIntroFollowUpReceipt_(value, expected, actionId, choice) {
+  return !!(value && value.meetingId === expected.meetingId && value.revision === expected.revision &&
+    brIntroFollowUpId_(value.actionId) && (!actionId || value.actionId === actionId) &&
+    ['Client', 'Provider'].indexOf(value.side) >= 0 &&
+    ['Continue', 'Alternative'].indexOf(value.choice) >= 0 && (!choice || value.choice === choice) &&
+    typeof value.recordedAtUtc === 'string' && !isNaN(Date.parse(value.recordedAtUtc)));
+}
+function brIntroFollowUpHttp_(method, payload) {
+  var origin = brPilotOrigin_(), secret = brHandoffSecret_();
+  if (!origin || !secret) return null;
+  var ts = String(Math.floor(Date.now() / 1000)), isRead = method === 'get';
+  var signature = brSign_('reception-bot-intro-follow-up.' + (isRead ? 'read' : 'write') + '.v1:' + ts + ':' + payload, secret);
+  var options = { method: method, muteHttpExceptions: true, followRedirects: false,
+    headers: { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': signature } };
+  if (!isRead) { options.contentType = 'application/json'; options.payload = payload; }
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/reception/bot/intro-follow-up' + (isRead ? '?' + payload : ''), options);
+    if (response.getResponseCode() !== 200) return null;
+    var text = response.getContentText();
+    return text.length <= 8192 ? JSON.parse(text) : null;
+  } catch (e) { return null; }
+}
+function brIntroFollowUpRead_(chat, meetingId, revision, actionId, choice) {
+  if (!brIntroFollowUpTarget_(chat, meetingId, revision) || (actionId != null && !brIntroFollowUpId_(actionId))) return null;
+  var query = 'meetingId=' + meetingId + '&revision=' + revision + '&chatId=' + chat + '&requestId=' + Utilities.getUuid();
+  if (actionId) query += '&actionId=' + actionId;
+  var review = brIntroFollowUpHttp_('get', query), state = review && review.state;
+  if (!state || state.meetingId !== meetingId || state.revision !== revision || typeof state.canRespond !== 'boolean' ||
+      typeof review.reviewToken !== 'string' || !review.reviewToken || review.reviewToken.length > 768) return null;
+  if (actionId) return brIntroFollowUpReceipt_(state.myResponse, state, actionId, choice) ? state.myResponse : null;
+  if (state.myResponse != null && !brIntroFollowUpReceipt_(state.myResponse, state)) return null;
+  // The host may omit a null myResponse before any choice has been recorded.
+  state = Object.assign({}, state, { myResponse: state.myResponse == null ? null : state.myResponse });
+  return { chatId: String(chat), origin: brPilotOrigin_(), state: state, reviewToken: review.reviewToken, reviewedAt: Date.now() };
+}
+function brIntroFollowUpSubmit_(chat, review, actionId, choice) {
+  var state = review && review.state;
+  if (!state || state.canRespond !== true || state.myResponse !== null ||
+      !brIntroFollowUpTarget_(chat, state.meetingId, state.revision) || !brIntroFollowUpId_(actionId) ||
+      review.chatId !== String(chat) || review.origin !== brPilotOrigin_() ||
+      ['Continue', 'Alternative'].indexOf(choice) < 0 || typeof review.reviewToken !== 'string' ||
+      !review.reviewToken || review.reviewToken.length > 768) return { state: 'unavailable' };
+  var request = JSON.stringify({ meetingId: state.meetingId, chatId: String(chat), requestId: Utilities.getUuid(),
+    expectedRevision: state.revision, actionId: actionId, choice: choice, reviewToken: review.reviewToken });
+  var receipt = brIntroFollowUpHttp_('post', request);
+  return brIntroFollowUpReceipt_(receipt, state, actionId, choice)
+    ? { state: 'recorded', receipt: receipt } : { state: 'unconfirmed' };
+}
+
+function brIntroFollowUpPilotTarget_(message, from) {
+  if (!message || !message.chat || message.chat.type !== 'private' || !from || from.is_bot ||
+      String(message.chat.id) !== String(from.id) || !brPilotOrigin_()) return null;
+  try {
+    var allowed = cfg_('BRIDGE_INTRO_FOLLOW_UP_QA_CHATS', []);
+    var target = cfg_('BRIDGE_INTRO_FOLLOW_UP_QA_TARGET', '');
+    if (typeof allowed === 'string') allowed = JSON.parse(allowed);
+    if (typeof target === 'string') target = JSON.parse(target);
+    if (Array.isArray(allowed) && allowed.indexOf(String(from.id)) >= 0 && target &&
+        brIntroFollowUpTarget_(from.id, target.meetingId, target.revision)) return target;
+  } catch (e) {}
+  return null;
+}
+function brIntroFollowUpSaved_(chat) {
+  return JSON.parse(PropertiesService.getScriptProperties().getProperty('BR_INTRO_FOLLOW_UP_QA_' + chat) || 'null');
+}
+function brIntroFollowUpSame_(record, target) {
+  return record && record.origin === brPilotOrigin_() &&
+    record.meetingId === target.meetingId && record.revision === target.revision;
+}
+function brIntroFollowUpClaim_(chat, target, actionId, choice) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(250)) return { state: 'busy' };
+  try {
+    var saved = brIntroFollowUpSaved_(chat);
+    if (brIntroFollowUpSame_(saved, target)) return { state: 'read', saved: saved };
+    var intent = { origin: brPilotOrigin_(), meetingId: target.meetingId, revision: target.revision,
+      actionId: actionId, choice: choice };
+    PropertiesService.getScriptProperties().setProperty('BR_INTRO_FOLLOW_UP_QA_' + chat, JSON.stringify(intent));
+    return { state: 'submit', saved: intent };
+  } finally { lock.releaseLock(); }
+}
+function brIntroFollowUpFeedback_(chat, receipt, actionId) {
+  if (receipt) {
+    var label = receipt.choice === 'Continue' ? 'مایلم ادامه بدهم' : 'گزینهٔ دیگری می‌خواهم';
+    return tgSend_(chat, 'پاسخ معارفه ثبت شد: ' + label);
+  }
+  return tgSend_(chat, 'ثبت پاسخ هنوز تأیید نشده است.', {
+    inline_keyboard: [[{ text: 'بررسی وضعیت پاسخ', callback_data: 'iq:' + actionId + ':r' }]]
+  });
+}
+function brIntroFollowUpStart_(message) {
+  var command = String(message.text || '').trim();
+  var fromNotice = /^\/start(?:@\w+)?\s+if_([a-f0-9]{32})_(0|[1-9][0-9]{0,9})$/.exec(command);
+  if (command !== '/introqa' && !fromNotice) return false;
+  var target = brIntroFollowUpPilotTarget_(message, message.from);
+  if (!target) return true;
+  if (fromNotice && (fromNotice[1] !== target.meetingId.replace(/-/g, '') || Number(fromNotice[2]) !== target.revision)) {
+    tgSend_(message.chat.id, 'این پیوند مربوط به نسخهٔ فعلی معارفه نیست.');
+    return true;
+  }
+  var chat = message.chat.id, saved = brIntroFollowUpSaved_(chat);
+  if (brIntroFollowUpSame_(saved, target)) {
+    brIntroFollowUpFeedback_(chat, brIntroFollowUpRead_(chat, saved.meetingId, saved.revision, saved.actionId, saved.choice), saved.actionId);
+    return true;
+  }
+  var review = brIntroFollowUpRead_(chat, target.meetingId, target.revision);
+  if (review && review.state.myResponse) brIntroFollowUpFeedback_(chat, review.state.myResponse, review.state.myResponse.actionId);
+  else if (!review || !review.state.canRespond) tgSend_(chat, 'ثبت پاسخ برای این نسخهٔ معارفه در دسترس نیست.');
+  else {
+    var actionId = Utilities.getUuid();
+    tgSetVal_('iq:', chat, JSON.stringify({ actionId: actionId, review: review }));
+    tgSend_(chat, 'بعد از معارفه مایلید چه‌کار کنید؟', {
+      inline_keyboard: [[{ text: 'مایلم ادامه بدهم', callback_data: 'iq:' + actionId + ':c' }],
+        [{ text: 'گزینهٔ دیگری می‌خواهم', callback_data: 'iq:' + actionId + ':a' }]]
+    });
+  }
+  return true;
+}
+function brIntroFollowUpCallback_(query) {
+  var match = /^iq:([a-f0-9-]{36}):([car])$/.exec(String(query.data || ''));
+  if (!match) return String(query.data || '').indexOf('iq:') === 0;
+  var message = query.message;
+  var target = message && message.date !== 0 && brIntroFollowUpPilotTarget_(message, query.from);
+  if (!target) return true;
+  var chat = message.chat.id, actionId = match[1], saved = brIntroFollowUpSaved_(chat);
+  if (brIntroFollowUpSame_(saved, target)) {
+    brIntroFollowUpFeedback_(chat, brIntroFollowUpRead_(chat, saved.meetingId, saved.revision, saved.actionId, saved.choice), saved.actionId);
+    return true;
+  }
+  var pending;
+  try { pending = JSON.parse(tgGetVal_('iq:', chat)); } catch (e) {}
+  var preview = pending && pending.review;
+  if (!pending || pending.actionId !== actionId || match[2] === 'r' || !preview ||
+      !Number.isFinite(preview.reviewedAt) || Date.now() - preview.reviewedAt >= 5 * 60000 ||
+      preview.origin !== brPilotOrigin_() ||
+      preview.state.meetingId !== target.meetingId || preview.state.revision !== target.revision) {
+    tgSend_(chat, 'این دکمه دیگر قابل استفاده نیست. معارفه را دوباره باز کنید.');
+    return true;
+  }
+  var choice = match[2] === 'c' ? 'Continue' : 'Alternative';
+  var claimed = brIntroFollowUpClaim_(chat, target, actionId, choice);
+  if (claimed.state === 'busy') tgSend_(chat, 'لطفاً دوباره همان دکمه را بزنید.');
+  else if (claimed.state === 'read') {
+    saved = claimed.saved;
+    brIntroFollowUpFeedback_(chat, brIntroFollowUpRead_(chat, saved.meetingId, saved.revision, saved.actionId, saved.choice), saved.actionId);
+  } else {
+    var result = brIntroFollowUpSubmit_(chat, preview, actionId, choice);
+    brIntroFollowUpFeedback_(chat, result.receipt, actionId);
+  }
+  return true;
+}
+
 /** v170.114 (E55): امضای قرارداد پل: «v1=» و هگز کوچک HMAC-SHA256 با راز handoff */
 /* v170.126 (E17/E18، ریشهٔ ۴۰۱ همهٔ بدنه‌های فارسی): بدون charset اپس‌اسکریپت نویسهٔ غیر ASCII را UTF-8 امضا نمی‌کند و پل UTF-8 امضا می‌کند (PublicLeadSignature.Compute). کلید هم UTF-8 */
 function brSign_(text, sec) { return 'v1=' + brHex_(Utilities.computeHmacSha256Signature(text, sec, Utilities.Charset.UTF_8)); }
@@ -242,6 +511,7 @@ function brLeadBody_(o, code, chat) {
 cfg_('BRIDGE_NURTURE_SYNC', '');
 cfg_('BRIDGE_LEAD_RECEIPTS', '');
 cfg_('BRIDGE_VERIFIED_TELEGRAM_INTAKE', '');
+cfg_('BRIDGE_RECEPTION_EVENT_FEED', '');
 
 function brNurtureBooking_(code) {
   if (String(cfg_('BRIDGE_NURTURE_SYNC', '') || '').trim() !== 'بله') return 'unbooked';
@@ -315,24 +585,41 @@ function brLeadReceiptEnabled_() {
 
 var BR_LEAD_DELIVERY_HEAD = 'وضعیت ارسال به بریج';
 var BR_VERIFIED_LEAD_HEAD = 'درخواست تأییدشدهٔ تلگرام برای بریج';
-var BR_VERIFIED_LEAD_URL = 'https://bridge.tajrobeh.life/api/v2/reception/bot/verified-telegram-leads';
+var BR_VERIFIED_LEAD_RECEIPT_HEAD = 'رسید شناسهٔ لید بریج';
+var BR_VERIFIED_LEAD_PATH = '/api/v2/reception/bot/verified-telegram-leads';
+var BR_VERIFIED_LEAD_URL = BR_ORIGIN_DEF + BR_VERIFIED_LEAD_PATH;
 var BR_VERIFIED_LEAD_PURPOSE = 'reception-verified-telegram-lead.v1:';
 var BR_LEAD_PENDING = 'منتظر بریج|0|0';
 var BR_LEAD_CONFIRMED = 'تأیید در بریج';
 var BR_LEAD_SHEET_BATCH = 4;
 
-function brLeadHandoffReady_(chat) {
+function brLeadConfirmedRequest_(state, code) {
+  var parts = String(state || '').split('|');
+  var id = parts[2];
+  return parts.length === 3 && parts[0] === BR_LEAD_CONFIRMED && /^L-\d{1,16}$/.test(code) && parts[1] === code &&
+    id !== '00000000-0000-0000-0000-000000000000' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ? id : '';
+}
+
+function brLeadHandoffState_(chat, requireRequest) {
   try {
     var row = tgFindLead_(chat);
-    if (row < 2) return false;
+    if (row < 2) return null;
     var sheet = tgSS_().getSheetByName(TG_LEADS);
     var noteIndex = 12;
     var deliveryIndex = tgLeadHeadMap_(sheet)[BR_LEAD_DELIVERY_HEAD];
-    if (deliveryIndex === undefined || deliveryIndex <= noteIndex) return false;
+    if (deliveryIndex === undefined || deliveryIndex <= noteIndex) return null;
     var width = deliveryIndex - noteIndex + 1;
     var fields = sheet.getRange(row, noteIndex + 1, 1, width).getValues()[0];
-    return tgLeadChat_(fields[0]) === String(chat) && fields[width - 1] === BR_LEAD_CONFIRMED;
-  } catch (e) { return false; }
+    if (tgLeadChat_(fields[0]) !== String(chat)) return null;
+    var saved = fields[width - 1];
+    if (!requireRequest && saved === BR_LEAD_CONFIRMED) return {};
+    var code = tgLeadCode_(row), id = brLeadConfirmedRequest_(saved, code);
+    return id ? { sourceLeadCode: code, requestId: id } : null;
+  } catch (e) { return null; }
+}
+
+function brLeadHandoffReady_(chat) {
+  return !!brLeadHandoffState_(chat, false);
 }
 
 function brLeadTracked_(note) {
@@ -383,16 +670,286 @@ function brVerifiedLeadSend_(job, secret, pending) {
     if (status === 400 || status === 409 || status === 422) return 'نیاز به بررسی|HTTP ' + status;
     if (status !== 200) return pending;
     var receipt = JSON.parse(content);
-    if (receipt && receipt.sourceLeadCode === job.code && typeof receipt.leadId === 'string' &&
-        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receipt.leadId) &&
-        receipt.leadId !== '00000000-0000-0000-0000-000000000000') return BR_LEAD_CONFIRMED;
+    if (receipt && receipt.sourceLeadCode === job.code && brReceptionUuid_(receipt.leadId)) {
+      job.bridgeReceipt = { sourceLeadCode: job.code, leadId: receipt.leadId.toLowerCase(), origin: url.slice(0, -BR_VERIFIED_LEAD_PATH.length) };
+      return BR_LEAD_CONFIRMED + '|' + job.code + '|' + receipt.leadId.toLowerCase();
+    }
   } catch (e) {}
   return pending;
+}
+
+/* Structured intake pilot. The UI owns explicit confirmation and durable action state. */
+function brStructuredIntakeHttp_(kind, body) {
+  if (!['preview', 'record', 'receipt'].includes(kind)) return null;
+  var origin = brPilotOrigin_(), secret = origin && brHandoffSecret_();
+  if (!secret) return null;
+  var raw = JSON.stringify(body);
+  if (!raw || Utilities.newBlob(raw).getBytes().length > 4096) return null;
+  var ts = String(Math.floor(Date.now() / 1000));
+  var purpose = 'reception-bot-structured-intake.' + kind + '.v1:';
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/reception/bot/structured-intake/' + kind, {
+      method: 'post', contentType: 'application/json', payload: raw, muteHttpExceptions: true, followRedirects: false,
+      headers: { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(purpose + ts + ':' + raw, secret) }
+    });
+    var code = response.getResponseCode();
+    if (code !== 200) return { code: code };
+    var text = response.getContentText();
+    if (text.length > 8192) return null;
+    return { code: code, value: JSON.parse(text) };
+  } catch (e) { return null; }
+}
+
+function brStructuredIntakeValid_(chat, edit) {
+  var uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  var empty = '00000000-0000-0000-0000-000000000000';
+  return Number.isSafeInteger(chat) && chat > 0 && edit &&
+    typeof edit.sourceLeadCode === 'string' && edit.sourceLeadCode.length > 0 && edit.sourceLeadCode.length <= 64 &&
+    uuid.test(edit.requestId) && edit.requestId !== empty && uuid.test(edit.actionId) && edit.actionId !== empty &&
+    Number.isInteger(edit.expectedRevision) && edit.expectedRevision >= 0 && edit.expectedRevision < 2147483647;
+}
+
+function brStructuredIntakePreview_(chat, edit) {
+  if (!brStructuredIntakeValid_(chat, edit) || !edit.answers) return null;
+  var response = brStructuredIntakeHttp_('preview', { chatId: chat, edit: edit });
+  var review = response && response.value;
+  if (!review || review.requestId !== edit.requestId || review.actionId !== edit.actionId ||
+      review.revision !== edit.expectedRevision || !review.answers ||
+      typeof review.reviewToken !== 'string' || !review.reviewToken || review.reviewToken.length > 1800) return null;
+  return { chatId: chat, origin: brPilotOrigin_(), edit: JSON.stringify(edit), review: review };
+}
+
+function brStructuredIntakeReceipt_(response, edit) {
+  var r = response && response.value;
+  return r && r.requestId === edit.requestId && r.actionId === edit.actionId &&
+    r.revision === edit.expectedRevision + 1 && r.status === 'recorded' ? r : null;
+}
+
+function brStructuredIntakeRecord_(chat, preview, confirmed) {
+  if (confirmed !== true || !preview || preview.chatId !== chat || preview.origin !== brPilotOrigin_()) return null;
+  var edit = JSON.parse(preview.edit);
+  if (!brStructuredIntakeValid_(chat, edit)) return null;
+  return brStructuredIntakeReceipt_(brStructuredIntakeHttp_('record', {
+    chatId: chat, edit: edit, reviewToken: preview.review.reviewToken
+  }), edit);
+}
+
+function brStructuredIntakeReadReceipt_(chat, edit) {
+  if (!brStructuredIntakeValid_(chat, edit)) return null;
+  return brStructuredIntakeReceipt_(brStructuredIntakeHttp_('receipt', {
+    chatId: chat, sourceLeadCode: edit.sourceLeadCode, requestId: edit.requestId, actionId: edit.actionId
+  }), edit);
+}
+
+function brStructuredIntakeClaim_(chat, preview) {
+  var edit = JSON.parse(preview.edit), key = 'BR_STRUCTURED_INTAKE_QA:' + chat;
+  var lock = tgLock_();
+  if (!lock.tryLock(250)) return null;
+  try {
+    var properties = PropertiesService.getScriptProperties();
+    var saved = JSON.parse(properties.getProperty(key) || 'null');
+    if (saved && saved.origin === preview.origin && saved.requestId === edit.requestId &&
+        saved.expectedRevision === edit.expectedRevision) {
+      return saved.actionId === edit.actionId ? { edit: saved, submit: false } : { conflict: true };
+    }
+    var intent = { origin: preview.origin, requestId: edit.requestId, sourceLeadCode: edit.sourceLeadCode,
+      actionId: edit.actionId, expectedRevision: edit.expectedRevision };
+    properties.setProperty(key, JSON.stringify(intent));
+    return { edit: intent, submit: true };
+  } finally { lock.releaseLock(); }
+}
+
+function brStructuredIntakeSaved_(chat, origin, target) {
+  try {
+    var intent = JSON.parse(PropertiesService.getScriptProperties().getProperty('BR_STRUCTURED_INTAKE_QA:' + chat) || 'null');
+    return intent && intent.origin === origin && intent.requestId === target.requestId &&
+      intent.sourceLeadCode === target.sourceLeadCode ? intent : null;
+  } catch (e) { return null; }
+}
+
+function brStructuredIntakeAllowed_(chat) {
+  return !!brPilotOrigin_() &&
+    String(cfg_('BRIDGE_STRUCTURED_INTAKE_QA_CHATS', '') || '').split(/[,\s]+/).includes(String(chat));
+}
+
+/* The linked account is taken from Telegram initData, and the request from its accepted lead row. */
+function brStructuredIntakeApi_(p, confirm) {
+  var who = tgApiWho_(p), chat = who && Number(who.chat);
+  if (!who || !brStructuredIntakeAllowed_(chat)) return { ok: false, error: 'unavailable' };
+  var origin = brPilotOrigin_();
+  var target = brLeadHandoffState_(chat, true);
+  if (!target) return { ok: false, error: 'missing_request' };
+  var cacheKey = 'bsi:';
+  if (!confirm) {
+    var previous = brStructuredIntakeSaved_(chat, origin, target);
+    if (previous && previous.expectedRevision === p.revision) {
+      var readback = brStructuredIntakeReadReceipt_(chat, previous);
+      return readback ? { ok: true, receipt: readback } : { ok: false, error: 'unknown' };
+    }
+    var a = p.answers || {}, answers = { service: a.service };
+    if (a.service === 'couple') answers.attendance = a.attendance;
+    if (a.service === 'child') { answers.childAgeBand = a.childAgeBand; answers.guardianConfirmed = a.guardianConfirmed; }
+    if (a.service === 'individual') answers.adultConfirmed = a.adultConfirmed;
+    answers.residence = a.residence;
+    if (!['couple', 'child', 'individual'].includes(answers.service)) return { ok: false, error: 'invalid_answers' };
+    var edit = Object.assign(target, { actionId: Utilities.getUuid(), expectedRevision: p.revision, answers: answers });
+    var preview = brStructuredIntakePreview_(chat, edit);
+    if (!preview) return { ok: false, error: 'review_unavailable' };
+    preview.reviewedAt = Date.now();
+    tgSetVal_(cacheKey, chat, JSON.stringify(preview));
+    return { ok: true, review: { actionId: edit.actionId, revision: edit.expectedRevision, answers: preview.review.answers } };
+  }
+  if (p.confirmed !== true) return { ok: false, error: 'confirmation_required' };
+  try {
+    var intent = brStructuredIntakeSaved_(chat, origin, target);
+    if (intent && intent.actionId === p.actionId) {
+      var readback = brStructuredIntakeReadReceipt_(chat, intent);
+      return readback ? { ok: true, receipt: readback } : { ok: false, error: 'unknown' };
+    }
+    var saved = JSON.parse(tgGetVal_(cacheKey, chat) || 'null');
+    if (!saved || saved.origin !== origin || saved.chatId !== chat || saved.review.actionId !== p.actionId ||
+        saved.review.requestId !== target.requestId || JSON.parse(saved.edit).sourceLeadCode !== target.sourceLeadCode ||
+        Date.now() - saved.reviewedAt >= 5 * 60000) return { ok: false, error: 'review_expired' };
+    var claim = brStructuredIntakeClaim_(chat, saved);
+    if (!claim) return { ok: false, error: 'busy' };
+    if (claim.conflict) return { ok: false, error: 'different_action' };
+    var receipt = claim.submit ? brStructuredIntakeRecord_(chat, saved, true) : null;
+    if (!receipt) receipt = brStructuredIntakeReadReceipt_(chat, claim.edit);
+    return receipt ? { ok: true, receipt: receipt } : { ok: false, error: 'unknown' };
+  } catch (e) { return { ok: false, error: 'unknown' }; }
 }
 
 function brLeadDeliveryState_(value) {
   var parts = /^منتظر بریج\|(\d+)\|(\d+)(?:\|[a-zA-Z0-9-]+)?$/.exec(String(value || ''));
   return parts ? { due: Number(parts[1]), attempts: Number(parts[2]) } : null;
+}
+
+var BR_RECEPTION_EVENT_PATH = '/api/v2/reception/bot/lead-events';
+var BR_RECEPTION_EVENT_PURPOSE = 'reception-bot-lead-event.v1:';
+var BR_RECEPTION_EVENT_COLUMNS = ['رخداد بریج', 'وضعیت رخداد بریج', 'درخواست رخداد بریج'];
+var BR_RECEPTION_EVENT_SCAN = 'BR_RECEPTION_EVENT_SCAN';
+
+function brReceptionEnabled_() {
+  return String(cfg_('BRIDGE_RECEPTION_EVENT_FEED', '') || '').trim() === 'بله';
+}
+
+function brReceptionUuid_(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) &&
+    value !== '00000000-0000-0000-0000-000000000000';
+}
+
+function brReceptionRecord_(text) {
+  try { return JSON.parse(String(text)); } catch (error) { return null; }
+}
+
+function brReceptionHeaders_(sheet, create) {
+  var start = TG_LEAD_EV_HEAD.length + 1;
+  var cells = sheet.getRange(1, start, 1, BR_RECEPTION_EVENT_COLUMNS.length);
+  var current = cells.getValues()[0];
+  if (BR_RECEPTION_EVENT_COLUMNS.every(function (header, i) { return header === current[i]; })) return true;
+  if (!create || current.some(function (value) { return value !== ''; })) return false;
+  cells.setValues([BR_RECEPTION_EVENT_COLUMNS]);
+  return true;
+}
+
+function brReceptionStage_(sheet, event, now, row) {
+  if (event.receptionKind !== 'first_contact' || !/^L-\d{1,16}$/.test(event.code || '') || !brReceptionEnabled_()) return;
+  var url = brScopedUrl_(BR_ORIGIN_DEF + BR_RECEPTION_EVENT_PATH);
+  if (!url || !brReceptionHeaders_(sheet, true)) throw new Error('Reception feed destination or sheet headers are unavailable.');
+  var origin = url.slice(0, -BR_RECEPTION_EVENT_PATH.length);
+  var last = sheet.getLastRow(), recordCol = TG_LEAD_EV_HEAD.length + 1;
+  if (last > 1) {
+    var previous = sheet.getRange(2, 2, last - 1, 1).createTextFinder(event.code)
+      .matchEntireCell(true).matchCase(true).findAll();
+    if (previous.some(function (hit) {
+      var staged = brReceptionRecord_(sheet.getRange(hit.getRow(), recordCol).getValue());
+      return staged && staged.sourceLeadCode === event.code && staged.kind === 'first_contact' && staged.origin === origin;
+    })) return;
+  }
+  row.push(JSON.stringify({ sourceId: Utilities.getUuid(), sourceLeadCode: event.code, kind: 'first_contact',
+    occurredAt: now.toISOString(), origin: origin }), '', '');
+}
+
+function brReceptionReceipt_(sourceLeadCode) {
+  var leads = tgSS_().getSheetByName(TG_LEADS);
+  if (!leads || leads.getLastRow() < 2) return null;
+  var headings = tgLeadHeadMap_(leads);
+  var receipt = headings[BR_VERIFIED_LEAD_RECEIPT_HEAD], code = headings[TG_LEAD_CODE_HEAD];
+  if (receipt === undefined || code === undefined) return null;
+  var hits = leads.getRange(2, code + 1, leads.getLastRow() - 1, 1).createTextFinder(sourceLeadCode)
+    .matchEntireCell(true).matchCase(true).findAll();
+  if (hits.length !== 1) return null;
+  var row = hits[0].getRow();
+  if (leads.getRange(row, code + 1).getValue() !== sourceLeadCode) return null;
+  return brReceptionRecord_(leads.getRange(row, receipt + 1).getValue());
+}
+
+function brReceptionPost_(url, wire, secret) {
+  var ts = String(Math.floor(lgNow_() / 1000));
+  try {
+    var response = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', payload: wire,
+      headers: { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(BR_RECEPTION_EVENT_PURPOSE + ts + ':' + wire, secret) },
+      muteHttpExceptions: true, followRedirects: false });
+    var status = response.getResponseCode();
+    if ([400, 404, 409, 422].indexOf(status) >= 0) return 'review';
+    if (status !== 200) return 'retry';
+    var receipt = brReceptionRecord_(response.getContentText()), sent = brReceptionRecord_(wire);
+    return receipt && receipt.sourceId === sent.sourceId && receipt.sourceLeadCode === sent.sourceLeadCode &&
+      receipt.leadId === sent.leadId ? 'sent' : 'retry';
+  } catch (error) { return 'retry'; }
+}
+
+function brReceptionTick_() {
+  if (TG_DRY || !brReceptionEnabled_()) return 0;
+  var url = brScopedUrl_(BR_ORIGIN_DEF + BR_RECEPTION_EVENT_PATH), secret = brHandoffSecret_();
+  if (!url || !secret) return 0;
+  var origin = url.slice(0, -BR_RECEPTION_EVENT_PATH.length);
+  var lock = tgLock_(), jobs = [], sheet, start = TG_LEAD_EV_HEAD.length + 1;
+  if (!lock.tryLock(1000)) return 0;
+  try {
+    sheet = tgSS_().getSheetByName(TG_LEAD_EV_TAB);
+    if (!sheet || sheet.getLastRow() < 2 || !brReceptionHeaders_(sheet, false)) return 0;
+    var properties = PropertiesService.getScriptProperties(), last = sheet.getLastRow(), now = lgNow_();
+    var from = Number(properties.getProperty(BR_RECEPTION_EVENT_SCAN));
+    if (!Number.isSafeInteger(from) || from < 2 || from > last) from = Math.max(2, last - 79);
+    var batch = sheet.getRange(from, start, Math.min(80, last - from + 1), 3).getValues(), i = 0, lookups = 0;
+    for (; i < batch.length && lookups < 4; i++) {
+      var raw = batch[i][0], event = brReceptionRecord_(raw), state = brReceptionRecord_(batch[i][1]) || {};
+      if (!event || !brReceptionUuid_(event.sourceId) || !/^L-\d{1,16}$/.test(event.sourceLeadCode || '') ||
+          event.kind !== 'first_contact' || event.origin !== origin || state.final || state.due > now ||
+          typeof event.occurredAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(event.occurredAt) ||
+          !Number.isFinite(Date.parse(event.occurredAt))) continue;
+      lookups++;
+      var receipt = brReceptionReceipt_(event.sourceLeadCode);
+      if (!receipt || receipt.sourceLeadCode !== event.sourceLeadCode || receipt.origin !== origin || !brReceptionUuid_(receipt.leadId)) continue;
+      var wire = JSON.stringify({ sourceId: event.sourceId, sourceLeadCode: event.sourceLeadCode, leadId: receipt.leadId,
+        kind: event.kind, occurredAt: event.occurredAt });
+      var row = from + i, cell = sheet.getRange(row, start + 1, 1, 2);
+      if (batch[i][2] && batch[i][2] !== wire) { cell.setValues([[JSON.stringify({ final: 'review' }), batch[i][2]]]); continue; }
+      var attempts = (Number(state.attempts) || 0) + 1;
+      var lease = JSON.stringify({ token: Utilities.getUuid(), due: now + 10 * 60000, attempts: attempts });
+      cell.setValues([[lease, wire]]);
+      jobs.push({ row: row, raw: raw, lease: lease, wire: wire, attempts: attempts });
+    }
+    SpreadsheetApp.flush();
+    properties.setProperty(BR_RECEPTION_EVENT_SCAN, String(from + i > last ? 2 : from + i));
+  } finally { lock.releaseLock(); }
+
+  var completed = 0;
+  jobs.forEach(function (job) {
+    var outcome = brReceptionPost_(url, job.wire, secret);
+    if (!lock.tryLock(1000)) return;
+    try {
+      var current = sheet.getRange(job.row, start, 1, 3).getValues()[0];
+      if (current[0] !== job.raw || current[1] !== job.lease || current[2] !== job.wire) return;
+      var state = outcome !== 'retry' || job.attempts >= 8 ? { final: outcome === 'sent' ? 'sent' : 'review' }
+        : { attempts: job.attempts, due: lgNow_() + Math.min(60, 5 * Math.pow(2, job.attempts - 1)) * 60000 };
+      sheet.getRange(job.row, start + 1).setValue(JSON.stringify(state));
+      SpreadsheetApp.flush();
+      if (outcome === 'sent') completed++;
+    } finally { lock.releaseLock(); }
+  });
+  return completed;
 }
 
 function brLeadSheetRetry_(job, url, secret) {
@@ -436,7 +993,7 @@ function brLeadSheetTick_() {
       var lease = 'منتظر بریج|' + (now + 10 * 60000) + '|' + state.attempts + '|' + Utilities.getUuid();
       cell.setValue(lease);
       var verified = verifiedColumn === undefined ? '' : sh.getRange(row, verifiedColumn + 1).getValue();
-      jobs.push({ cell: cell, lease: lease, code: code, attempts: state.attempts, chat: tgLeadChat_(values[12]), verified: verified,
+      jobs.push({ cell: cell, row: row, lease: lease, code: code, attempts: state.attempts, chat: tgLeadChat_(values[12]), verified: verified,
         lead: { name: values[3], phone: values[5], firstText: values[7], note: values[12] } });
     }
     if (jobs.length) SpreadsheetApp.flush();
@@ -450,9 +1007,17 @@ function brLeadSheetTick_() {
     if (!lock.tryLock(1000)) return;
     try {
       if (String(job.cell.getValue()) !== job.lease) return;
+      if (job.bridgeReceipt) {
+        if (String(sh.getRange(job.row, tgLeadCodeCol_()).getValue()).trim() !== job.code) return;
+        var receiptCell = sh.getRange(job.row, tgLeadCol_(BR_VERIFIED_LEAD_RECEIPT_HEAD));
+        var receipt = JSON.stringify(job.bridgeReceipt);
+        var saved = String(receiptCell.getValue() || '');
+        if (saved && saved !== receipt) { job.cell.setValue('نیاز به بررسی|تعارض رسید بریج'); return; }
+        receiptCell.setValue(receipt);
+      }
       job.cell.setValue(next);
       SpreadsheetApp.flush();
-      if (next === BR_LEAD_CONFIRMED) confirmed++;
+      if (next === BR_LEAD_CONFIRMED || brLeadConfirmedRequest_(next, job.code)) confirmed++;
     } finally { lock.releaseLock(); }
   });
   return confirmed;
@@ -766,7 +1331,7 @@ function brTests() {
     TG_MEM['br:mirrorCode'] = 200; var nM = TG_MEM['br:mirror'].length;
     ok('تیک: پل برگشت، همان بدنهٔ خام با سربرگ راز می‌رود و صف خالی', brLeadRetryTick_() === 0 && brLeadState_().q.length === 0 && TG_MEM['br:mirror'].length === nM + 1 &&
       TG_MEM['br:mirror'][nM].raw === raw1 && !!TG_MEM['br:mirror'][nM].h[BR_MIRROR_HDR]);
-    ok('doPost پاسخ بات را فقط با brMuted_ کنار می‌گذارد', /brMuted_\(body\)[\s\S]{0,80}tgHandle\(body, receiptRequested\)/.test(String(doPost)));
+    ok('doPost پاسخ بات را فقط با brMuted_ کنار می‌گذارد', /brMuted_\(body\);\s*if \(!muted\) \{\s*audWebhook_\(body, Number\(e.parameter.tj_received_at\), receiptRequested\);\s*tgHandle\(body, receiptRequested\);\s*\}/.test(String(doPost)));
     ok('doPost بعد از پاسخ بات رونوشت می‌فرستد و مسیر پشتیبان دارد',
       /tgHandle\(body, receiptRequested\);[\s\S]*brMirror_\(raw, body, muted && receiptRequested\)/.test(String(doPost)) && /bridge_backup/.test(String(doPost)));
 
@@ -1007,9 +1572,10 @@ function coTick_() {
     st[S.s] = x; done.push(S.s + ' ' + code);
     if (code === 404 || code === 429 || code === 401) { if (code === 404) st._down = now + 6 * 3600; break; }   /* رابط هنوز نیست، نرخ یا امضا: بقیه بماند */
   }
-  if (done.length && !(st._down && now < st._down)) delete st._down;
+  if (!done.length) return 'same';
+  if (!(st._down && now < st._down)) delete st._down;
   lgProp_('BRC', JSON.stringify(st));
-  return done.join(' · ') || 'same';
+  return done.join(' · ');
 }
 /* v170.125: خلاصهٔ وضع خوراک برش از BRC؛ فقط نام بخش، کد HTTP، errorCode پل و شمار ردیف (بی دادهٔ شخصی) */
 function coSummary_() {

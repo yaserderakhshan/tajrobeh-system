@@ -8,6 +8,7 @@ export const KEEP_MS = DAY_MS + 2 * 3600 * 1000;  // ردیف تحویل‌شد�
 export const BACKOFF_BASE_MS = 2000;
 export const BACKOFF_CAP_MS = 10 * 60 * 1000;
 export const PAUSED_WAKE_MS = 10 * 60 * 1000;
+export const PAYPAL_CONTACT_TTL_MS = 10 * 60 * 1000;
 const MISSING_GAS_RECEIPT = 'missing GAS receipt';
 export const DESTINATION_MISMATCH = 'queued destination changed';
 
@@ -36,13 +37,17 @@ export function tgChat(u) {
 }
 
 const TICKET_TOKEN = /(?:k_|h_[tc]_)[a-f0-9]{32}/.source;
-const TICKET_COMMAND = new RegExp(`^/(?:start ${TICKET_TOKEN}|ticket_reply ${TICKET_TOKEN}(?:\\s[^]*)?)$`);
-const TICKET_CARD_MARKER = new RegExp(`^/ticket_reply ${TICKET_TOKEN}$`);
+const TICKET_REPLY_TOKEN = `${TICKET_TOKEN}(?:~[A-Za-z0-9_-]{1,512})?`;
+const TICKET_COMMAND = new RegExp(`^/(?:start ${TICKET_TOKEN}|ticket_reply ${TICKET_REPLY_TOKEN}(?:\\s[^]*)?)$`);
+const TICKET_CARD_MARKER = new RegExp(`^/ticket_reply ${TICKET_REPLY_TOKEN}$`);
 
-export function describeTelegram(raw, u, routePrivateLinks = false, routeChatActions = false, routeProfileRead = false) {
+export function describeTelegram(raw, u, routePrivateLinks = false, routeChatActions = false, routeProfileRead = false, routePayPal = false) {
   const m = u.message;
-  const privateText = m?.chat?.type === 'private' && Number.isSafeInteger(m.from?.id) && m.from.id > 0 &&
-    m.chat.id === m.from.id && !m.from.is_bot && typeof m.text === 'string';
+  const privateActor = m?.chat?.type === 'private' && Number.isSafeInteger(m.from?.id) && m.from.id > 0 && m.chat.id === m.from.id && !m.from.is_bot;
+  const privateText = privateActor && typeof m.text === 'string';
+  const paypalLink = routePayPal && privateText && /^\/start pa_[A-Za-z0-9]{1,48}$/.test(m.text);
+  const paypalDecision = routePayPal && privateText && /^\/(?:ok|no)_[A-Za-z0-9]{1,16}(?:@[A-Za-z0-9_]{5,32})?$/.test(m.text);
+  const paypalContact = routePayPal && privateActor && m.contact?.user_id === m.from.id && typeof m.contact.phone_number === 'string' && m.contact.phone_number.length > 0;
   const actions = /^\/(?:start (?:i_[cton]_|is_)[a-f0-9]{32}_\d{1,2}|intro_continue i_c_[a-f0-9]{32}_\d{1,2}(?:\s[^]*)?)$/;
   const quoted = m?.reply_to_message;
   const ticketResponse = privateText && m.text.trim() && !m.text.trimStart().startsWith('/') &&
@@ -50,9 +55,13 @@ export function describeTelegram(raw, u, routePrivateLinks = false, routeChatAct
     typeof quoted.text === 'string' && TICKET_CARD_MARKER.test(quoted.text.slice(quoted.text.lastIndexOf('\n') + 1));
   const tetherReceipt = /^\/start tu_[a-f0-9]{32}$/;
   const profile = /^\/bridge_profile(?:@[A-Za-z0-9_]{5,32})?$/i;
-  const bridge = privateText && ((routeProfileRead && profile.test(m.text.trim())) || (routePrivateLinks && /^\/start [A-Za-z0-9_-]{43}$/.test(m.text)) ||
+  const bridge = privateText && ((paypalLink || paypalDecision) || (routeProfileRead && profile.test(m.text.trim())) || (routePrivateLinks && !m.text.startsWith('/start pa_') && /^\/start [A-Za-z0-9_-]{43}$/.test(m.text)) ||
     (routeChatActions && (actions.test(m.text) || TICKET_COMMAND.test(m.text) || ticketResponse || tetherReceipt.test(m.text))));
-  return { target: bridge ? 'bridge' : 'bot', k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
+  const item = { target: bridge ? 'bridge' : 'bot', k: 'tg:' + u.update_id, chat: 'tg:' + tgChat(u), ord: Number(u.update_id), body: raw };
+  if (paypalLink) item.paypalLink = true;
+  if (paypalContact) item.paypalContact = true;
+  if (routePayPal && privateText && !paypalLink && /^\/(?:start(?:\s|$)|cancel$)/.test(m.text)) item.paypalReset = true;
+  return item;
 }
 
 /* واتس‌اپ: کلید از هش بدنه (متا همان رویداد را دوباره می‌فرستد)، ترتیب با زمان رسیدن، چت با شمارهٔ فرستنده */
@@ -86,6 +95,7 @@ export class Store {
     if (!columns.some(c => c.name === 'target')) {
       this.run("ALTER TABLE q ADD COLUMN target TEXT NOT NULL DEFAULT 'bot'");
     }
+    if (!columns.some(c => c.name === 'paypal_until')) this.run('ALTER TABLE q ADD COLUMN paypal_until INTEGER');
     if (!columns.some(c => c.name === 'accepted_attempt_ms')) this.run('ALTER TABLE q ADD COLUMN accepted_attempt_ms INTEGER');
     if (!columns.some(c => c.name === 'destination_hash')) {
       this.run('ALTER TABLE q ADD COLUMN destination_hash TEXT');
@@ -108,11 +118,16 @@ export class Store {
     this.setMeta(prefix + 'until', until);
   }
 
+  paypalContactActive(chat, ord, now) {
+    const latest = this.rows('SELECT target, paypal_until FROM q WHERE chat = ? AND ord < ? AND paypal_until >= 0 ORDER BY ord DESC, recv DESC, k DESC LIMIT 1', chat, ord)[0];
+    return !!latest && latest.target === 'bridge' && latest.paypal_until > now;
+  }
+
   /* true یعنی تازه ذخیره شد؛ false یعنی همین کلید قبلاً بوده (تکراری) */
   add(item, now, destinationHash = null) {
     const target = item.target || 'bot';
-    return this.run('INSERT OR IGNORE INTO q (k, chat, ord, body, recv, next_at, held, target, destination_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      item.k, item.chat, item.ord, item.body, now, now, this.breaker(target).fails > 0 ? 1 : 0, target, destinationHash) > 0;
+    return this.run('INSERT OR IGNORE INTO q (k, chat, ord, body, recv, next_at, held, target, destination_hash, paypal_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      item.k, item.chat, item.ord, item.body, now, now, this.breaker(target).fails > 0 ? 1 : 0, target, destinationHash, item.paypalLink === true && target === 'bridge' ? now + PAYPAL_CONTACT_TTL_MS : item.paypalContact === true && target === 'bridge' ? -1 : item.paypalReset === true ? 0 : null) > 0;
   }
   pinDestination(k, hash) {
     this.run('UPDATE q SET destination_hash = ? WHERE k = ? AND destination_hash IS NULL', hash, k);
@@ -124,7 +139,7 @@ export class Store {
   }
   ev(kind, n, now) { if (n > 0) this.run('INSERT INTO ev (ts, kind, n) VALUES (?, ?, ?)', now, kind, n); }
   delivered(h, now, attemptMs = null) {
-    this.run('UPDATE q SET done = 1, fin = ?, body = \'\', accepted_attempt_ms = ? WHERE k = ?', now, attemptMs, h.k);
+    this.run('UPDATE q SET done = 1, fin = ?, body = \'\', accepted_attempt_ms = ?, paypal_until = CASE WHEN paypal_until = -1 THEN 0 ELSE paypal_until END WHERE k = ?', now, attemptMs, h.k);
     if (h.tries > 0 || h.held) this.ev('rec', 1, now);
   }
   failed(h, now, r, destinationBackoff) {
@@ -270,6 +285,7 @@ export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25
   if (!url || !secret) return { ok: false, code: 0, err: 'no-config', unc: false };
   const u = new URL(url);
   u.searchParams.set('t', secret);
+  if (Number.isSafeInteger(item.recv) && item.recv > 0) u.searchParams.set('tj_received_at', String(item.recv));
   if (item.tries) u.searchParams.set('tj_retry', String(item.tries));
   if (item.unc) u.searchParams.set('tj_uncertain', '1');
   const telegramId = requireReceipt && /^tg:\d+$/.test(item.k || '') ? Number(item.k.slice(3)) : null;
