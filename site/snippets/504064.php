@@ -101,6 +101,10 @@ function tjd_route(WP_REST_Request $r) {
         }
         if ($op === 'find') return tjd_find($d);
         if ($op === 'preview') return tjd_preview($d);
+        if ($op === 'confirmed_profile_preview') {
+            if (!function_exists('tjp_confirmed_profile_preview')) return new WP_Error('tjd_profile_preview', 'preview unavailable', array('status' => 404));
+            return tjp_confirmed_profile_preview($d);
+        }
         if ($op === 'publish') return tjd_publish($d);
         if ($op === 'evlite') return tjd_evlite($d);   /* v1.2: رویداد سبک J-07 */
         if ($op === 'person_photo_receipt') {
