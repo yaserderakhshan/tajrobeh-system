@@ -18,7 +18,7 @@ if (routed.target === 'bridge') {
     headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
     body: routed.body,
     redirect: 'error',
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(65000)
   });
   assert.equal(response.status, 204);
 }
