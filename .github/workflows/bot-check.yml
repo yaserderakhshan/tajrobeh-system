@@ -51,6 +51,9 @@ jobs:
       - name: آمار منطقه‌ای تلگرام با دادهٔ ساختگی
         run: node --test .github/scripts/telegram-activity.test.mjs
 
+      - name: Telegram personal tickets pilot entry
+        run: node --test .github/scripts/ticket-entry.test.mjs
+
       - name: Site desk quota isolation
         run: node --test .github/scripts/ws-quota.test.mjs
 
