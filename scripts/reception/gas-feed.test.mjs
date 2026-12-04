@@ -170,7 +170,12 @@ test('loopback GAS to Bridge, lost success and independent readback', { skip: !p
   assert.doesNotMatch(teamToken, /[^A-Za-z0-9._~-]/);
 
   function localHttp(path, headers, body) {
-    headers = { 'Test-Remote-Ip': '203.0.113.184', ...headers };
+    const contract = process.env.B07_QA_API_CONTRACT;
+    if (contract) {
+      assert.match(contract, /^\d+$/);
+      headers['Api-Contract-Number'] = contract;
+    }
+    headers = { 'Test-Remote-Ip': '203.0.113.184', 'X-Requested-With': 'XMLHttpRequest', ...headers };
     const target = new URL(path, origin);
     assert.equal(target.origin, origin.origin);
     const options = ['--silent', '--show-error', '--max-time', '10', '--noproxy', '*',
