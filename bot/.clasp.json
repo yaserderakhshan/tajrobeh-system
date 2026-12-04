@@ -73,7 +73,9 @@
     "biz.gs",
     "prq.gs",
     "hubro.gs",
-    "audience.gs"
+    "audience.gs",
+    "schoolreg.gs",
+    "schoolentry.gs"
   ],
   "htmlExtensions": [
     ".html"

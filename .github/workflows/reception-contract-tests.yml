@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'scripts/reception/**'
+      - 'scripts/school-publisher/**'
       - 'bot/prq.gs'
       - 'bot/brschool.gs'
       - '.github/scripts/school-calendar.test.mjs'
@@ -54,3 +55,14 @@ jobs:
           node --test site/tools/test/school-public-calendar.test.mjs
           node --test site/tools/test/bridge-profile-city.test.mjs
           node --test site/tools/test/deploy-baseline.test.mjs site/tools/test/health-policy.test.mjs
+
+  source-journal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Local source commit and durable outbox fixtures
+        run: node --test scripts/school-publisher/*.test.mjs

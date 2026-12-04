@@ -13285,7 +13285,9 @@ function tgEvHas_(id, phone, chat) {
   return false;
 }
 
-function tgEvRegister_(ev, name, phone, role, code, chat, channel) {
+function tgEvRegister_(ev, name, phone, role, code, chat, channel, message) {
+  var linked = channel === 'بات' ? sreRegister_(ev, name, phone, role, code, chat, message) : null;
+  if (linked) return linked;
   if (ev.cap && tgEvCount_(ev.id) >= ev.cap) return { ok: false, why: T_EV_FULL };
   if (tgEvHas_(ev.id, phone, chat)) return { ok: false, why: T_EV_DUP };
   if (!TG_DRY) {
@@ -13310,16 +13312,20 @@ function tgEvList_(chat, role) {
                  { keyboard: kb.concat([['↩️ بازگشت']]), resize_keyboard: true });
 }
 
-function tgEvPick_(chat, text) {
+function tgEvPick_(chat, text, message) {
   var ev = tgEvRows_(), hit = null;
   for (var i = 0; i < ev.length; i++) if (ev[i].title === String(text).trim()) hit = ev[i];
   if (!hit) return false;
   tgDel_('eev', chat);
   var p = tgWhoPerson_(chat, '');
   var r = tgEvRegister_(hit, p ? p.name : '', '', p ? p.roles.join('، ') : '',
-                        tgGetVal_('esrc', chat), chat, 'بات');
+                        tgGetVal_('esrc', chat), chat, 'بات', message);
   tgSend_(chat, r.ok ? (T_EV_OK + (r.link ? '\n' + r.link : '')) : r.why,
           tgSchoolMenu_(p && p.roles.length ? p.roles[0] : 'دانشجو'));
+  if (r.ok && r.localRegistrationId) {
+    try { sreShow_(chat, r.localRegistrationId, message, message && message.from); }
+    catch (e) { tgSend_(chat, 'ثبت‌نام انجام شد؛ وضعیت اعلان قابل بررسی نیست.'); }
+  }
   return true;
 }
 
@@ -13609,7 +13615,7 @@ function tgSchoolRoute_(chat, role, text, m) {
   if (TG_SCH_ROLES.indexOf(role) < 0) return false;
   var s = String(text || '').trim();
   if (tgFlag_('ecircle', chat) && tgSetCircle_(chat, s)) return true;
-  if (tgFlag_('eev', chat) && tgEvPick_(chat, s)) return true;
+  if (tgFlag_('eev', chat) && tgEvPick_(chat, s, m)) return true;
   if (tgFlag_('esup', chat) && tgSupPick_(chat, s)) return true;
   if (!s || s === '↩️ بازگشت' || s === 'بازگشت') {
     tgDel_('eev', chat); tgDel_('esup', chat);
@@ -21641,6 +21647,9 @@ function tgEvText_(chat, text) {
 }
 function tgOnEv_(cq, rest) {
   var chat = cq.message.chat.id, p = String(rest || '').split(':'), act = p[0], code = p[1] || '';
+  if (act === 'srview' || act === 'srchoose') {
+    try { return sreCallback_(cq, act, code); } catch (e) { return tgSend_(chat, 'وضعیت اعلان قابل بررسی نیست.'); }
+  }
   if (act === 'x') { tgDel_('evin', chat); tgDel_('evc', chat); return tgSend_(chat, 'باشد.'); }
   if (act === 'link') return tgEvLinkSend_(chat, code);
   if (act === 'intro' || act === 'poster' || act === 'rec' || act === 'hl' || act === 'perm') return tgEvAsk_(chat, code, act);
