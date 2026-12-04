@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { loadBot } from '../../.github/scripts/gas-local.mjs';
 
 const botDir = fileURLToPath(new URL('../../bot/', import.meta.url));
 const testOrigin = 'https://reception.example.test';
-const secret = 'fixture-gas-feed-signing-key';
+const secret = randomBytes(32).toString('hex');
 const leadCode = 'L-991004';
 const leadId = 'c0d0e0f0-0111-4222-8333-044455556666';
 const leadReceipt = { sourceLeadCode: leadCode, leadId };

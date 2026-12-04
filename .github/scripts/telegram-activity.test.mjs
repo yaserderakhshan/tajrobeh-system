@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHmac } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { activityRuntime, update } from './gas-activity-fixture.mjs'
@@ -8,7 +8,7 @@ import { forward } from '../../edge/relay/src/core.js'
 const botDir = fileURLToPath(new URL('../../bot/', import.meta.url))
 const one = '700000000000001',
   two = '700000000000002',
-  token = 'fixture-b24-bot-token'
+  token = randomBytes(32).toString('hex')
 const before = Date.parse('2026-12-03T20:29:59Z'),
   after = before + 2000
 
