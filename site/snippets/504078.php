@@ -1484,6 +1484,22 @@ function tjp_find_users($name) {
     return array_values(array_unique(array_merge(array($main), $all)));
 }
 
+function tjp_published_photo_receipt($id, $action, $attachments) {
+    if (!is_string($action) || !preg_match('/^[a-f0-9]{64}$/D', $action) ||
+        count($attachments) !== 3 || get_post_status($id) !== 'publish') return null;
+    $stored = json_decode((string) get_post_meta($id, '_tjp', true), true);
+    $variants = array();
+    foreach (array('hero', 'hero_s', 'avatar') as $kind) {
+        $attachment = $attachments[$kind] ?? null;
+        if (empty($attachment['id']) || empty($attachment['url']) ||
+            ($stored['img'][$kind] ?? null) !== $attachment['url']) return null;
+        $meta = wp_get_attachment_metadata($attachment['id']);
+        if (empty($meta['width']) || empty($meta['height'])) return null;
+        $variants[$kind] = array('mediaId' => (int) $attachment['id'], 'width' => (int) $meta['width'], 'height' => (int) $meta['height']);
+    }
+    return array('actionId' => $action, 'postId' => (int) $id, 'variants' => $variants);
+}
+
 function tjp_upsert($p) {
     $name = trim((string) (isset($p['display']) ? $p['display'] : (isset($p['name']) ? $p['name'] : '')));
     if ($name === '') throw new Exception('name missing');
@@ -1551,6 +1567,7 @@ function tjp_upsert($p) {
     }
 
     /* عکس: پرتره ۷۲۰×۹۰۰ و ۳۶۰×۴۵۰ و آواتار ۱۶۰ */
+    $photo_variants = array();
     if (!empty($p['photo']) && function_exists('tjd_image')) {
         $c = isset($p['crop']) ? (array) $p['crop'] : array();
         $cp = array('x' => isset($c['x']) ? $c['x'] : 0.5, 'y' => isset($c['y']) ? $c['y'] : 0.42, 'z' => 1);
@@ -1563,6 +1580,7 @@ function tjp_upsert($p) {
         $d['img'] = array('hero' => $m1['url'], 'hero_s' => $m2['url'], 'avatar' => $m3['url'], 'hero_id' => $m1['id']);
         foreach (array('hero', 'hero_s', 'avatar') as $ik) { if (!empty($oldImg[$ik]) && $oldImg[$ik] !== $d['img'][$ik]) tjp_drop_media($oldImg[$ik]); }
         set_post_thumbnail($id, $m1['id']);
+        $photo_variants = array('hero' => $m1, 'hero_s' => $m2, 'avatar' => $m3);
     }
 
     /* صدا: با ffmpeg نویزگیری و mp3؛ اگر نبود، همان فایل و علامت «پردازش دستی». ready=1 یعنی mp3 تمیزشده از پیش (پاس بازبینی) */
@@ -1623,7 +1641,8 @@ function tjp_upsert($p) {
     clean_post_cache($id);
     if (function_exists('wpo_cache_flush')) { wpo_cache_flush(); }
     elseif (class_exists('WPO_Page_Cache') && method_exists('WPO_Page_Cache', 'delete_single_post_cache')) { WPO_Page_Cache::delete_single_post_cache($id); }
-    return array('ok' => true, 'id' => $id, 'url' => get_permalink($id), 'slug' => get_post_field('post_name', $id),
+    $photo_receipt = tjp_published_photo_receipt($id, $p['photo_action'] ?? null, $photo_variants);
+    return array('ok' => true, 'id' => $id, 'url' => get_permalink($id), 'slug' => get_post_field('post_name', $id), 'photo_receipt' => $photo_receipt,
                  'voice_mp3' => isset($d['voice']['mp3']) ? (int) $d['voice']['mp3'] : null, 'users' => $users, 'ffmpeg' => (bool) tjp_ffmpeg());
 }
 
