@@ -93,7 +93,7 @@
 | فایل | خط | تابع |
 |---|---|---|
 | `Code.gs` | ۴۰۱ | ۳۱ |
-| `telegram.gs` | ۳۹۲۴۴ | ۲۱۰۲ |
+| `telegram.gs` | ۳۹۲۴۸ | ۲۱۰۲ |
 | `building.gs` | ۲۰۵۰ | ۱۶۹ |
 | `social.gs` | ۴۸۹ | ۳۳ |
 | `partners.gs` | ۱۹۱۹ | ۱۶۱ |
@@ -121,7 +121,7 @@
 | `leadmodel.gs` | ۸۲۱ | ۴۴ |
 | `comments.gs` | ۱۰۸۰ | ۶۸ |
 | `dq.gs` | ۶۰۳ | ۴۹ |
-| `cfg.gs` | ۲۲۹ | ۱۴ |
+| `cfg.gs` | ۲۳۱ | ۱۴ |
 | `ops.gs` | ۱۱۳۱ | ۱۰۰ |
 | `social_ig.gs` | ۳۲۹ | ۱۴ |
 | `v17013.gs` | ۵۵۷ | ۴۰ |
@@ -163,6 +163,7 @@
 | `audience.gs` | ۲۷۴ | ۱۴ |
 | `schoolreg.gs` | ۱۰۳ | ۸ |
 | `schoolentry.gs` | ۱۶۳ | ۱۲ |
+| `paypal.gs` | ۳۰ | ۴ |
 
 ### کارهای زمان‌دار
 

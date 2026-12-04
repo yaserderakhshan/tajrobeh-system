@@ -75,7 +75,8 @@
     "hubro.gs",
     "audience.gs",
     "schoolreg.gs",
-    "schoolentry.gs"
+    "schoolentry.gs",
+    "paypal.gs"
   ],
   "htmlExtensions": [
     ".html"

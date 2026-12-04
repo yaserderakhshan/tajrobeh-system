@@ -13,6 +13,7 @@ test('pilot bindings ignore production credentials and disable absent routes', (
   assert.throws(() => pilotBindings({ RELAY_TG_SECRET: 'production-sentinel' }), /PILOT_RELAY_TG_SECRET/);
   const bindings = pilotBindings({ ...pilot, BRIDGE_LINK_ENDPOINT: 'https://bridge.tajrobeh.life/receiver', RELAY_WA_PATH: '/wa' });
   assert.equal(bindings.BRIDGE_PROFILE_READ_ENABLED, '0');
+  assert.equal(bindings.BRIDGE_PAYPAL_ENABLED, '0');
   assert.equal(bindings.BOT_EXEC_URL, pilot.PILOT_BOT_EXEC_URL);
   assert.equal(bindings.BRIDGE_LINK_ENDPOINT, undefined);
   assert.equal(bindings.RELAY_WA_PATH, undefined);
@@ -74,4 +75,10 @@ test('pilot health-only gates every worker mutation and retains its separate hea
   assert.match(deploy, /if:.*!inputs\.health_only/);
   assert.doesNotMatch(beforeDeploy + health, /deploy --env|secret bulk|secret delete/);
   assert.match(health, /\/health/);
+});
+
+test('PayPal routing is independently disabled and requires the isolated Bridge configuration',()=>{
+ assert.throws(()=>pilotBindings({...pilot,PILOT_BRIDGE_PAYPAL_ENABLED:'1'}),/PILOT_BRIDGE_LINK_ENDPOINT/);
+ const bindings=pilotBindings({...pilot,PILOT_BRIDGE_PAYPAL_ENABLED:'1',PILOT_BRIDGE_LINK_ENDPOINT:'https://isolated.example.test/webhook',PILOT_BRIDGE_LINK_SECRET:'synthetic'});
+ assert.equal(bindings.BRIDGE_PAYPAL_ENABLED,'1');assert.equal(bindings.BRIDGE_CHAT_ACTIONS_ENABLED,'0');
 });

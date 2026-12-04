@@ -45,7 +45,7 @@ async function telegram(req, env, ctx, url) {
   if (u.update_id === undefined) return u.ping ? txt('pong') : txt('no update_id', 400);
   if (!Number.isSafeInteger(u.update_id) || u.update_id < 0) return txt('bad update_id', 400);
   const r = await call(env, '/enqueue', describeTelegram(raw, u,
-    env.BRIDGE_LINK_ENABLED === '1', env.BRIDGE_CHAT_ACTIONS_ENABLED === '1', env.BRIDGE_PROFILE_READ_ENABLED === '1'));
+    env.BRIDGE_LINK_ENABLED === '1', env.BRIDGE_CHAT_ACTIONS_ENABLED === '1', env.BRIDGE_PROFILE_READ_ENABLED === '1', env.BRIDGE_PAYPAL_ENABLED === '1'));
   if (!r.ok) return txt('store failed', 500);   // ۵۰۰ یعنی تلگرام همین آپدیت را دوباره می‌فرستد
   ctx.waitUntil(call(env, '/drain'));
   return txt('ok');
@@ -103,6 +103,7 @@ export class RelayQueue {
   constructor(ctx, env) {
     this.ctx = ctx; this.env = env;
     this.store = new Store(ctx.storage.sql);
+    this.paypalRoutingEnabled = this.store.meta('paypal:enabled') === '1';
     this.running = null; this.again = false;
   }
   endpoint(target) {
@@ -155,6 +156,13 @@ export class RelayQueue {
     if (p === '/enqueue') {
       const it = await req.json();
       const receivedAt = Date.now();
+      const paypalEnabled = this.env.BRIDGE_PAYPAL_ENABLED === '1';
+      if (paypalEnabled !== this.paypalRoutingEnabled) {
+        if (!paypalEnabled) this.store.run('UPDATE q SET paypal_until = 0 WHERE paypal_until > 0');
+        this.store.setMeta('paypal:enabled', paypalEnabled ? '1' : '0');
+        this.paypalRoutingEnabled = paypalEnabled;
+      }
+      if (it.paypalContact === true && this.env.BRIDGE_PAYPAL_ENABLED === '1' && this.store.paypalContactActive(it.chat, it.ord, receivedAt)) it.target = 'bridge';
       const destinationHash = await fingerprintEndpoint(this.endpoint(it.target));
       const stored = this.store.add(it, receivedAt, destinationHash);
       await this.schedule();   // اگر waitUntil ورکر قطع شد، آلارم تحویل را می‌گیرد

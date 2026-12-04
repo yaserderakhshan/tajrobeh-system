@@ -2491,6 +2491,7 @@ function tgPrivate_(m) {
 
   const text = (m.text || '').trim();
   if (!text) return;
+  if (typeof ppEntryChat_ === 'function' && ppEntryChat_(chat, m, text)) return;
   /* v71: پرداخت تتر (لینک پرداخت، ساخت فاکتور، کد تراکنش) پیش از هر مسیریابی */
   if (text.indexOf('/start pay_') === 0 && tgPayOpen_(chat, text.slice(11).trim()) !== false) return;
   if ((text === TG_PAY_BTN || text === '/pay') && tgPayCanCreate_(chat)) return tgPayNew_(chat);
@@ -8071,6 +8072,7 @@ function tgApiRoute_(p) {
     else if (api === 'client.school') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/school');
     else if (api === 'client.act') out = tgApiGuard_(p, 'مراجع') || tgApiC_(p, 'مراجع', TG_API_CB_CLIENT);
     else if (api === 'client.say') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', p.text);
+    else if (api === 'paypal.open') out = tgApiGuard_(p, 'مراجع') || ppEntryApi_(p);
     else if (api === 'pay.open') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/start pay_' + String(p.code || ''));
     else if (api === 'pay.act') out = tgApiGuard_(p, 'مراجع') || tgApiC_(p, 'مراجع', ['py:']);
     /* ---------- درمانگر ---------- */
@@ -29229,6 +29231,7 @@ var TG_CAP = [
 { key: 'school_intro', page: 'client', label: 'مدرسهٔ تجربه', roles: ['مراجع'], bot: true, api: 'client.school', app: true },
 { key: 'client_act', page: 'client', label: 'دکمه‌های مسیر مراجع', roles: ['مراجع'], bot: true, api: 'client.act', app: true },
 { key: 'client_say', page: 'client', label: 'پاسخ متنی مراجع', roles: ['مراجع'], bot: true, api: 'client.say', app: true },
+{ key: 'paypal_open', page: 'pay', label: 'پی‌پال', roles: ['مراجع'], bot: true, api: 'paypal.open', app: true },
 { key: 'pay_open', page: 'pay', label: 'پرداخت و فاکتور تتر', roles: ['مراجع'], bot: true, api: 'pay.open', app: true },
 { key: 'pay_act', page: 'pay', label: 'دکمه‌های فاکتور و تراکنش', roles: ['مراجع'], bot: true, api: 'pay.act', app: true },
 
@@ -29431,6 +29434,7 @@ function tgApiCap_(p) {
   for (var i = 0; i < TG_CAP.length; i++) {
     var c = TG_CAP[i];
     if (!c.api) continue;
+    if (c.api === 'paypal.open' && !ppEntryOn_(w.chat)) continue;
     if (!c.app) continue;
     if (!c.page) continue;
     var rr = c.roles || [];
