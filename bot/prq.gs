@@ -487,6 +487,16 @@ function prqEducationResult_(chat, key) {
   var receipt = prqEducationReceipt_(response, key);
   return receipt ? { ok: true, receipt: receipt } : { ok: false, error: 'unknown' };
 }
+function prqEducationIntentSet_(props, property, expected, next) {
+  var lock = prqDry_() ? null : LockService.getScriptLock();
+  if (lock && !lock.tryLock(250)) return false;
+  try {
+    if (props.getProperty(property) !== expected) return false;
+    if (next === null) props.deleteProperty(property);
+    else { var saved = {}; saved[property] = next; props.setProperties(saved); }
+    return true;
+  } finally { if (lock) lock.releaseLock(); }
+}
 function prqEducationSubmit_(chat, item) {
   if (!prqEducationEnabled_() || !item || !/^[a-f0-9]{32}$/.test(String(item.key))) return { ok: false, error: 'unavailable' };
   var rebuilt = prqEducationItem_(chat, { field: item.field, providerUserId: item.expectedProviderUserId,
@@ -498,7 +508,6 @@ function prqEducationSubmit_(chat, item) {
       var old; try { old = JSON.parse(previous); } catch (e) { return { ok: false, error: 'unknown' }; }
       var oldResult = prqEducationResult_(chat, old.key);
       if (!oldResult.ok || ['published', 'rejected'].indexOf(oldResult.receipt.state) < 0) return { ok: false, error: 'pending_request' };
-      props.deleteProperty(property);
     } else {
       var result = prqEducationResult_(chat, item.key);
       if (result.ok || result.error !== 'not_found') return result;
@@ -512,11 +521,22 @@ function prqEducationSubmit_(chat, item) {
   var url = brScopedUrl_(PRQ_EDUCATION_URL), body = JSON.stringify(item);
   var headers = prqEducationHeaders_(chat, 'legacy-profile-education-submit.v1:', 'chatId=' + chat + '\n' + body);
   if (!url || !headers) return { ok: false, error: 'unavailable' };
-  var saved = {}; saved[property] = body;
-  props.setProperties(saved); // Persist the identical request before uncertain network effects.
+  // Keep the exact intent before network I/O, and never replace a concurrent edit.
+  if (!prqEducationIntentSet_(props, property, previous, body)) return { ok: false, error: 'pending_request' };
   var response = prqHttp_('post', url + '/requests', body, headers);
   var receipt = prqEducationReceipt_(response, item.key);
-  return receipt ? { ok: true, receipt: receipt } : { ok: false, error: response.code === 409 ? 'revision_conflict' : 'unknown' };
+  if (receipt) return { ok: true, receipt: receipt };
+  if (response.code !== 409) return { ok: false, error: 'unknown' };
+  var readback = prqEducationResult_(chat, item.key);
+  if (readback.ok) return readback;
+  if (readback.error === 'not_found') {
+    var current = prqEducationRead_(chat);
+    if (current.ok && current.snapshot.providerUserId === item.expectedProviderUserId &&
+        (current.snapshot.revision !== item.expectedRevision || current.snapshot.value !== item.expectedValue)) {
+      prqEducationIntentSet_(props, property, body, null);
+    }
+  }
+  return { ok: false, error: 'revision_conflict' };
 }
 function prqEducationEditorEnabled_(chat) {
   return prqEducationEnabled_() && String(cfg_('BRIDGE_CONFIRMED_PROFILE_EDUCATION_WRITE_CHATS', '')).split(',')
