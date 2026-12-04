@@ -2496,6 +2496,7 @@ function tgPrivate_(m) {
   if (typeof ppEntryChat_ === 'function' && ppEntryChat_(chat, m, text)) return;
 
   if (tgTicketWebAppEntry_(chat, m, text)) return;
+  if (tgSchoolJournalWebAppEntry_(chat, m, text)) return;
   if (cardPilotEntry_(chat, m, text)) return;
   /* v71: پرداخت تتر (لینک پرداخت، ساخت فاکتور، کد تراکنش) پیش از هر مسیریابی */
   if (text.indexOf('/start pay_') === 0 && tgPayOpen_(chat, text.slice(11).trim()) !== false) return;
@@ -12481,11 +12482,31 @@ function tgSchoolNotify_(msg) {
   for (var i = 0; i < own.length; i++) tgNotify_(own[i].chat, TG_NK.task, msg, { ref: 'مدرسه' });
 }
 
+var TG_SCHOOL_JOURNAL_BTN = '📚 ژورنال کلاب';
+
+function tgSchoolJournalWebAppUrl_() {
+  if (String(cfg_('BRIDGE_SCHOOL_JOURNAL_MINI_APP', '')) !== '1') return '';
+  var landing = brScopedUrl_('https://bridge.tajrobeh.life/auth/telegram/mini-app');
+  return landing ? landing + '?returnTo=' + encodeURIComponent('/school/calendar') : '';
+}
+
+function tgSchoolJournalWebAppEntry_(chat, message, text) {
+  if (text !== TG_SCHOOL_JOURNAL_BTN && text !== '/journal') return false;
+  if (!message || !message.chat || message.chat.type !== 'private' ||
+      String(message.chat.id) !== String(chat) || !message.from || message.from.is_bot ||
+      String(message.from.id) !== String(chat)) return false;
+  var url = tgSchoolJournalWebAppUrl_();
+  if (!url) return false;
+  tgSend_(chat, 'ژورنال کلاب', { inline_keyboard: [[{ text: 'بازکردن ژورنال کلاب', web_app: { url: url } }]] });
+  return true;
+}
+
 function tgSchoolMenu_(role) {
   var rows;
   if (role === 'دانشجو') {
     rows = [['📅 برنامهٔ حلقهٔ من', TG_PATH_BTN], ['🏫 برنامه‌های عمومی', '🎟 رویدادها'],
             [TG_PZ_BTN, TG_SV_FREE], [TG_CP_STU_BTN, TG_AL_BTN], [TG_MAG_BTN, '💬 پیام به مدرسه'], [TG_PQ_UBTN]];
+    if (tgSchoolJournalWebAppUrl_()) rows.splice(2, 0, [TG_SCHOOL_JOURNAL_BTN]);
   } else if (role === 'منتور' && typeof SC_BTN_MENT !== 'undefined') {   /* v166.25 */
     rows = [[SC_BTN_MENT], [SC_BTN_PENDING, '📅 برنامهٔ حلقهٔ من'], ['🎟 رویدادها', '💬 پیام به مدرسه']];
   } else if (role === 'نمایندهٔ کلاس' && typeof SC_BTN_CLIN !== 'undefined') {   /* v166.25 */
