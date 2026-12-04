@@ -16616,6 +16616,7 @@ function tgPrCb_(cq, arg) {
   var a = String(arg).split(':');
   var act = a[0];
   if (act === 'ls') return tgPrList_(chat);
+  if (act === 'ppa') return tgSend_(chat, prqPublicTransferCommit_(chat, a[1]));
   var tagI = -1;
   if (act === 't') { tagI = Number(a[1]); a.splice(1, 1); }
   var r = tgPrRow_(a[1]);
@@ -16623,7 +16624,7 @@ function tgPrCb_(cq, arg) {
   var v = r.v;
 
   if (act === 'sh') return tgPrShow_(chat, r.row, cq.message.photo ? 0 : msgId);
-  if (act === 'ppv') return tgSend_(chat, prqPublicProfileText_(prqPublicProfilePreview_(r)));
+  if (act === 'ppv') return prqPublicTransferShow_(chat, r);
   if (act === 'ed') { var pE = tgPrPlan_(r); return tgSend_(chat, '✏️ <b>اصلاح</b> · ' + tgEsc_(pE.name) + '\nکدام را عوض کنم؟', tgPrEditKb_(pE)); }   /* v170.23.6 */
   if (act === 'pub') {   /* v170.23.6: تأیید؛ اگر قفل است انتشار نمی‌شود، اگر چیزی برای انتشار نیست فقط بازبینی ثبت می‌شود */
     var pP = tgPrPlan_(r), vP = tgPrValid_(pP);

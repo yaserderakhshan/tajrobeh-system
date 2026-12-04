@@ -621,6 +621,7 @@ function tgPqApiSaveEducation_(chat, p) {
 
 /* B16: پیش‌نمایش فقط‌خواندنیِ صفحهٔ تأییدشده و کارت‌های پیوندخورده. */
 cfg_('BRIDGE_PUBLIC_PROFILE_PREVIEW', '');
+cfg_('BRIDGE_PUBLIC_PROFILE_PUBLISH', '');
 var PRQ_PUBLIC_PROFILE_URL = BR_ORIGIN_DEF + '/api/v2/legacy/bot-confirmed-public-profile-preview';
 var PRQ_PUBLIC_PROFILE_FIELDS = {
   displayName: ['نام نمایشی', ['site_name'], 'display', 'name'],
@@ -628,10 +629,10 @@ var PRQ_PUBLIC_PROFILE_FIELDS = {
   topics: ['حوزه‌های کار', ['focus'], 'focus'],
   languages: ['زبان‌ها', ['langs'], 'langs'],
   city: ['شهر', ['site_city', 'city'], 'city', 'city'],
-  country: ['کشور', []],
+  country: ['کشور', [], 'country'],
   sessionModes: ['شیوهٔ جلسه', ['mode'], 'mode'],
   education: ['تحصیلات', ['degree'], 'degree'],
-  bio: ['معرفی', []]
+  bio: ['معرفی', [], 'bio']
 };
 
 function prqPublicPreviewEnabled_() {
@@ -689,7 +690,7 @@ function prqPublicProfilePreview_(selected) {
   var confirmed = prqPublicBridgeRead_(chat);
   if (!confirmed) return { state: 'bridge_unavailable' };
   var site;
-  try { site = tgDir_('confirmed_profile_preview', { providerUserId: confirmed.providerUserId, pageId: confirmed.pageId }); }
+  try { site = tgDir_('confirmed_profile_preview', { providerUserId: confirmed.providerUserId, pageId: confirmed.pageId, nonce: Utilities.getUuid() }); }
   catch (error) { return { state: 'site_unavailable' }; }
   if (!site || site.providerUserId !== confirmed.providerUserId || site.pageId !== confirmed.pageId ||
       site.path !== hubPath || !prqPublicRevision_(site.revision) || !site.values || !Array.isArray(site.cardPages))
@@ -727,8 +728,8 @@ function prqPublicProfilePreview_(selected) {
     return [entry.pageId, entry.revision];
   }), hub: brHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
       JSON.stringify(fields.map(function (field) { return [field.key, field.candidate]; })), Utilities.Charset.UTF_8)) };
-  return { state: 'preview', pageId: confirmed.pageId, path: hubPath, region: confirmed.regionCode, baseline: baseline,
-    fields: fields, cardCoverage: cards.length ? 'linked_only' : 'unknown' };
+  return { state: 'preview', providerUserId: confirmed.providerUserId, pageId: confirmed.pageId, path: hubPath,
+    region: confirmed.regionCode, baseline: baseline, fields: fields, cardCoverage: cards.length ? 'linked_only' : 'unknown' };
 }
 
 function prqPublicProfileText_(preview) {
@@ -761,4 +762,130 @@ function prqPublicProfileText_(preview) {
   });
   if (preview.cardCoverage === 'unknown') lines.push('', 'کارتِ دارای پیوند قطعی پیدا نشد.');
   return lines.join('\n');
+}
+
+/* B16: فقط نُه فیلد در پیش‌نمایش، و هفت فیلد همین قرارداد در ثبت گروهی. */
+function prqPublicTransferEnabled_() {
+  // The legacy WordPress directory points at the public site. A Bridge pilot never enters this write path.
+  return prqPublicPreviewEnabled_() && String(cfg_('BRIDGE_PUBLIC_PROFILE_PUBLISH', '')) === '1' && brPilotOrigin_() === null;
+}
+
+function prqPublicTransferIntent_(preview, row, op) {
+  if (!preview || preview.state !== 'preview') return null;
+  var values = {};
+  var blocked = preview.fields.some(function (field) {
+    return field.cards.some(function (card) { return card.state === 'conflict'; });
+  });
+  if (blocked) return null;
+  preview.fields.forEach(function (field) {
+    if (!field.approved || field.key === 'city' || field.key === 'education') return;
+    if (field.approved !== field.page || field.cards.some(function (card) { return card.state === 'different'; }))
+      values[field.key] = field.approved;
+  });
+  if (!Object.keys(values).length) return null;
+  return { row: row.row, sheetId: row.v.id, operationId: op, at: praNow_(), path: preview.path,
+    providerUserId: preview.providerUserId, pageId: preview.pageId, sourceRevision: preview.baseline.bridge,
+    expectedRevision: preview.baseline.page, cardPages: preview.baseline.cards.map(function (item) {
+      return { pageId: item[0], revision: item[1] };
+    }), values: values };
+}
+
+function prqPublicTransferKey_(chat) { return 'PRQ_PUBLIC_ACTION_' + String(chat); }
+
+function prqPublicTransferShow_(chat, row) {
+  var preview = prqPublicProfilePreview_(row), text = prqPublicProfileText_(preview);
+  if (!prqPublicTransferEnabled_()) return tgSend_(chat, text);
+  var props = prqProps_(), property = prqPublicTransferKey_(chat);
+  var before = props.getProperty(property), pending = praJ_(before);
+  if (pending && pending.started && !prqPublicTransferReceipt_(pending)) {
+    return tgSend_(chat, text + '\n\nرسید درخواست قبلی هنوز در دسترس نیست.', { inline_keyboard: [
+      [{ text: 'بازخوانی رسید', callback_data: 'pr:ppa:' + pending.operationId }]
+    ] });
+  }
+  var intent = prqPublicTransferIntent_(preview, row, Utilities.getUuid());
+  if (!intent) return tgSend_(chat, text);
+  var raw = JSON.stringify(intent);
+  if (Utilities.newBlob(raw).getBytes().length > 8000 || !prqEducationIntentSet_(props, property, before, raw))
+    return tgSend_(chat, text + '\n\nثبت پیش‌نمایش ممکن نشد. دوباره پیش‌نمایش را باز کنید.');
+  return tgSend_(chat, text, { inline_keyboard: [
+    [{ text: 'تأیید و انتقال فیلدهای عمومی', callback_data: 'pr:ppa:' + intent.operationId }]
+  ] });
+}
+
+function prqPublicTransferReceipt_(intent) {
+  var seen;
+  try {
+    seen = tgDir_('confirmed_profile_receipt', { providerUserId: intent.providerUserId,
+      pageId: intent.pageId, operationId: intent.operationId, nonce: Utilities.getUuid() });
+  } catch (error) { return null; }
+  var expectedFields = Object.keys(intent.values).map(function (field) { return PRQ_PUBLIC_PROFILE_FIELDS[field][2]; }).sort();
+  var expectedCards = intent.values.displayName || intent.values.approach ? intent.cardPages.map(function (card) { return card.pageId; }) : [];
+  return seen && seen.providerUserId === intent.providerUserId && seen.pageId === intent.pageId &&
+    seen.operationId === intent.operationId && seen.sourceRevision === intent.sourceRevision &&
+    seen.previousRevision === intent.expectedRevision && seen.state === 'applied' &&
+    Array.isArray(seen.fieldKeys) && JSON.stringify(seen.fieldKeys.slice().sort()) === JSON.stringify(expectedFields) &&
+    JSON.stringify(seen.cardPages) === JSON.stringify(expectedCards) ? seen : null;
+}
+
+function prqPublicTransferReadback_(intent) {
+  var site;
+  try { site = tgDir_('confirmed_profile_preview', { providerUserId: intent.providerUserId, pageId: intent.pageId, nonce: Utilities.getUuid() }); }
+  catch (error) { return false; }
+  if (!site || site.providerUserId !== intent.providerUserId || site.pageId !== intent.pageId ||
+      site.path !== intent.path || !site.values || !Array.isArray(site.cardPages) ||
+      !prqPublicRevision_(site.revision) || site.revision === intent.expectedRevision) return false;
+  return Object.keys(intent.values).every(function (key) {
+    var field = PRQ_PUBLIC_PROFILE_FIELDS[key];
+    var value = intent.values[key];
+    if (prqPublicValue_(site.values[field[2]]) !== value) return false;
+    if (!field[3]) return true;
+    return intent.cardPages.every(function (page) {
+      var hits = site.cardPages.filter(function (candidate) { return candidate.pageId === page.pageId; });
+      var card = hits.length === 1 && hits[0].state === 'matched' && hits[0].cards.length === 1 ? hits[0].cards[0] : null;
+      return card && prqPublicValue_(card.values[field[3]]) === value;
+    });
+  });
+}
+
+function prqPublicTransferCommit_(chat, op) {
+  var unavailable = 'انتقال پروفایل در دسترس نیست.';
+  var changed = 'پروفایل، صفحه یا کارت‌ها تغییر کرده‌اند. پیش‌نمایش تازه را بررسی کنید.';
+  var unknown = 'نتیجهٔ ثبت هنوز روشن نیست. از همین دکمه رسید را بازخوانی کنید.';
+  if (!prqPublicTransferEnabled_() || !prqEducationGuid_(op)) return unavailable;
+  var props = prqProps_(), property = prqPublicTransferKey_(chat), raw = props.getProperty(property);
+  var intent = praJ_(raw);
+  if (!intent || intent.operationId !== op) return changed;
+  if (intent.started) {
+    if (!prqPublicTransferReceipt_(intent)) return unknown;
+    return prqPublicTransferReadback_(intent) ? 'انتقال تأیید شد. صفحه و کارت‌های پیوندخورده بازخوانی شدند.'
+      : 'رسید ثبت پیدا شد. بازخوانی صفحه یا کارت‌ها هنوز به بررسی نیاز دارد.';
+  }
+  if (praNow_() - intent.at > 15 * 60000) return changed;
+  var row = tgPrRow_(intent.row);
+  if (!row || row.v.id !== intent.sheetId) return changed;
+  var fresh = prqPublicTransferIntent_(prqPublicProfilePreview_(row), row, op);
+  if (!fresh) return changed;
+  fresh.at = intent.at;
+  if (JSON.stringify(fresh) !== raw) return changed;
+
+  // Persist the action before transport. Any later attempt starts with receipt lookup.
+  intent.started = true;
+  if (!prqEducationIntentSet_(props, property, raw, JSON.stringify(intent))) return unknown;
+  var receipt;
+  try {
+    tgDir_('confirmed_profile_publish', { providerUserId: intent.providerUserId, pageId: intent.pageId,
+      operationId: op, sourceRevision: intent.sourceRevision, expectedRevision: intent.expectedRevision,
+      cardPages: intent.cardPages, values: intent.values });
+  } catch (error) {
+    if (/^سایت 409:/.test(String(error.message || ''))) {
+      receipt = prqPublicTransferReceipt_(intent);
+      if (!receipt) {
+        prqEducationIntentSet_(props, property, JSON.stringify(intent), null);
+        return changed;
+      }
+    }
+  }
+  if (!receipt && !prqPublicTransferReceipt_(intent)) return unknown;
+  return prqPublicTransferReadback_(intent) ? 'انتقال تأیید شد. صفحه و کارت‌های پیوندخورده بازخوانی شدند.'
+    : 'رسید ثبت پیدا شد. بازخوانی صفحه یا کارت‌ها هنوز به بررسی نیاز دارد.';
 }
