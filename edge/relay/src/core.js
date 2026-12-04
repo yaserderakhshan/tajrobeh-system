@@ -37,8 +37,9 @@ export function tgChat(u) {
 }
 
 const TICKET_TOKEN = /(?:k_|h_[tc]_)[a-f0-9]{32}/.source;
-const TICKET_COMMAND = new RegExp(`^/(?:start ${TICKET_TOKEN}|ticket_reply ${TICKET_TOKEN}(?:\\s[^]*)?)$`);
-const TICKET_CARD_MARKER = new RegExp(`^/ticket_reply ${TICKET_TOKEN}$`);
+const TICKET_REPLY_TOKEN = `${TICKET_TOKEN}(?:~[A-Za-z0-9_-]{1,512})?`;
+const TICKET_COMMAND = new RegExp(`^/(?:start ${TICKET_TOKEN}|ticket_reply ${TICKET_REPLY_TOKEN}(?:\\s[^]*)?)$`);
+const TICKET_CARD_MARKER = new RegExp(`^/ticket_reply ${TICKET_REPLY_TOKEN}$`);
 
 export function describeTelegram(raw, u, routePrivateLinks = false, routeChatActions = false, routeProfileRead = false, routePayPal = false) {
   const m = u.message;
