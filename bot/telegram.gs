@@ -21693,11 +21693,17 @@ function tgEvContribText_(chat, name, uname, text) {
 function tgApiEvents_(p) {
   var L = tgEvAll_().filter(function (o) { return o['وضعیت'] !== 'پیش‌نویس' && o['وضعیت'] !== 'بسته' && !(typeof ebiIsNightEv_ === 'function' && ebiIsNightEv_(o)); });   /* v170.17: بی شب‌های کمپین */
   var out = L.map(function (o) {
+    var revision = Number(o['نسخهٔ انتشار ژورنال کلاب']);
+    var journalBridge = o['ثبت‌نام ژورنال کلاب در بریج'] === 'بله' &&
+      Number.isSafeInteger(revision) && revision > 0 && revision <= 2147483647;
     return { code: o.code, title: o.title, topic: o['موضوع'] || '', date: o['تاریخ'] instanceof Date ? tgJDateFull_(o['تاریخ'], TG_TZ) : String(o['تاریخ'] || ''),
       dateIso: o['تاریخ'] instanceof Date ? Utilities.formatDate(o['تاریخ'], TG_TZ, 'yyyy-MM-dd') : '', time: o['ساعت'] || '', kind: o['نوع'] || '',
       presenter: o['ارائه‌دهنده'] || '', register: o['ثبت‌نام از بات'] === 'بله', poster: o['پوستر'] || '', instagram: o['لینک اینستاگرام'] || '',
       intro: o['معرفی پیش از رویداد'] || '', perm: o['اجازهٔ انتشار ضبط'] || '', rec: (o['اجازهٔ انتشار ضبط'] && o['اجازهٔ انتشار ضبط'] !== 'هیچ') ? (o['ضبط یا ویس بعد'] || '') : '',
       highlights: o['نکات و هایلایت'] || '', stage: o['مرحله'] || TG_EV_STAGE.ann, slug: o['اسلاگ'] || tgEvSlug_(o.title), page: o['لینک صفحه'] || '', desc: o['توضیح کوتاه'] || '',
+      journalBridge: journalBridge,
+      revision: journalBridge ? revision : null,
+      status: journalBridge ? (o['وضعیت'] === 'لغو' ? 'cancelled' : 'confirmed') : '',
       botLink: 'https://t.me/' + tgBotName_() + '?start=ev-' + o.code, contribLink: 'https://t.me/' + tgBotName_() + '?start=evc-' + o.code };
   });
   return { ok: true, events: out };

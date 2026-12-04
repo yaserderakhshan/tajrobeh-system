@@ -1159,6 +1159,10 @@ week();render();
 /* live events from the bot (school hub): /wp-json/tj/v1/events-live */
 function kindG(k){k=String(k||'');if(/ژورنال/.test(k))return 'jc';if(/کیس/.test(k))return 'case';if(/سوپرویژن/.test(k))return 'sup';return 'pub';}
 function accA(a){a=String(a||'');if(/کامیونیتی/.test(a))return 'comm';if(/رایگان/.test(a))return 'free';if(/دانشجو/.test(a))return 'members';return 'reg';}
+function journalRegistrationUrl(e){
+  if(!e.journalBridge||e.cancelled||e._past)return '';
+  return 'https://bridge.tajrobeh.life/school/calendar?journalSource='+encodeURIComponent(e.i)+AMP+'journalRevision='+e._liveRevision;
+}
 function nrm(s){return String(s||'').replace(/[\s‌«»"]/g,'');}
 function same(e,x){if(e.d!==x.dateIso)return false;var a=nrm(e.ttl),b=nrm(x.title);if(!a||!b)return false;return a.indexOf(b)>-1||b.indexOf(a)>-1;}
 function addLive(list){var n=0;(list||[]).forEach(function(x){
@@ -1168,6 +1172,7 @@ function addLive(list){var n=0;(list||[]).forEach(function(x){
   var hit=null;EV.forEach(function(e){if(!hit){if(same(e,x))hit=e;}});
   if(AND(hit,!existing,!versioned)){hit.fb=x.feedback||[];hit.fl=x.feedbackLink||'';if(!hit.hl)hit.hl=x.highlights||'';if(!hit.rec)hit.rec=x.rec||'';hit.live=true;return;}
   var e={i:x.code,d:x.dateIso,t:x.time||'',m:Number(x.mins)||90,ttl:x.title,s:x.desc||x.intro||'',g:kindG(x.kind||x.topic),a:accA(x.access),p:[],pn:x.presenter||'',pl:x.place||'',c:'SCH',ap:'',ci:'',img:'',ig:x.instagram?[x.instagram]:[],ln:x.register?x.botLink:'',fb:x.feedback||[],fl:x.feedbackLink||'',hl:x.highlights||'',rec:x.rec||'',live:true,sh:String(x.title).replace(/^ژورنال کلاب\s*/,'').replace(/[«»]/g,'')};
+  e.journalBridge=AND(x.journalBridge===true,versioned,e.g==='jc',e.a==='reg'||e.a==='free',/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(e.i));
   e._liveRevision=versioned?rev:null;e.cancelled=/^cancelled$/i.test(String(x.status||''));if(e.cancelled){e.ln='';e.pl='';}
   e._j=toJ(e.d);if(!e._j)return;e._ts=e.d+'T'+(e.t||'00:00');e._past=e.d<TODAY;
   if(existing){EV[EV.indexOf(existing)]=e;}else{EV.push(e);}byId[e.i]=e;n++;});
@@ -1196,7 +1201,7 @@ function openEv(id){var e=byId[id];if(!e||!dr)return;var c=D.C[e.c];
  var ppl='';e.p.forEach(function(k){var p=P(k),pr=D.PROF[k];var inner=(p[1]?'<img src="'+UP+p[1]+'" alt="" width="42" height="42">':'<span class="mo">'+esc(p[0].replace('دکتر ','').charAt(0))+'</span>')+'<span><b>'+esc(p[0])+'</b><span>'+esc(p[2]||'')+'</span></span>'+(pr?'<em>صفحهٔ شخصی</em>':'');ppl+=pr?'<a href="/team/'+pr+'/">'+inner+'</a>':'<div>'+inner+'</div>';});
  if(e.pn){ppl+='<div><span class="mo">'+esc(String(e.pn).replace('دکتر ','').charAt(0))+'</span><span><b>'+esc(e.pn)+'</b><span>ارائه</span></span></div>';}
  var btn='';
- if(e.cancelled){btn='<span class="lk">این برنامه لغو شده است.</span>';}else if(!e._past){if(e.ln)btn+='<a class="btn btn-brand" href="'+e.ln+'"'+(e.live?' target="_blank" rel="noopener"':'')+'>'+(e.a=='members'?'دربارهٔ دوره':(e.live?'ثبت‌نام و یادآوری در بات':'جزئیات و ثبت‌نام'))+'</a>';else if(e.a=='members')btn+='<a class="btn btn-brand" href="'+c[1]+'">دربارهٔ دوره</a>';else btn+='<a class="btn btn-brand" href="https://t.me/tajrobehlife_bot?start=edu">ثبت‌نام از بات</a>';
+ if(e.cancelled){btn='<span class="lk">این برنامه لغو شده است.</span>';}else if(!e._past){var journalUrl=journalRegistrationUrl(e);if(journalUrl)btn+='<a class="btn btn-brand" href="'+esc(journalUrl)+'">ثبت‌نام در بریج</a>';else if(e.ln)btn+='<a class="btn btn-brand" href="'+e.ln+'"'+(e.live?' target="_blank" rel="noopener"':'')+'>'+(e.a=='members'?'دربارهٔ دوره':(e.live?'ثبت‌نام و یادآوری در بات':'جزئیات و ثبت‌نام'))+'</a>';else if(e.a=='members')btn+='<a class="btn btn-brand" href="'+c[1]+'">دربارهٔ دوره</a>';else btn+='<a class="btn btn-brand" href="https://t.me/tajrobehlife_bot?start=edu">ثبت‌نام از بات</a>';
   if(e.t)btn+='<a class="btn btn-ghost" target="_blank" rel="noopener" href="'+gcal(e)+'">'+SV.cal+' افزودن به تقویم</a>';}
  else{if(e.fl)btn+='<a class="btn btn-brand" href="'+e.fl+'" target="_blank" rel="noopener">💬 بازخورد شما</a>';
   if(e.sl)btn+='<a class="btn btn-brand" href="/school/events/'+e.sl+'/">صفحهٔ این برنامه</a>';else if(e.ln){if(!e.live)btn+='<a class="btn btn-ghost" href="'+e.ln+'">صفحهٔ برنامه</a>';}else if(D.GL[e.g])btn+='<a class="btn btn-ghost" href="'+D.GL[e.g]+'">'+esc(D.GLT[e.g])+'</a>';}
