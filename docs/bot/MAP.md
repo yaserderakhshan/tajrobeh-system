@@ -93,7 +93,7 @@
 | فایل | خط | تابع |
 |---|---|---|
 | `Code.gs` | ۴۰۱ | ۳۱ |
-| `telegram.gs` | ۳۹۲۶۸ | ۲۱۰۳ |
+| `telegram.gs` | ۳۹۲۶۹ | ۲۱۰۳ |
 | `building.gs` | ۲۰۵۰ | ۱۶۹ |
 | `social.gs` | ۴۸۹ | ۳۳ |
 | `partners.gs` | ۱۹۱۹ | ۱۶۱ |
@@ -121,7 +121,7 @@
 | `leadmodel.gs` | ۸۲۱ | ۴۴ |
 | `comments.gs` | ۱۰۸۰ | ۶۸ |
 | `dq.gs` | ۶۰۳ | ۴۹ |
-| `cfg.gs` | ۲۳۱ | ۱۴ |
+| `cfg.gs` | ۲۳۲ | ۱۴ |
 | `ops.gs` | ۱۱۳۱ | ۱۰۰ |
 | `social_ig.gs` | ۳۲۹ | ۱۴ |
 | `v17013.gs` | ۵۵۷ | ۴۰ |
@@ -156,7 +156,7 @@
 | `ws.gs` | ۱۱۱۷ | ۷۵ |
 | `brschool.gs` | ۱۹۱ | ۲۳ |
 | `poll.gs` | ۹۹ | ۱۱ |
-| `card.gs` | ۸۴ | ۷ |
+| `card.gs` | ۹۶ | ۸ |
 | `biz.gs` | ۱۰۹ | ۱۲ |
 | `prq.gs` | ۶۰۱ | ۴۶ |
 | `hubro.gs` | ۹۲ | ۲۶ |

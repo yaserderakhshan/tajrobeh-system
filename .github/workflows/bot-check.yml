@@ -54,6 +54,9 @@ jobs:
       - name: Telegram personal tickets pilot entry
         run: node --test .github/scripts/ticket-entry.test.mjs
 
+      - name: Telegram widget pilot
+        run: node --test .github/scripts/widget-pilot.test.mjs
+
       - name: Site desk quota isolation
         run: node --test .github/scripts/ws-quota.test.mjs
 

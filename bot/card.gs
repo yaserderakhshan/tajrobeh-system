@@ -1,13 +1,9 @@
 /**
  * card.gs · v170.124 · ۲۰ آبان ۱۴۰۵ · کارت زنده (ویجت تلگرام) برای «جلسهٔ بعدی من» (E6 بند ۶)
  *
- * مستندات سنجیده‌شده (core.telegram.org/bots/api و /bots/widgets، ۲۰ آبان): ویجت فقط در چت خصوصی با بات؛ HTML تا ۳۲۷۶۸ بایت و ۴۰۹۶ بایت پس از zlib؛
- * بی شبکه و بی کتابخانه؛ دادهٔ هر پیام chat_data تا ۱۰۲۴ بایت که ویجت با TelegramWidget.chatData می‌خواند؛ فقط دادهٔ آن با editMessageWidgetData
- * (chat_id، message_id، chat_data) عوض می‌شود؛ رنگ‌ها متغیر --tg-theme-*. ⚠️ نام پارامترهای sendWidget در بخش خوانده‌شده نبود؛ از فیلدهای
- * InputWidgetMessageContent (html، width، height، chat_data، caption، parse_mode، allow_queries) حدس زده شده؛ با چت آزمایشی پس از انتشار تأیید می‌شود
- * و اگر API خطا داد، همان زیرنویس به‌عنوان پیام معمولی می‌رود (هیچ مسیری فقط به ویجت وابسته نیست).
- * پشت TG_FEAT_CARD؛ فقط چت خصوصی؛ هیچ نام خانوادگی یا دادهٔ بالینی در دادهٔ کارت نیست.
- * ⛔ اتصال به رویداد جلسه (نگاشت پیام ← جلسه، به‌روزرسانی با تغییر یا لغو) منتظر خوراک تدریجی پل است (E7، QM1.3).
+ * sendWidget و editMessageWidgetData طبق مستند رسمی Telegram Bot API.
+ * نمونهٔ QA در چت خصوصی مجاز فقط دادهٔ ساختگی می‌فرستد.
+ * برای پذیرش جلسهٔ واقعی، نسخه و زیرنویس باید هر دو با تغییر یا لغو به‌روز شوند.
  */
 var CARD_HTML = '<div id="c" dir="rtl" style="font-family:system-ui;padding:12px;border-radius:12px;background:var(--tg-theme-secondary-bg-color,#f2f2f7);color:var(--tg-theme-text-color,#000)">' +
   '<div id="k" style="font-size:13px;color:var(--tg-theme-hint-color,#888)"></div>' +
@@ -21,7 +17,7 @@ var CARD_HTML = '<div id="c" dir="rtl" style="font-family:system-ui;padding:12px
   'if(d.s==="x"){g("w","لغو شد");g("x","");return}' +
   'g("w",(d.d||"")+(d.h?" · ساعت "+d.h+" به وقت تهران":""));' +
   'try{var m=Math.round((d.t*1000-Date.now())/60000);g("x",m>0?(m>=1440?fa(Math.floor(m/1440))+" روز دیگر":m>=60?fa(Math.floor(m/60))+" ساعت دیگر":fa(m)+" دقیقه دیگر"):"")}catch(e){}}' +
-  'if(W){W.onEvent("chatDataChanged",draw);draw()}})()</script>';
+  'if(W){W.onEvent("chatDataChanged",draw);draw();if(typeof W.ready==="function")W.ready()}})()</script>';
 var CARD_DATA_MAX = 1024;
 function cardBytes_(s) { return typeof tgCbBytes_ === 'function' ? tgCbBytes_(s) : Buffer.byteLength(String(s), 'utf8'); }
 function cardCut_(s, n) { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
@@ -40,15 +36,31 @@ function cardCaption_(c, abroad) {
   return (cancel ? '❌ ' : '🗓 ') + '<b>' + tgEsc_(cardCut_(c.k, 24)) + '</b>' + (c.n ? ' · ' + tgEsc_(cardCut_(c.n, 24)) : '') +
     (cancel ? '\nلغو شد.' : '\n' + tgEsc_(cardCut_(c.d, 40)) + (c.h ? ' ساعت ' + tgEsc_(c.h) + ' به وقت تهران' : '') + tail);
 }
-/* فقط چت خصوصی (شناسهٔ مثبت). true یعنی کارت رفت؛ false یعنی کلید خاموش یا چت غیرخصوصی یا خطا و زیرنویس معمولی رفت */
+/* نمونهٔ دستی QA بدون اتصال به جلسه، مراجع یا عملیات Bridge. */
+function cardPilotEntry_(chat, message, text) {
+  if (text !== '/widgetqa' || !tgFeat_('CARD')) return false;
+  if (!message || !message.chat || message.chat.type !== 'private' ||
+      String(message.chat.id) !== String(chat) || !message.from ||
+      message.from.is_bot || String(message.from.id) !== String(chat)) return false;
+  var allowed = cfg_('TG_CARD_QA_CHATS', []);
+  try { if (typeof allowed === 'string') allowed = JSON.parse(allowed); }
+  catch (e) { return false; }
+  if (!Array.isArray(allowed) || allowed.indexOf(String(chat)) < 0) return false;
+  cardSend_(chat, { k: 'کارت آزمایشی', d: 'نمونهٔ نمایش در تلگرام' }, null, false);
+  return true;
+}
+
+/* true یعنی API کارت را پذیرفت. زیرنویس مسیر متنی و جایگزین خطای قطعی است. */
 function cardSend_(chat, c, markup, abroad) {
   if (!tgFeat_('CARD')) return false;
   var cap = cardCaption_(c, abroad), data = cardData_(c);
   if (!(Number(chat) > 0) || !data) { tgSend_(chat, cap, markup); return false; }
-  var res = tgApi_('sendWidget', { chat_id: chat, html: CARD_HTML, height: 130, chat_data: data, caption: cap, parse_mode: 'HTML', reply_markup: markup || undefined });
+  var res = tgApi_('sendWidget', { chat_id: chat, html: CARD_HTML, height: 130, chat_data: data, caption: cap, parse_mode: 'HTML', allow_queries: false, is_shared: false, reply_markup: markup || undefined }, true);
   var okk = TG_DRY ? true : !!(res && res.getResponseCode && res.getResponseCode() === 200);
-  if (!okk) { tgSend_(chat, cap, markup); return false; }
-  return true;
+  if (okk) return true;
+  // A definite validation rejection permits fallback. A transport failure may have delivered the widget.
+  if (res && res.getResponseCode() === 400) tgSend_(chat, cap, markup, null, true);
+  return false;
 }
 /* تغییر یا لغو: فقط دادهٔ ویجت (بی پیام تازه). */
 function cardUpdate_(chat, messageId, c) {

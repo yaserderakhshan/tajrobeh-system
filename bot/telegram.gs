@@ -2494,6 +2494,7 @@ function tgPrivate_(m) {
   if (typeof ppEntryChat_ === 'function' && ppEntryChat_(chat, m, text)) return;
 
   if (tgTicketWebAppEntry_(chat, m, text)) return;
+  if (cardPilotEntry_(chat, m, text)) return;
   /* v71: پرداخت تتر (لینک پرداخت، ساخت فاکتور، کد تراکنش) پیش از هر مسیریابی */
   if (text.indexOf('/start pay_') === 0 && tgPayOpen_(chat, text.slice(11).trim()) !== false) return;
   if ((text === TG_PAY_BTN || text === '/pay') && tgPayCanCreate_(chat)) return tgPayNew_(chat);
