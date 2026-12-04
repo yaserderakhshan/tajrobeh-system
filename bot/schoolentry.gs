@@ -66,7 +66,7 @@ function sreRegister_(ev, name, phone, role, code, chat, m) {
     if (ev.cap && count >= ev.cap) return { ok: false, why: T_EV_FULL };
     if (!header) sh.getRange(1, 11).setValue(SRE_HEADER);
     var value = { schemaVersion: 1, localId: Utilities.getUuid(), contextKey: srContext_(context), sourceCode: String(ev.id), registrationId: null, consent: null, action: null, observedCurrent: null };
-    sh.appendRow([tgJDateFull_(new Date(), TG_TZ), ev.id, ev.title, name || '', String(phone || ''), role || '', code || '', 'بات', String(chat), 'ثبت شد', JSON.stringify(value)]);
+    sh.appendRow(tgCellRow_([tgJDateFull_(new Date(), TG_TZ), ev.id, ev.title, name || '', String(phone || ''), role || '', code || '', 'بات', String(chat), 'ثبت شد', JSON.stringify(value)]));
     SpreadsheetApp.flush();
     var stored = sreFind_(sh, chat, value.localId);
     if (stored.value.contextKey !== value.contextKey) throw Error('registration_write_unconfirmed');
