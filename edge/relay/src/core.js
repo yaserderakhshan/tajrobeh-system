@@ -270,6 +270,7 @@ export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25
   if (!url || !secret) return { ok: false, code: 0, err: 'no-config', unc: false };
   const u = new URL(url);
   u.searchParams.set('t', secret);
+  if (Number.isSafeInteger(item.recv) && item.recv > 0) u.searchParams.set('tj_received_at', String(item.recv));
   if (item.tries) u.searchParams.set('tj_retry', String(item.tries));
   if (item.unc) u.searchParams.set('tj_uncertain', '1');
   const telegramId = requireReceipt && /^tg:\d+$/.test(item.k || '') ? Number(item.k.slice(3)) : null;

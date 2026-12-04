@@ -2137,6 +2137,9 @@ function tgTick5(e) {
     try { run('soTick', soTick); } catch (x3) { tgErr_('tgTick5 soTick', x3); }
   }
   var t5 = Date.now();
+  if (!calls && audEnabled_() && bgOk_('light', 'audFlush_')) {
+    try { bgPart_('audFlush_', audFlush_); } catch (activityError) { tgErr_('audFlush_', 'activity-batch-unavailable'); }
+  }
   /* v170.23.26: زمان هر بخش جدا (RST:<روز>، ستون «بخش‌های تیک ۵ دقیقه‌ای» تب «سهمیهٔ اجرا») */
   try { if (typeof dqTick5_ === 'function') bgPart_('dqTick5_', function () { return run('dqTick5_', dqTick5_); }); } catch (x5) { tgErr_('tgTick5 dqTick5_', x5); }   /* v170: صف ارسال، هر ۱۰ دقیقه */
   try { if (typeof secWipeTick_ === 'function') bgPart_('secWipeTick_', secWipeTick_); } catch (x7) { tgErr_('tgTick5 secWipeTick_', x7); }   /* v170.99 (E27): پیام راز بعد از ۱۵ دقیقه پاک */

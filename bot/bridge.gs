@@ -906,7 +906,7 @@ function brTests() {
     TG_MEM['br:mirrorCode'] = 200; var nM = TG_MEM['br:mirror'].length;
     ok('تیک: پل برگشت، همان بدنهٔ خام با سربرگ راز می‌رود و صف خالی', brLeadRetryTick_() === 0 && brLeadState_().q.length === 0 && TG_MEM['br:mirror'].length === nM + 1 &&
       TG_MEM['br:mirror'][nM].raw === raw1 && !!TG_MEM['br:mirror'][nM].h[BR_MIRROR_HDR]);
-    ok('doPost پاسخ بات را فقط با brMuted_ کنار می‌گذارد', /brMuted_\(body\)[\s\S]{0,80}tgHandle\(body, receiptRequested\)/.test(String(doPost)));
+    ok('doPost پاسخ بات را فقط با brMuted_ کنار می‌گذارد', /brMuted_\(body\);\s*if \(!muted\) \{\s*audWebhook_\(body, Number\(e.parameter.tj_received_at\), receiptRequested\);\s*tgHandle\(body, receiptRequested\);\s*\}/.test(String(doPost)));
     ok('doPost بعد از پاسخ بات رونوشت می‌فرستد و مسیر پشتیبان دارد',
       /tgHandle\(body, receiptRequested\);[\s\S]*brMirror_\(raw, body, muted && receiptRequested\)/.test(String(doPost)) && /bridge_backup/.test(String(doPost)));
 

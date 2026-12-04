@@ -10562,15 +10562,20 @@ function tgWatchIds_() {
 const T_WATCH_MENU = 'گزارش کامل هر شب یک بار خودش می‌آید. اینجا هر وقت خواستی می‌توانی زودتر ببینی.';
 
 function tgWatchMenu_() {
-  return {
+  const menu = {
     keyboard: (typeof KTB_BTN !== 'undefined' ? [[KTB_BTN]] : []).concat([['📊 گزارش امروز', TG_STAT_BTN], ['👥 آمار تلگرام', '📈 این هفته'], ['🩺 سلامت سیستم'], [TG_PR_BTN, TG_APQ_BTN], [TG_EVN_BTN], [TG_DASH_BTN, TG_TSK_BTN], [TG_BOX_BTN, TG_TSK_NEW]]).concat(typeof DQ_BTN !== 'undefined' ? [[DQ_BTN]] : []).concat(tgRoleRow_()),
     resize_keyboard: true
   };
+  if (audEnabled_()) menu.keyboard.splice(3, 0, ['آمار دفتر بات']);
+  return menu;
 }
 
 function tgWatchRoute_(chat, who, text) {
   const t = String(text || '');
-  if (t === '👥 آمار تلگرام') return tgSend_(chat, tgAudienceText_(), tgWatchMenu_());
+  if (t === 'آمار دفتر بات' && audEnabled_()) {
+    return tgSend_(chat, '<b>فقط دفتر بات</b>\n' + tgAudienceText_(), tgWatchMenu_());
+  }
+  if (t === '👥 آمار تلگرام') return tgSend_(chat, audEnabled_() ? audSummary_(chat) : tgAudienceText_(), tgWatchMenu_());
   if (t.indexOf('آمار') > -1) return tgSend_(chat, tgStatText_(), tgWatchMenu_());
   if (t.indexOf('هفته') > -1) return tgSend_(chat, tgMonNow(), tgWatchMenu_());
   if (t.indexOf('سلامت') > -1) return tgSend_(chat, tgHealth_(), tgWatchMenu_());
@@ -28867,7 +28872,13 @@ function tgApiBoot_(p) {
   var me = tgApiMe_(p);
   if (!me || !me.ok) return me || { ok: false, error: 'auth' };
   var actor = tgApiWho_(p);
-  if (actor) tgUserTouch_(actor.chat, actor.name, actor.uname, 'مینی‌اپ');
+  if (actor) {
+    if (audEnabled_()) {
+      try { audObserve_(audChat_(actor.chat), Date.now()); }
+      catch (activityError) { tgErr_('audObserve_', 'activity-queue-unavailable'); }
+    }
+    tgUserTouch_(actor.chat, actor.name, actor.uname, 'مینی‌اپ');
+  }
   return { ok: true, ver: TG_API_VER, me: me, cap: tgApiCapList_(me.roles), vk: (typeof vkApiFlag_ === 'function') ? vkApiFlag_(p) : 0, t: Date.now() };
 }
 

@@ -86,14 +86,14 @@
 ## ۶. خودکار از کد
 
 <!-- AUTO:START (node .github/scripts/bot-map.mjs) -->
-نسخهٔ کد: `v170.191`
+نسخهٔ کد: `v170.193`
 
 ### فایل‌ها (به ترتیب اجرا)
 
 | فایل | خط | تابع |
 |---|---|---|
-| `Code.gs` | ۳۹۸ | ۳۱ |
-| `telegram.gs` | ۳۹۲۲۴ | ۲۱۰۲ |
+| `Code.gs` | ۴۰۱ | ۳۱ |
+| `telegram.gs` | ۳۹۲۳۵ | ۲۱۰۲ |
 | `building.gs` | ۲۰۵۰ | ۱۶۹ |
 | `social.gs` | ۴۸۹ | ۳۳ |
 | `partners.gs` | ۱۹۱۹ | ۱۶۱ |
@@ -108,7 +108,7 @@
 | `gemini_setup.gs` | ۵۷۹ | ۴۰ |
 | `mig.gs` | ۴۲۲ | ۲۵ |
 | `publish.gs` | ۱۸۳۵ | ۱۳۳ |
-| `v168.gs` | ۲۶۶۷ | ۱۵۸ |
+| `v168.gs` | ۲۶۷۰ | ۱۵۸ |
 | `wppage.gs` | ۱۹۳ | ۱۵ |
 | `cover.gs` | ۳۸۷ | ۲۷ |
 | `magseo.gs` | ۶۱۶ | ۴۴ |
@@ -121,7 +121,7 @@
 | `leadmodel.gs` | ۸۲۱ | ۴۴ |
 | `comments.gs` | ۱۰۸۰ | ۶۸ |
 | `dq.gs` | ۶۰۳ | ۴۹ |
-| `cfg.gs` | ۲۲۵ | ۱۴ |
+| `cfg.gs` | ۲۲۶ | ۱۴ |
 | `ops.gs` | ۱۱۳۱ | ۱۰۰ |
 | `social_ig.gs` | ۳۲۹ | ۱۴ |
 | `v17013.gs` | ۵۵۷ | ۴۰ |
@@ -160,6 +160,7 @@
 | `biz.gs` | ۱۰۹ | ۱۲ |
 | `prq.gs` | ۶۰۱ | ۴۶ |
 | `hubro.gs` | ۹۲ | ۲۶ |
+| `audience.gs` | ۲۷۴ | ۱۴ |
 
 ### کارهای زمان‌دار
 
@@ -205,6 +206,7 @@
 | `AG_COST_TAB` | «هزینهٔ ایجنت‌ها» | `agents.gs` |
 | `AG_SEO_TAB` | «تغییرات سئو» | `agents.gs` |
 | `AS_IDX_TAB` | «نمایهٔ دانش» | `assist.gs` |
+| `AUD_ACTIVITY_TAB` | «دفتر فعالیت احرازشده» | `audience.gs` |
 | `BG_TAB` | «سهمیهٔ اجرا» | `v168.gs` |
 | `CFG_TAB` | «تنظیمات خصوصی بات» | `gemini_setup.gs` `secrets.gs` `cfg.gs` |
 | `CM_FIX_TAB` | «اصلاح کامنت‌ها · پیش‌نمایش» | `comments.gs` |
