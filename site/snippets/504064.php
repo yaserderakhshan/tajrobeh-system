@@ -103,6 +103,10 @@ function tjd_route(WP_REST_Request $r) {
         if ($op === 'preview') return tjd_preview($d);
         if ($op === 'publish') return tjd_publish($d);
         if ($op === 'evlite') return tjd_evlite($d);   /* v1.2: رویداد سبک J-07 */
+        if ($op === 'person_photo_receipt') {
+            $receipt = function_exists('tjp_read_photo_receipt') ? tjp_read_photo_receipt((int) ($d['postId'] ?? 0), $d['actionId'] ?? null) : null;
+            return $receipt ?? new WP_Error('tjd_receipt', 'receipt unavailable', array('status' => 404));
+        }
         if ($op === 'person') {
             if (!function_exists('tjp_upsert')) throw new Exception('people snippet missing');
             return tjp_upsert(isset($d['person']) ? (array) $d['person'] : array());

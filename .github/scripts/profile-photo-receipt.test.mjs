@@ -60,3 +60,26 @@ test('archive binds to the same accepted input and replay reuses the saved archi
   assert.equal(local.tgPqArchive_('qa', 'qa', 'photo'), 'archive#0123456789')
   assert.equal(writes, 1)
 })
+
+test('page publication independently reads the receipt for the accepted input', () => {
+  const local = loadBot(fileURLToPath(new URL('../../bot', import.meta.url))).ctx
+  const message = { message_id: 11, date: 1700000030, document: { file_id: 'accepted', mime_type: 'image/png' } }
+  const receipt = local.tgPqImageReceipt_('901', message, local.tgPqImageInput_(message))
+  const plan = { name: 'qa', fid: 'accepted', v: { name: 'qa', roles: 'T', photo_receipt: JSON.stringify(receipt) } }
+  const seen = []
+  local.tgDir_ = (op, body) => {
+    seen.push(op)
+    if (op === 'person') {
+      assert.equal(body.person.photo_action, receipt.actionId)
+      return { id: 42, url: 'https://qa.invalid/team/test', photo_receipt: { actionId: receipt.actionId } }
+    }
+    assert.equal(body.postId, 42)
+    return { postId: 42, actionId: receipt.actionId, variants: { hero: { mediaId: 1 } } }
+  }
+  const result = local.tgPrPage_(plan, 'fixture-image')
+  assert.deepEqual(seen, ['person', 'person_photo_receipt'])
+  assert.equal(JSON.parse(result.put.photo_page_receipt).variants.hero.mediaId, 1)
+  local.tgDir_ = op => op === 'person' ?
+    { id: 42, url: 'https://qa.invalid/team/test', photo_receipt: { actionId: receipt.actionId } } : { postId: 99, actionId: receipt.actionId }
+  assert.equal(local.tgPrPage_(plan, 'fixture-image').put.photo_page_receipt, undefined)
+})

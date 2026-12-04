@@ -1500,6 +1500,20 @@ function tjp_published_photo_receipt($id, $action, $attachments) {
     return array('actionId' => $action, 'postId' => (int) $id, 'variants' => $variants);
 }
 
+function tjp_read_photo_receipt($id, $action) {
+    if ($id < 1 || !is_string($action) || !preg_match('/^[a-f0-9]{64}$/D', $action) || get_post_type($id) !== 'tj_person') return null;
+    $saved = get_post_meta($id, '_tjp_photo_receipt', true);
+    if (!is_array($saved) || ($saved['actionId'] ?? null) !== $action || empty($saved['variants'])) return null;
+    $attachments = array();
+    foreach ($saved['variants'] as $kind => $variant) {
+        $url = wp_get_attachment_url($variant['mediaId']);
+        if (!$url) return null;
+        $attachments[$kind] = array('id' => $variant['mediaId'], 'url' => wp_make_link_relative($url));
+    }
+    $current = tjp_published_photo_receipt($id, $action, $attachments);
+    return $current === $saved ? $current : null;
+}
+
 function tjp_upsert($p) {
     $name = trim((string) (isset($p['display']) ? $p['display'] : (isset($p['name']) ? $p['name'] : '')));
     if ($name === '') throw new Exception('name missing');
@@ -1642,6 +1656,7 @@ function tjp_upsert($p) {
     if (function_exists('wpo_cache_flush')) { wpo_cache_flush(); }
     elseif (class_exists('WPO_Page_Cache') && method_exists('WPO_Page_Cache', 'delete_single_post_cache')) { WPO_Page_Cache::delete_single_post_cache($id); }
     $photo_receipt = tjp_published_photo_receipt($id, $p['photo_action'] ?? null, $photo_variants);
+    if ($photo_receipt !== null) update_post_meta($id, '_tjp_photo_receipt', $photo_receipt);
     return array('ok' => true, 'id' => $id, 'url' => get_permalink($id), 'slug' => get_post_field('post_name', $id), 'photo_receipt' => $photo_receipt,
                  'voice_mp3' => isset($d['voice']['mp3']) ? (int) $d['voice']['mp3'] : null, 'users' => $users, 'ffmpeg' => (bool) tjp_ffmpeg());
 }
