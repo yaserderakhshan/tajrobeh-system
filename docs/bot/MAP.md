@@ -159,7 +159,7 @@
 | `poll.gs` | ۹۹ | ۱۱ |
 | `card.gs` | ۹۶ | ۸ |
 | `biz.gs` | ۱۰۹ | ۱۲ |
-| `prq.gs` | ۷۵۹ | ۵۴ |
+| `prq.gs` | ۷۶۵ | ۵۴ |
 | `hubro.gs` | ۹۲ | ۲۶ |
 | `audience.gs` | ۲۷۴ | ۱۴ |
 | `schoolreg.gs` | ۱۰۳ | ۸ |

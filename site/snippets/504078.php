@@ -176,6 +176,7 @@ function tjp_confirmed_profile_preview($input) {
             }
         }
         if ($matched) $cards[] = array('pageId' => $id, 'revision' => hash('sha256', $html),
+            'label' => wp_strip_all_tags((string) get_the_title($id)),
             'state' => count($matched) === 1 ? 'matched' : 'conflict', 'cards' => $matched);
     }
     $payload = array('providerUserId' => $account, 'pageId' => $page, 'path' => $identity,

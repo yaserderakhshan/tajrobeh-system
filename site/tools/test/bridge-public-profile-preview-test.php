@@ -12,6 +12,7 @@ function add_shortcode(...$arguments) {}
 function get_post_type($id) { return $id === 42 ? 'tj_person' : 'page'; }
 function get_post_status($id) { return $GLOBALS['status']; }
 function get_permalink($id) { return 'https://test.example.invalid/team/sample/'; }
+function get_the_title($id) { return 'Sample card page'; }
 function wp_parse_url($value) { return parse_url($value); }
 function wp_strip_all_tags($value) { return strip_tags($value); }
 function wp_json_encode($value) { return json_encode($value); }
