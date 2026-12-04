@@ -22546,14 +22546,18 @@ function tgLeadEv_(o) {
   try {
     const sh = tgLeadEvSheet_();
     if (!sh) return;
-    sh.appendRow([
-      new Date(),
+    const now = new Date();
+    const values = [
+      now,
       o.code || '', o.row || '', o.actor || 'بات', o.channel || 'تلگرام',
       o.what || '',
       o.from === undefined || o.from === null ? '' : String(o.from),
       o.to === undefined || o.to === null ? '' : String(o.to),
       o.note || '', o.type || ''
-    ]);
+    ];
+    try { brReceptionStage_(sh, o, now, values); }
+    catch (error) { try { tgErr_('brReceptionStage_: رویداد برای ارسال آماده نشد'); } catch (ignored) {} }
+    sh.appendRow(values);
   } catch (e) { try { tgErr_('tgLeadEv_: ' + e); } catch (e2) {} }
 }
 
@@ -22637,7 +22641,7 @@ function tgLeadMine_(row) {
 
 /* ---------- تنها نویسندهٔ تب لیدها ---------- */
 
-function tgLeadSet_(row, changes, actor, channel, why) {
+function tgLeadSet_(row, changes, actor, channel, why, receptionKind) {
   if (!row || row < 2 || !changes) return '';
   // وضعیت فقط از واژگان واحد نوشته می‌شود؛ مقدار قدیمی یا ناشناس به نزدیک‌ترین برمی‌گردد
   if (changes['وضعیت'] !== undefined && String(changes['وضعیت'] || '').trim()) {
@@ -22701,7 +22705,8 @@ function tgLeadSet_(row, changes, actor, channel, why) {
     for (var i = 0; i < done.length; i++) {
       tgLeadEv_({
         code: code, row: row, actor: v168Auto[done[i].what] ? 'بات' : (actor || 'بات'), channel: channel || 'تلگرام',
-        what: done[i].what, from: done[i].from, to: done[i].to, note: v168Auto[done[i].what] || why || ''
+        what: done[i].what, from: done[i].from, to: done[i].to, note: v168Auto[done[i].what] || why || '',
+        receptionKind: done[i].what === 'نتیجه' && done[i].to === 'صحبت شد' ? receptionKind : undefined
       });
     }
     /* «⏰ بعداً» پشت سر هم: هر کار واقعی دیگر شمار را صفر می‌کند */
@@ -23106,7 +23111,7 @@ function tgOnLead_(cq, rest) {
     if (arg === 'ok') { ch['نتیجه'] = 'صحبت شد'; if (!advanced) ch['وضعیت'] = TG_ST.FOLLOW; }
     if (arg === 'lt') { ch['نتیجه'] = 'خواست بعداً تماس بگیریم'; if (!advanced) ch['وضعیت'] = TG_ST.FOLLOW; ch['اقدام بعدی'] = 'تماس دوباره'; }
     if (arg === 'wr') { ch['نتیجه'] = 'شمارهٔ اشتباه'; ch['اقدام بعدی'] = 'شمارهٔ درست را پیدا کن'; ch['تاریخ اقدام بعدی'] = today; }
-    tgLeadSet_(row, ch, me, 'تلگرام', 'نتیجهٔ تماس');
+    tgLeadSet_(row, ch, me, 'تلگرام', 'نتیجهٔ تماس', arg === 'ok' ? 'first_contact' : undefined);
     tgLeadCardEdit_(cq, tgLeadRead_(row));
     if (arg === 'wr') return tgSend_(chat, 'ثبت شد. اگر راه دیگری برای رسیدن به مراجع نیست، با «✅ بستن» پرونده را ببندید.');
     return nextMenu(arg === 'ok' ? '✅ ثبت شد. اقدام بعدی کی؟' : '⏳ ثبت شد. دوباره کی زنگ بزنیم؟');

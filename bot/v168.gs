@@ -2079,6 +2079,7 @@ function tgTick5(e) {
   try { if (typeof secWipeTick_ === 'function') bgPart_('secWipeTick_', secWipeTick_); } catch (x7) { tgErr_('tgTick5 secWipeTick_', x7); }   /* v170.99 (E27): پیام راز بعد از ۱۵ دقیقه پاک */
   try { if (!calls && typeof brLeadRetryTick_ === 'function') bgPart_('brLeadRetryTick_', brLeadRetryTick_); } catch (x11) { tgErr_('tgTick5 brLeadRetryTick_', x11); }   /* v170.108 (E40): صف ۴۲۹ لید پل */
   try { if (!calls && typeof brLeadSheetTick_ === 'function' && brLeadReceiptEnabled_() && bgOk_('light', 'brLeadSheetTick_')) bgPart_('brLeadSheetTick_', brLeadSheetTick_); } catch (xLead) { tgErr_('tgTick5 brLeadSheetTick_', xLead); }
+  try { if (!calls && brReceptionEnabled_() && bgOk_('light', 'brReceptionTick_')) bgPart_('brReceptionTick_', brReceptionTick_); } catch (xFeed) { tgErr_('tgTick5 brReceptionTick_: خواندن صف ممکن نشد'); }
   try { if (!calls && typeof lgE48Tick_ === 'function') lgE48Tick_(); } catch (x12) { tgErr_('tgTick5 lgE48Tick_', x12); }
   try { if (!calls && typeof brFeedTick_ === 'function' && typeof brFeedDue_ === 'function' && brFeedDue_() && bgOk_('light', 'brFeedTick_')) { v16810Prop_('BR_FEED_AT', v16810Now_()); bgPart_('brFeedTick_', brFeedTick_); } } catch (x13) { tgErr_('tgTick5 brFeedTick_', x13); }   /* v170.119 (E64): خوراک مچ در کش و فرستادن به پل */   /* v170.111 (E48): کارت تأیید مالک، یک بار */
   try { if (!calls && typeof coTick_ === 'function') bgPart_('coTick_', coTick_); } catch (x14) { tgErr_('tgTick5 coTick_', x14); }   /* v170.123 (E70): خوراک برش هاب برای پل، هر بخش روزی یک بار */

@@ -242,6 +242,7 @@ function brLeadBody_(o, code, chat) {
 cfg_('BRIDGE_NURTURE_SYNC', '');
 cfg_('BRIDGE_LEAD_RECEIPTS', '');
 cfg_('BRIDGE_VERIFIED_TELEGRAM_INTAKE', '');
+cfg_('BRIDGE_RECEPTION_EVENT_FEED', '');
 
 function brNurtureBooking_(code) {
   if (String(cfg_('BRIDGE_NURTURE_SYNC', '') || '').trim() !== 'بله') return 'unbooked';
@@ -315,7 +316,9 @@ function brLeadReceiptEnabled_() {
 
 var BR_LEAD_DELIVERY_HEAD = 'وضعیت ارسال به بریج';
 var BR_VERIFIED_LEAD_HEAD = 'درخواست تأییدشدهٔ تلگرام برای بریج';
-var BR_VERIFIED_LEAD_URL = 'https://bridge.tajrobeh.life/api/v2/reception/bot/verified-telegram-leads';
+var BR_VERIFIED_LEAD_RECEIPT_HEAD = 'رسید شناسهٔ لید بریج';
+var BR_VERIFIED_LEAD_PATH = '/api/v2/reception/bot/verified-telegram-leads';
+var BR_VERIFIED_LEAD_URL = BR_ORIGIN_DEF + BR_VERIFIED_LEAD_PATH;
 var BR_VERIFIED_LEAD_PURPOSE = 'reception-verified-telegram-lead.v1:';
 var BR_LEAD_PENDING = 'منتظر بریج|0|0';
 var BR_LEAD_CONFIRMED = 'تأیید در بریج';
@@ -383,9 +386,10 @@ function brVerifiedLeadSend_(job, secret, pending) {
     if (status === 400 || status === 409 || status === 422) return 'نیاز به بررسی|HTTP ' + status;
     if (status !== 200) return pending;
     var receipt = JSON.parse(content);
-    if (receipt && receipt.sourceLeadCode === job.code && typeof receipt.leadId === 'string' &&
-        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receipt.leadId) &&
-        receipt.leadId !== '00000000-0000-0000-0000-000000000000') return BR_LEAD_CONFIRMED;
+    if (receipt && receipt.sourceLeadCode === job.code && brReceptionUuid_(receipt.leadId)) {
+      job.bridgeReceipt = { sourceLeadCode: job.code, leadId: receipt.leadId.toLowerCase(), origin: url.slice(0, -BR_VERIFIED_LEAD_PATH.length) };
+      return BR_LEAD_CONFIRMED;
+    }
   } catch (e) {}
   return pending;
 }
@@ -393,6 +397,134 @@ function brVerifiedLeadSend_(job, secret, pending) {
 function brLeadDeliveryState_(value) {
   var parts = /^منتظر بریج\|(\d+)\|(\d+)(?:\|[a-zA-Z0-9-]+)?$/.exec(String(value || ''));
   return parts ? { due: Number(parts[1]), attempts: Number(parts[2]) } : null;
+}
+
+var BR_RECEPTION_EVENT_PATH = '/api/v2/reception/bot/lead-events';
+var BR_RECEPTION_EVENT_PURPOSE = 'reception-bot-lead-event.v1:';
+var BR_RECEPTION_EVENT_COLUMNS = ['رخداد بریج', 'وضعیت رخداد بریج', 'درخواست رخداد بریج'];
+var BR_RECEPTION_EVENT_SCAN = 'BR_RECEPTION_EVENT_SCAN';
+
+function brReceptionEnabled_() {
+  return String(cfg_('BRIDGE_RECEPTION_EVENT_FEED', '') || '').trim() === 'بله';
+}
+
+function brReceptionUuid_(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) &&
+    value !== '00000000-0000-0000-0000-000000000000';
+}
+
+function brReceptionRecord_(text) {
+  try { return JSON.parse(String(text)); } catch (error) { return null; }
+}
+
+function brReceptionHeaders_(sheet, create) {
+  var start = TG_LEAD_EV_HEAD.length + 1;
+  var cells = sheet.getRange(1, start, 1, BR_RECEPTION_EVENT_COLUMNS.length);
+  var current = cells.getValues()[0];
+  if (BR_RECEPTION_EVENT_COLUMNS.every(function (header, i) { return header === current[i]; })) return true;
+  if (!create || current.some(function (value) { return value !== ''; })) return false;
+  cells.setValues([BR_RECEPTION_EVENT_COLUMNS]);
+  return true;
+}
+
+function brReceptionStage_(sheet, event, now, row) {
+  if (event.receptionKind !== 'first_contact' || !/^L-\d{1,16}$/.test(event.code || '') || !brReceptionEnabled_()) return;
+  var url = brScopedUrl_(BR_ORIGIN_DEF + BR_RECEPTION_EVENT_PATH);
+  if (!url || !brReceptionHeaders_(sheet, true)) throw new Error('Reception feed destination or sheet headers are unavailable.');
+  var origin = url.slice(0, -BR_RECEPTION_EVENT_PATH.length);
+  var last = sheet.getLastRow(), recordCol = TG_LEAD_EV_HEAD.length + 1;
+  if (last > 1) {
+    var previous = sheet.getRange(2, 2, last - 1, 1).createTextFinder(event.code)
+      .matchEntireCell(true).matchCase(true).findAll();
+    if (previous.some(function (hit) {
+      var staged = brReceptionRecord_(sheet.getRange(hit.getRow(), recordCol).getValue());
+      return staged && staged.sourceLeadCode === event.code && staged.kind === 'first_contact' && staged.origin === origin;
+    })) return;
+  }
+  row.push(JSON.stringify({ sourceId: Utilities.getUuid(), sourceLeadCode: event.code, kind: 'first_contact',
+    occurredAt: now.toISOString(), origin: origin }), '', '');
+}
+
+function brReceptionReceipt_(sourceLeadCode) {
+  var leads = tgSS_().getSheetByName(TG_LEADS);
+  if (!leads || leads.getLastRow() < 2) return null;
+  var headings = tgLeadHeadMap_(leads);
+  var receipt = headings[BR_VERIFIED_LEAD_RECEIPT_HEAD], code = headings[TG_LEAD_CODE_HEAD];
+  if (receipt === undefined || code === undefined) return null;
+  var hits = leads.getRange(2, code + 1, leads.getLastRow() - 1, 1).createTextFinder(sourceLeadCode)
+    .matchEntireCell(true).matchCase(true).findAll();
+  if (hits.length !== 1) return null;
+  var row = hits[0].getRow();
+  if (leads.getRange(row, code + 1).getValue() !== sourceLeadCode) return null;
+  return brReceptionRecord_(leads.getRange(row, receipt + 1).getValue());
+}
+
+function brReceptionPost_(url, wire, secret) {
+  var ts = String(Math.floor(lgNow_() / 1000));
+  try {
+    var response = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', payload: wire,
+      headers: { 'Tajrobeh-Timestamp': ts, 'Tajrobeh-Signature': brSign_(BR_RECEPTION_EVENT_PURPOSE + ts + ':' + wire, secret) },
+      muteHttpExceptions: true, followRedirects: false });
+    var status = response.getResponseCode();
+    if ([400, 404, 409, 422].indexOf(status) >= 0) return 'review';
+    if (status !== 200) return 'retry';
+    var receipt = brReceptionRecord_(response.getContentText()), sent = brReceptionRecord_(wire);
+    return receipt && receipt.sourceId === sent.sourceId && receipt.sourceLeadCode === sent.sourceLeadCode &&
+      receipt.leadId === sent.leadId ? 'sent' : 'retry';
+  } catch (error) { return 'retry'; }
+}
+
+function brReceptionTick_() {
+  if (TG_DRY || !brReceptionEnabled_()) return 0;
+  var url = brScopedUrl_(BR_ORIGIN_DEF + BR_RECEPTION_EVENT_PATH), secret = brHandoffSecret_();
+  if (!url || !secret) return 0;
+  var origin = url.slice(0, -BR_RECEPTION_EVENT_PATH.length);
+  var lock = tgLock_(), jobs = [], sheet, start = TG_LEAD_EV_HEAD.length + 1;
+  if (!lock.tryLock(1000)) return 0;
+  try {
+    sheet = tgSS_().getSheetByName(TG_LEAD_EV_TAB);
+    if (!sheet || sheet.getLastRow() < 2 || !brReceptionHeaders_(sheet, false)) return 0;
+    var properties = PropertiesService.getScriptProperties(), last = sheet.getLastRow(), now = lgNow_();
+    var from = Number(properties.getProperty(BR_RECEPTION_EVENT_SCAN));
+    if (!Number.isSafeInteger(from) || from < 2 || from > last) from = Math.max(2, last - 79);
+    var batch = sheet.getRange(from, start, Math.min(80, last - from + 1), 3).getValues(), i = 0, lookups = 0;
+    for (; i < batch.length && lookups < 4; i++) {
+      var raw = batch[i][0], event = brReceptionRecord_(raw), state = brReceptionRecord_(batch[i][1]) || {};
+      if (!event || !brReceptionUuid_(event.sourceId) || !/^L-\d{1,16}$/.test(event.sourceLeadCode || '') ||
+          event.kind !== 'first_contact' || event.origin !== origin || state.final || state.due > now ||
+          typeof event.occurredAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(event.occurredAt) ||
+          !Number.isFinite(Date.parse(event.occurredAt))) continue;
+      lookups++;
+      var receipt = brReceptionReceipt_(event.sourceLeadCode);
+      if (!receipt || receipt.sourceLeadCode !== event.sourceLeadCode || receipt.origin !== origin || !brReceptionUuid_(receipt.leadId)) continue;
+      var wire = JSON.stringify({ sourceId: event.sourceId, sourceLeadCode: event.sourceLeadCode, leadId: receipt.leadId,
+        kind: event.kind, occurredAt: event.occurredAt });
+      var row = from + i, cell = sheet.getRange(row, start + 1, 1, 2);
+      if (batch[i][2] && batch[i][2] !== wire) { cell.setValues([[JSON.stringify({ final: 'review' }), batch[i][2]]]); continue; }
+      var attempts = (Number(state.attempts) || 0) + 1;
+      var lease = JSON.stringify({ token: Utilities.getUuid(), due: now + 10 * 60000, attempts: attempts });
+      cell.setValues([[lease, wire]]);
+      jobs.push({ row: row, raw: raw, lease: lease, wire: wire, attempts: attempts });
+    }
+    SpreadsheetApp.flush();
+    properties.setProperty(BR_RECEPTION_EVENT_SCAN, String(from + i > last ? 2 : from + i));
+  } finally { lock.releaseLock(); }
+
+  var completed = 0;
+  jobs.forEach(function (job) {
+    var outcome = brReceptionPost_(url, job.wire, secret);
+    if (!lock.tryLock(1000)) return;
+    try {
+      var current = sheet.getRange(job.row, start, 1, 3).getValues()[0];
+      if (current[0] !== job.raw || current[1] !== job.lease || current[2] !== job.wire) return;
+      var state = outcome !== 'retry' || job.attempts >= 8 ? { final: outcome === 'sent' ? 'sent' : 'review' }
+        : { attempts: job.attempts, due: lgNow_() + Math.min(60, 5 * Math.pow(2, job.attempts - 1)) * 60000 };
+      sheet.getRange(job.row, start + 1).setValue(JSON.stringify(state));
+      SpreadsheetApp.flush();
+      if (outcome === 'sent') completed++;
+    } finally { lock.releaseLock(); }
+  });
+  return completed;
 }
 
 function brLeadSheetRetry_(job, url, secret) {
@@ -436,7 +568,7 @@ function brLeadSheetTick_() {
       var lease = 'منتظر بریج|' + (now + 10 * 60000) + '|' + state.attempts + '|' + Utilities.getUuid();
       cell.setValue(lease);
       var verified = verifiedColumn === undefined ? '' : sh.getRange(row, verifiedColumn + 1).getValue();
-      jobs.push({ cell: cell, lease: lease, code: code, attempts: state.attempts, chat: tgLeadChat_(values[12]), verified: verified,
+      jobs.push({ cell: cell, row: row, lease: lease, code: code, attempts: state.attempts, chat: tgLeadChat_(values[12]), verified: verified,
         lead: { name: values[3], phone: values[5], firstText: values[7], note: values[12] } });
     }
     if (jobs.length) SpreadsheetApp.flush();
@@ -450,6 +582,14 @@ function brLeadSheetTick_() {
     if (!lock.tryLock(1000)) return;
     try {
       if (String(job.cell.getValue()) !== job.lease) return;
+      if (job.bridgeReceipt) {
+        if (String(sh.getRange(job.row, tgLeadCodeCol_()).getValue()).trim() !== job.code) return;
+        var receiptCell = sh.getRange(job.row, tgLeadCol_(BR_VERIFIED_LEAD_RECEIPT_HEAD));
+        var receipt = JSON.stringify(job.bridgeReceipt);
+        var saved = String(receiptCell.getValue() || '');
+        if (saved && saved !== receipt) { job.cell.setValue('نیاز به بررسی|تعارض رسید بریج'); return; }
+        receiptCell.setValue(receipt);
+      }
       job.cell.setValue(next);
       SpreadsheetApp.flush();
       if (next === BR_LEAD_CONFIRMED) confirmed++;
