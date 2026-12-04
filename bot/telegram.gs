@@ -8052,6 +8052,8 @@ function tgApiRoute_(p) {
     else if (api === 'desk.duty') out = tgApiGuard_(p, 'پذیرش') || tgApiT_(p, 'پذیرش', TG_DUTY_BTN);
     else if (api === 'match') out = tgApiMatch_(p);
     else if (api === 'need') out = tgApiNeed_(p);
+    else if (api === 'need.review') out = brStructuredIntakeApi_(p, false);
+    else if (api === 'need.confirm') out = brStructuredIntakeApi_(p, true);
     else if (api === 'rm') out = tgApiRm_(p);
     else if (api === 'rm.act') out = tgApiRmAct_(p);
     else if (api === 'ev') out = tgApiEv_(p);
@@ -32203,7 +32205,7 @@ function tgApiNeed_(p) {
     catch (e) { tgErr_('tgApiNeed_ ثبت یادداشت', e); return { ok: false, error: 'busy' }; }
   }
   tgEv_('app', 'need', tk, w.chat);
-  return { ok: true };
+  return { ok: true, structuredReview: brStructuredIntakeAllowed_(w.chat) };
 }
 /* رزرو از مینی‌اپ: اول قاعدهٔ قطعی استخر، بعد همان رزرو قبلی */
 function tgApiBook2_(p) {
@@ -32598,6 +32600,8 @@ try {
     { key: 'thers', page: 'book', label: 'کارت همهٔ درمانگران', roles: [], bot: false, api: 'thers', app: true },
     { key: 'match', page: 'book', label: 'پیشنهاد درمانگر با دلیل', roles: [], bot: true, api: 'match', app: true },
     { key: 'need', page: 'book', label: 'درخواست هماهنگی وقتی وقت آزاد نیست', roles: [], bot: true, api: 'need', app: true },
+    { key: 'need_review', page: 'book', label: 'پیش‌نمایش پاسخ‌های پذیرش آزمایشی', roles: [], bot: false, api: 'need.review', app: true },
+    { key: 'need_confirm', page: 'book', label: 'ثبت پاسخ‌های پذیرش آزمایشی', roles: [], bot: false, api: 'need.confirm', app: true },
     { key: 'rm', page: 'rm', label: 'رودمپ کاناپه', roles: [], bot: true, api: 'rm', app: true },
     { key: 'rm_act', page: 'rm', label: 'کنش‌های رودمپ', roles: [], bot: true, api: 'rm.act', app: true },
     { key: 'ev', page: 'home', label: 'ثبت رویداد برای قیف', roles: [], bot: true, api: 'ev', app: true });
