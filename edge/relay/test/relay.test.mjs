@@ -43,7 +43,7 @@ test('اپس‌اسکریپت ۵xx: آپدیت می‌ماند، بعد از ب�
   assert.equal(s.nextWake(c.t), null);
 });
 
-test('مهلت تحویل: fetch آویزان قطع می‌شود و «نامطمئن» علامت می‌خورد؛ تلاش بعد rt و unc دارد', async () => {
+test('مهلت تحویل: تلاش مجدد پارامتر ردشده گوگل را نمی‌فرستد و بدنه ثابت می‌ماند', async () => {
   const b = fakeBot(['hang', 200]);
   const item = { body: '{"update_id":5}', tries: 0, unc: 0 };
   const t1 = Date.now();
@@ -53,10 +53,25 @@ test('مهلت تحویل: fetch آویزان قطع می‌شود و «نامط
   const r2 = await forward(BOT, SECRET, { ...item, tries: 1, unc: 1 }, b.f, 50);
   assert.equal(r2.ok, true);
   assert.equal(b.calls[1].url.searchParams.get('t'), SECRET);
-  assert.equal(b.calls[1].url.searchParams.get('rt'), '1');
-  assert.equal(b.calls[1].url.searchParams.get('unc'), '1');
+  assert.equal(b.calls[1].url.searchParams.get('tj_retry'), '1');
+  assert.equal(b.calls[1].url.searchParams.get('tj_uncertain'), '1');
+  assert.equal(b.calls[1].url.searchParams.get('rt'), null);
+  assert.equal(b.calls[1].url.searchParams.get('unc'), null);
   assert.equal(b.calls[0].url.searchParams.get('rt'), null);
   assert.equal(b.calls[1].body, item.body, 'بدنه همان است که تلگرام فرستاد');
+});
+
+test('health reports ambiguous pending attempts without message bodies or chat IDs', async () => {
+  const s = new Store(memSql()), c = clock();
+  add(s, upd(20, 7), c.t);
+  await drain(s, async () => ({ ok: false, code: 0, err: 'timeout', unc: true }), c);
+  const h = s.health(c.t);
+  assert.equal(h.uncertain_pending, 1);
+  assert.equal(h.last_error, 'timeout');
+  assert.equal('body' in h, false); assert.equal('chat' in h, false);
+  c.t += 5000;
+  await drain(s, async () => OK, c);
+  assert.equal(s.health(c.t).uncertain_pending, 0);
 });
 
 test('فقط ریدایرکت خروجی اپس‌اسکریپت پذیرفته می‌شود و مقصد دوم دنبال نمی‌شود', async () => {
@@ -321,7 +336,7 @@ test('ورکر: بات پایین، آپدیت‌ها می‌مانند و /heal
     assert.ok(h.oldest_age_s >= 0);
     assert.ok(E.ctxDo.storage.alarm > Date.now(), 'آلارم برای تلاش بعدی ست شده');
     assert.deepEqual(Object.keys(h).sort(),
-      ['destination_mismatch_24h', 'failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'oldest_age_s', 'paused', 'pending', 'recovered_24h']);
+      ['destination_mismatch_24h', 'failed_24h', 'gas_receipt_missing_24h', 'gas_receipt_required', 'inbound_latency_24h', 'last_error', 'oldest_age_s', 'paused', 'pending', 'recovered_24h', 'uncertain_pending']);
     assert.equal(h.gas_receipt_required, false);
     down = false;
     E.obj.store.setBreaker(0, 0);
@@ -618,4 +633,53 @@ test('ورکر فرمان پروفایل را پس از ثبت صف با بدن�
     assert.equal(app.calls[0].url.href, endpoint);
     assert.deepEqual(JSON.parse(app.calls[0].body), update);
   });
+});
+
+test('inbound latency separates successful HTTP time from time waiting in queue', async () => {
+  const store = new Store(memSql());
+  const now = clock();
+  add(store, upd(1, 3), now.t);
+  now.t += 2000;
+  await drain(store, async () => { now.t += 125; return OK; }, now);
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, [{
+    target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 2125, accepted_attempt_p95_ms: 125, before_accepted_attempt_p95_ms: 2000,
+  }]);
+});
+
+test('before-attempt latency ranks each paired sample rather than subtracting percentiles', async () => {
+  const store = new Store(memSql());
+  const now = clock();
+  add(store, upd(1, 3), now.t);
+  await drain(store, async () => { now.t += 2000; return OK; }, now);
+
+  add(store, upd(2, 4), now.t);
+  now.t += 1000;
+  await drain(store, async () => { now.t += 100; return OK; }, now);
+
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, [{
+    target: 'bot', samples: 2, enqueue_to_ack_p95_ms: 2000, accepted_attempt_p95_ms: 2000,
+    before_accepted_attempt_p95_ms: 1000,
+  }]);
+});
+
+test('pruning preserves late acknowledgements for the full completion-based latency window', async () => {
+  const hour = 3600_000;
+  const store = new Store(memSql());
+  const now = clock();
+  const enqueued = now.t;
+  add(store, upd(1, 3), enqueued);
+  now.t += 6 * hour;
+  await drain(store, async () => { now.t += 125; return OK; }, now);
+  const completed = now.t;
+
+  now.t = enqueued + 27 * hour;
+  store.prune(now.t);
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, [{
+    target: 'bot', samples: 1, enqueue_to_ack_p95_ms: 6 * hour + 125, accepted_attempt_p95_ms: 125, before_accepted_attempt_p95_ms: 6 * hour,
+  }]);
+
+  now.t = completed + 24 * hour;
+  store.prune(now.t);
+  assert.deepEqual(store.health(now.t).inbound_latency_24h, []);
+  assert.equal(store.rows('SELECT COUNT(*) AS n FROM q')[0].n, 0);
 });

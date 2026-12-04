@@ -1,0 +1,51 @@
+name: Reception offline contracts
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/reception/**'
+      - 'bot/prq.gs'
+      - 'bot/brschool.gs'
+      - '.github/scripts/school-calendar.test.mjs'
+      - '.github/scripts/profile-education*.test.mjs'
+      - 'site/snippets/504078.php'
+      - 'site/snippets/index.json'
+      - 'site/tools/deploy-baseline.mjs'
+      - 'site/tools/health-policy.mjs'
+      - 'site/tools/test/health-policy.test.mjs'
+      - 'site/pages/294-school.html'
+      - 'site/pages/505409-events.html'
+      - 'site/snippets/505452.php'
+      - 'site/snippets/505131.php'
+      - 'site/tools/test/therapist-roster-cache.test.php'
+      - 'site/tools/test/school-calendar-publisher.test.php'
+      - 'site/tools/test/school-public-calendar.test.mjs'
+      - 'site/tools/test/deploy-baseline.test.mjs'
+      - 'site/tools/test/bridge-profile-city*'
+      - 'site/tools/test/bot-education-vectors.json'
+      - 'site/tools/test/profile-publisher-vectors.json'
+      - '.github/workflows/reception-contract-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Reception event, journal and reminder fixtures
+        run: node --test scripts/reception/*.test.mjs .github/scripts/profile-education*.test.mjs .github/scripts/school-calendar.test.mjs
+      - name: Versioned WordPress publisher receipt fixtures
+        run: |
+          php --version
+          php site/tools/test/school-calendar-publisher.test.php
+          php site/tools/test/therapist-roster-cache.test.php
+          node --test site/tools/test/school-public-calendar.test.mjs
+          node --test site/tools/test/bridge-profile-city.test.mjs
+          node --test site/tools/test/deploy-baseline.test.mjs site/tools/test/health-policy.test.mjs

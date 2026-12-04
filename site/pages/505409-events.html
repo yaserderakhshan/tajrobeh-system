@@ -1051,7 +1051,7 @@ function row(e){
  var who='';if(e.p.length){var p=P(e.p[0]);who=(p[1]?'<img src="'+UP+p[1]+'" alt="" width="22" height="22" loading="lazy">':'')+'<span>'+esc(names(e.p))+'</span>';}
  var l1='<span class="gl">'+esc(D.G[e.g][0])+'</span><span>·</span><span>'+jf(e,true)+'</span>'+(e.t?'<span>·</span><span>'+fa(e.t)+'</span>':'');
  var l2=who+(e.ci?'<span class="code">'+esc(e.ci)+'</span>':'')+(e.a=='members'?'<span class="lk">'+SV.lock+(e.ci?'مخصوص '+circ(e):'مخصوص دانشجویان')+'</span>':'');
- return '<button type="button" class="er'+(e._past?' past':'')+'" data-g="'+e.g+'" data-ev="'+e.i+'">'+ic(e.g)+'<span><span class="l1">'+l1+'</span><h3>'+esc(e.ttl)+'</h3><span class="l2">'+l2+'</span></span></button>';}
+ return '<button type="button" class="er'+(e._past?' past':'')+'" data-g="'+e.g+'" data-ev="'+e.i+'">'+ic(e.g)+'<span><span class="l1">'+l1+'</span><h3>'+esc(e.ttl)+(e.cancelled?' · لغو شده':'')+'</h3><span class="l2">'+l2+'</span></span></button>';}
 /* hero week */
 function AND(){for(var i=0;i<arguments.length;i++){if(!arguments[i])return false;}return true;}
 var W={off:0,pick:null};
@@ -1090,7 +1090,7 @@ function cats(){root.querySelectorAll('.cb[data-cat]').forEach(function(b){var g
 /* month */
 function dbox(e){var j=e._j;return '<span class="db"><b>'+(e.x?'~':fa(j.d))+'</b><small>'+MN[j.m-1]+'</small></span>';}
 function arow(e){var acc=e.a=='free'?' · رایگان':(e.a=='comm'?' · با عضویت کامیونیتی':'');var who=(e.ci?circ(e)+(e.p.length?' · ':''):'')+names(e.p);
- return '<button type="button" class="a3'+(e._past?' past':'')+'" data-g="'+e.g+'" data-ev="'+e.i+'">'+dbox(e)+'<span class="bd"><span class="l1">'+ic(e.g)+'<span class="gl">'+esc(D.G[e.g][0])+'</span>'+(e.t?'<span>· '+fa(e.t)+'</span>':'')+'</span><b>'+esc(e.ttl)+'</b>'+((who||acc)?'<small>'+esc(who)+acc+'</small>':'')+'</span></button>';}
+ return '<button type="button" class="a3'+(e._past?' past':'')+'" data-g="'+e.g+'" data-ev="'+e.i+'">'+dbox(e)+'<span class="bd"><span class="l1">'+ic(e.g)+'<span class="gl">'+esc(D.G[e.g][0])+'</span>'+(e.t?'<span>· '+fa(e.t)+'</span>':'')+'</span><b>'+esc(e.ttl)+(e.cancelled?' · لغو شده':'')+'</b>'+((who||acc)?'<small>'+esc(who)+acc+'</small>':'')+'</span></button>';}
 function month(){
  var m=MT[S.mIdx],L=F(),inM={},mev=[];
  L.forEach(function(e){if(e._j){if(e._j.idx==S.mIdx){mev.push(e);if(!e.x)(inM[e._j.d]=inM[e._j.d]||[]).push(e);}}});
@@ -1162,13 +1162,17 @@ function accA(a){a=String(a||'');if(/کامیونیتی/.test(a))return 'comm';i
 function nrm(s){return String(s||'').replace(/[\s‌«»"]/g,'');}
 function same(e,x){if(e.d!==x.dateIso)return false;var a=nrm(e.ttl),b=nrm(x.title);if(!a||!b)return false;return a.indexOf(b)>-1||b.indexOf(a)>-1;}
 function addLive(list){var n=0;(list||[]).forEach(function(x){
-  if(!x)return;if(!x.code)return;if(!x.dateIso)return;if(byId[x.code])return;
+  if(!x)return;if(!x.code)return;if(!x.dateIso)return;
+  var existing=byId[x.code],rev=Number(x.revision),versioned=AND(Number.isSafeInteger(rev),rev>0);
+  if(existing){if(!versioned)return;if(existing._liveRevision!=null){if(rev<=existing._liveRevision)return;}}
   var hit=null;EV.forEach(function(e){if(!hit){if(same(e,x))hit=e;}});
-  if(hit){hit.fb=x.feedback||[];hit.fl=x.feedbackLink||'';if(!hit.hl)hit.hl=x.highlights||'';if(!hit.rec)hit.rec=x.rec||'';hit.live=true;return;}
+  if(AND(hit,!existing,!versioned)){hit.fb=x.feedback||[];hit.fl=x.feedbackLink||'';if(!hit.hl)hit.hl=x.highlights||'';if(!hit.rec)hit.rec=x.rec||'';hit.live=true;return;}
   var e={i:x.code,d:x.dateIso,t:x.time||'',m:Number(x.mins)||90,ttl:x.title,s:x.desc||x.intro||'',g:kindG(x.kind||x.topic),a:accA(x.access),p:[],pn:x.presenter||'',pl:x.place||'',c:'SCH',ap:'',ci:'',img:'',ig:x.instagram?[x.instagram]:[],ln:x.register?x.botLink:'',fb:x.feedback||[],fl:x.feedbackLink||'',hl:x.highlights||'',rec:x.rec||'',live:true,sh:String(x.title).replace(/^ژورنال کلاب\s*/,'').replace(/[«»]/g,'')};
-  e._j=toJ(e.d);if(!e._j)return;e._ts=e.d+'T'+(e.t||'00:00');e._past=e.d<TODAY;EV.push(e);byId[e.i]=e;n++;});
+  e._liveRevision=versioned?rev:null;e.cancelled=/^cancelled$/i.test(String(x.status||''));if(e.cancelled){e.ln='';e.pl='';}
+  e._j=toJ(e.d);if(!e._j)return;e._ts=e.d+'T'+(e.t||'00:00');e._past=e.d<TODAY;
+  if(existing){EV[EV.indexOf(existing)]=e;}else{EV.push(e);}byId[e.i]=e;n++;});
  if(n){EV.sort(function(a,b){return a._ts<b._ts?-1:(a._ts>b._ts?1:0);});week();render();}
- var hm2=location.hash.match(/ev=([\w-]+)/);if(hm2){if(byId[hm2[1]]){if(!(dr?dr.classList.contains('on'):false))openEv(hm2[1]);}}}
+ var hm2=location.hash.match(/ev=([\w-]+)/);if(hm2){if(byId[hm2[1]]){openEv(hm2[1]);}}}
 try{fetch('/wp-json/tj/v1/events-live',{credentials:'omit'}).then(function(r){return r.ok?r.json():null;}).then(function(j){if(j){if(j.events)addLive(j.events);}}).catch(function(){});}catch(eF){}
 /* drawer */
 var dr=document.getElementById('evDr'),pn=dr?dr.querySelector('.pn'):null,toast=document.getElementById('evToast');
@@ -1176,7 +1180,7 @@ function say(m){if(!toast)return;toast.textContent=m;toast.style.display='block'
 function gcal(e){var mm=e.m||90,st=Date.UTC(+e.d.slice(0,4),+e.d.slice(5,7)-1,+e.d.slice(8,10),+(e.t||'00:00').slice(0,2),+(e.t||'00:00').slice(3,5)),en=new Date(st+mm*6e4);
  function f(ms){var x=new Date(ms);return x.getUTCFullYear()+('0'+(x.getUTCMonth()+1)).slice(-2)+('0'+x.getUTCDate()).slice(-2)+'T'+('0'+x.getUTCHours()).slice(-2)+('0'+x.getUTCMinutes()).slice(-2)+'00';}
  return 'https://calendar.google.com/calendar/render?action=TEMPLATE'+AMP+'text='+encodeURIComponent(e.ttl+' · مدرسهٔ تجربه')+AMP+'dates='+f(st)+'/'+f(en.getTime())+AMP+'ctz=Asia/Tehran'+AMP+'details='+encodeURIComponent((e.s||'')+'\n'+location.origin+'/school/events/#ev='+e.i);}
-function accText(e){var c=D.C[e.c];
+function accText(e){if(e.cancelled)return '<b>این برنامه لغو شده است.</b>';var c=D.C[e.c];
  if(e.a=='members')return '<b>بخشی از برنامهٔ آموزشی '+(e.ci?circ(e):(e.c=='SCH'?'مدرسه':'دورهٔ '+c[0]))+'.</b> برای دانشجویان همان دوره برگزار می‌شود؛ اگر می‌خواهید در حلقه‌های بعد باشید، از صفحهٔ دوره پیش‌ثبت‌نام کنید.';
  if(e.a=='comm')return '<b>با عضویت رایگان کامیونیتی تجربه</b> می‌توانید در این برنامه باشید.';
  if(e.a=='free')return '<b>رایگان و آزاد برای همه.</b>'+(e._past?'':' لینک ورود را بات تجربه می‌فرستد.');
@@ -1192,14 +1196,14 @@ function openEv(id){var e=byId[id];if(!e||!dr)return;var c=D.C[e.c];
  var ppl='';e.p.forEach(function(k){var p=P(k),pr=D.PROF[k];var inner=(p[1]?'<img src="'+UP+p[1]+'" alt="" width="42" height="42">':'<span class="mo">'+esc(p[0].replace('دکتر ','').charAt(0))+'</span>')+'<span><b>'+esc(p[0])+'</b><span>'+esc(p[2]||'')+'</span></span>'+(pr?'<em>صفحهٔ شخصی</em>':'');ppl+=pr?'<a href="/team/'+pr+'/">'+inner+'</a>':'<div>'+inner+'</div>';});
  if(e.pn){ppl+='<div><span class="mo">'+esc(String(e.pn).replace('دکتر ','').charAt(0))+'</span><span><b>'+esc(e.pn)+'</b><span>ارائه</span></span></div>';}
  var btn='';
- if(!e._past){if(e.ln)btn+='<a class="btn btn-brand" href="'+e.ln+'"'+(e.live?' target="_blank" rel="noopener"':'')+'>'+(e.a=='members'?'دربارهٔ دوره':(e.live?'ثبت‌نام و یادآوری در بات':'جزئیات و ثبت‌نام'))+'</a>';else if(e.a=='members')btn+='<a class="btn btn-brand" href="'+c[1]+'">دربارهٔ دوره</a>';else btn+='<a class="btn btn-brand" href="https://t.me/tajrobehlife_bot?start=edu">ثبت‌نام از بات</a>';
+ if(e.cancelled){btn='<span class="lk">این برنامه لغو شده است.</span>';}else if(!e._past){if(e.ln)btn+='<a class="btn btn-brand" href="'+e.ln+'"'+(e.live?' target="_blank" rel="noopener"':'')+'>'+(e.a=='members'?'دربارهٔ دوره':(e.live?'ثبت‌نام و یادآوری در بات':'جزئیات و ثبت‌نام'))+'</a>';else if(e.a=='members')btn+='<a class="btn btn-brand" href="'+c[1]+'">دربارهٔ دوره</a>';else btn+='<a class="btn btn-brand" href="https://t.me/tajrobehlife_bot?start=edu">ثبت‌نام از بات</a>';
   if(e.t)btn+='<a class="btn btn-ghost" target="_blank" rel="noopener" href="'+gcal(e)+'">'+SV.cal+' افزودن به تقویم</a>';}
  else{if(e.fl)btn+='<a class="btn btn-brand" href="'+e.fl+'" target="_blank" rel="noopener">💬 بازخورد شما</a>';
   if(e.sl)btn+='<a class="btn btn-brand" href="/school/events/'+e.sl+'/">صفحهٔ این برنامه</a>';else if(e.ln){if(!e.live)btn+='<a class="btn btn-ghost" href="'+e.ln+'">صفحهٔ برنامه</a>';}else if(D.GL[e.g])btn+='<a class="btn btn-ghost" href="'+D.GL[e.g]+'">'+esc(D.GLT[e.g])+'</a>';}
  btn+='<button type="button" class="btn btn-ghost" data-share="'+e.i+'">اشتراک</button>';
  var hl='';(e.ig||[]).forEach(function(u){hl+='<a href="'+u+'" target="_blank" rel="noopener">'+SV.ig+(u.indexOf('/reel/')>0?'ویدیو':'پست')+'</a>';});
  pn.setAttribute('data-g',e.g);
- pn.innerHTML='<div class="hd"><button type="button" class="x" data-close="1" aria-label="بستن">'+SV.x+'</button><span class="tb">'+ic(e.g)+esc(D.G[e.g][0])+'</span>'+(e._past?' <span class="lk">برگزار شد</span>':'')+'<h2>'+esc(e.ttl)+'</h2><div class="when">'+jf(e,true)+(e.t?' <span>· ساعت '+fa(e.t)+' به وقت تهران</span>':'')+'</div></div><div class="bx">'+(e.img?'<div class="po"><img src="'+UP+e.img+'" alt="" width="640" height="800"></div>':'')+(e.s?'<p>'+esc(e.s)+'</p>':'')+(ppl?'<div class="ppl">'+ppl+'</div>':'')+liveX(e)+'<dl class="kv"><dt>نوع</dt><dd>'+(D.GL[e.g]?'<a href="'+D.GL[e.g]+'">'+esc(D.G[e.g][0])+'</a>':esc(D.G[e.g][0]))+'</dd><dt>دوره</dt><dd><a href="'+c[1]+'">'+esc(c[0])+'</a>'+(e.ci?' · <span class="code">'+esc(e.ci)+'</span>':'')+'</dd>'+(e.pl?'<dt>مکان</dt><dd>'+esc(e.pl)+'</dd>':'')+''+(D.A[e.ap]?'<dt>رویکرد</dt><dd>'+esc(D.A[e.ap])+'</dd>':'')+'</dl><div class="acc">'+accText(e)+'</div><div class="btns">'+btn+'</div>'+(hl?'<div class="hl">'+hl+'</div>':'')+'</div>';
+ pn.innerHTML='<div class="hd"><button type="button" class="x" data-close="1" aria-label="بستن">'+SV.x+'</button><span class="tb">'+ic(e.g)+esc(D.G[e.g][0])+'</span>'+(e.cancelled?' <span class="lk">لغو شده</span>':(e._past?' <span class="lk">برگزار شد</span>':''))+'<h2>'+esc(e.ttl)+'</h2><div class="when">'+jf(e,true)+(e.t?' <span>· ساعت '+fa(e.t)+' به وقت تهران</span>':'')+'</div></div><div class="bx">'+(e.img?'<div class="po"><img src="'+UP+e.img+'" alt="" width="640" height="800"></div>':'')+(e.s?'<p>'+esc(e.s)+'</p>':'')+(ppl?'<div class="ppl">'+ppl+'</div>':'')+liveX(e)+'<dl class="kv"><dt>نوع</dt><dd>'+(D.GL[e.g]?'<a href="'+D.GL[e.g]+'">'+esc(D.G[e.g][0])+'</a>':esc(D.G[e.g][0]))+'</dd><dt>دوره</dt><dd><a href="'+c[1]+'">'+esc(c[0])+'</a>'+(e.ci?' · <span class="code">'+esc(e.ci)+'</span>':'')+'</dd>'+(e.pl?'<dt>مکان</dt><dd>'+esc(e.pl)+'</dd>':'')+''+(D.A[e.ap]?'<dt>رویکرد</dt><dd>'+esc(D.A[e.ap])+'</dd>':'')+'</dl><div class="acc">'+accText(e)+'</div><div class="btns">'+btn+'</div>'+(hl?'<div class="hl">'+hl+'</div>':'')+'</div>';
  dr.classList.add('on');document.documentElement.style.overflow='hidden';if(history.replaceState)history.replaceState(null,'','#ev='+e.i);var x=pn.querySelector('.x');if(x)x.focus();}
 function closeAll(){[dr,md].forEach(function(o){if(o)o.classList.remove('on');});document.documentElement.style.overflow='';if(history.replaceState)history.replaceState(null,'',location.pathname);}
 if(dr)dr.addEventListener('click',function(ev){var t=ev.target;if(t.classList.contains('sc')){closeAll();return;}var c=t.closest('[data-close],[data-share]');if(!c)return;if(c.hasAttribute('data-close'))closeAll();if(c.hasAttribute('data-share')){var e=byId[c.getAttribute('data-share')],u=location.origin+'/school/events/#ev='+e.i;if(navigator.share)navigator.share({title:e.ttl,url:u}).catch(function(){});else if(navigator.clipboard)navigator.clipboard.writeText(u).then(function(){say('لینک کپی شد');});}});

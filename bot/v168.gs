@@ -607,9 +607,10 @@ function v168MeetActor_(chat, cq, r) {
   try { var d = TG_DRY ? (TG_MEM['desk'] || []).filter(function (x) { return String(x.chat) === String(chat); })[0] : tgWhoDesk_(chat, cq.from && cq.from.username); if (d) return { name: d.name || 'پذیرش', role: 'desk' }; } catch (e2) {}
   return { name: r.ther, role: 'ther' };
 }
-function v168ReasonKb_(prefix, list) {
+function v168ReasonKb_(prefix, list, version) {
   var kb = [];
-  for (var i = 0; i < list.length; i += 2) kb.push(list.slice(i, i + 2).map(function (t, j) { return { text: t, callback_data: prefix + ':' + (i + j) }; }));
+  var suffix = version ? ':' + version : '';
+  for (var i = 0; i < list.length; i += 2) kb.push(list.slice(i, i + 2).map(function (t, j) { return { text: t, callback_data: prefix + ':' + (i + j) + suffix }; }));
   return { inline_keyboard: kb };
 }
 /* کارت سه‌دکمه‌ای «مراجع نیامد» برای پذیرش */
@@ -627,23 +628,37 @@ function v168NoShowCard_(r, code) {
 function v168OnMeet_(cq, chat, act, row, a, r, lrow, code) {
   var who = v168MeetActor_(chat, cq, r), today = Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd');
   function ev(what, to, note) { try { tgLeadEv_({ code: code, row: lrow, actor: who.name, channel: 'تلگرام', what: what, to: to, note: (note ? note + ' · ' : '') + v168SlotKey_(r) }); } catch (e) {} }
+  function write(version, field, head, value) {
+    return tgWithMeetSlot_(row, chat, version, function (slot) {
+      if (slot[field] === value) return false;
+      tgSlotSet_(row, head, value, true);
+      return true;
+    });
+  }
   if (act === 'nr' || act === 'tr' || act === 'sr') {
     var list = v168Vocab_(act === 'nr' ? 'دلیل عدم حضور مراجع' : (act === 'tr' ? 'دلیل لغو یا جابه‌جایی' : 'دلیل ادامه ندادن'));
     var why = list[Number(a[0])] || 'دلیل دیگر';
-    tgSlotSet_(row, act === 'sr' ? V168_H_WHY2 : V168_H_WHY, why);
-    ev(act === 'sr' ? 'دلیل ادامه ندادن' : 'دلیل معارفه', why);
+    var reason = write(a[1], act === 'sr' ? 'startReason' : 'reason', act === 'sr' ? V168_H_WHY2 : V168_H_WHY, why);
+    var reasonError = tgMeetClaimError_(reason);
+    if (reasonError) { tgSend_(chat, reasonError); return true; }
+    if (reason.recorded) ev(act === 'sr' ? 'دلیل ادامه ندادن' : 'دلیل معارفه', why);
     tgSend_(chat, 'ممنون. دلیل ثبت شد.');
     return true;
   }
   if (act === 'cb') {
     var by = V168_CXL_BY[a[0]] || 'نامعلوم';
-    tgSlotSet_(row, V168_H_BY, by);
-    return tgSend_(chat, 'دلیل لغو؟', v168ReasonKb_('mt:cr:' + row + ':' + a[0], v168Vocab_('دلیل لغو یا جابه‌جایی'))), true;
+    var party = write(a[1], 'cancelBy', V168_H_BY, by);
+    var partyError = tgMeetClaimError_(party);
+    if (partyError) { tgSend_(chat, partyError); return true; }
+    tgSend_(chat, 'دلیل لغو؟', v168ReasonKb_('mt:cr:' + row + ':' + a[0], v168Vocab_('دلیل لغو یا جابه‌جایی'), tgMeetCardVersion_(party.slot)));
+    return true;
   }
   if (act === 'cr') {
     var why2 = v168Vocab_('دلیل لغو یا جابه‌جایی')[Number(a[1])] || 'دلیل دیگر';
-    tgSlotSet_(row, V168_H_WHY, why2);
-    ev('دلیل معارفه', why2, 'لغو توسط ' + (V168_CXL_BY[a[0]] || 'نامعلوم'));
+    var cancelled = write(a[2], 'reason', V168_H_WHY, why2);
+    var cancelError = tgMeetClaimError_(cancelled);
+    if (cancelError) { tgSend_(chat, cancelError); return true; }
+    if (cancelled.recorded) ev('دلیل معارفه', why2, 'لغو توسط ' + (V168_CXL_BY[a[0]] || 'نامعلوم'));
     tgSend_(chat, 'ممنون. ثبت شد.');
     return true;
   }
@@ -652,7 +667,7 @@ function v168OnMeet_(cq, chat, act, row, a, r, lrow, code) {
     tgSlotSet_(row, TG_H_NEXT, ''); tgSlotSet_(row, V168_H_STATE, V168_MS.NOT);
     ev('برگزاری معارفه', V168_MS.NOT);
     if (lrow >= 2) tgLeadSet_(lrow, { 'نتیجه': 'درمانگر در معارفه حاضر نشد', 'اقدام بعدی': 'هماهنگی وقت معارفه', 'تاریخ اقدام بعدی': today }, who.name, 'تلگرام', 'درمانگر نیامد');
-    tgSend_(chat, 'ثبت شد. دلیل؟', v168ReasonKb_('mt:tr:' + row, v168Vocab_('دلیل لغو یا جابه‌جایی')));
+    tgSend_(chat, 'ثبت شد. دلیل؟', v168ReasonKb_('mt:tr:' + row, v168Vocab_('دلیل لغو یا جابه‌جایی'), tgMeetCardVersion_(r)));
     return true;
   }
   return false;
@@ -662,14 +677,15 @@ function v168AfterMeet_(chat, act, row, r, lrow, code) {
   if (act === 'y') tgSlotSet_(row, V168_H_STATE, V168_MS.HELD);
   if (act === 'n') {
     tgSlotSet_(row, V168_H_STATE, V168_MS.NOC);
-    tgSend_(chat, 'دلیل نیامدن مراجع را می‌دانید؟', v168ReasonKb_('mt:nr:' + row, v168Vocab_('دلیل عدم حضور مراجع')));
+    tgSend_(chat, 'دلیل نیامدن مراجع را می‌دانید؟', v168ReasonKb_('mt:nr:' + row, v168Vocab_('دلیل عدم حضور مراجع'), tgMeetCardVersion_(r)));
     v168NoShowCard_(r, code);
   }
   if (act === 'c') {
     tgSlotSet_(row, V168_H_STATE, V168_MS.CXL);
-    tgSend_(chat, 'لغو از طرف چه کسی بود؟', { inline_keyboard: [[{ text: 'مراجع', callback_data: 'mt:cb:' + row + ':m' }, { text: 'درمانگر', callback_data: 'mt:cb:' + row + ':t' }, { text: 'پذیرش', callback_data: 'mt:cb:' + row + ':p' }]] });
+    var prefix = 'mt:cb:' + row + ':', suffix = ':' + tgMeetCardVersion_(r);
+    tgSend_(chat, 'لغو از طرف چه کسی بود؟', { inline_keyboard: [[{ text: 'مراجع', callback_data: prefix + 'm' + suffix }, { text: 'درمانگر', callback_data: prefix + 't' + suffix }, { text: 'پذیرش', callback_data: prefix + 'p' + suffix }]] });
   }
-  if (act === 's0') tgSend_(chat, 'چرا ادامه نداد؟', v168ReasonKb_('mt:sr:' + row, v168Vocab_('دلیل ادامه ندادن')));
+  if (act === 's0') tgSend_(chat, 'چرا ادامه نداد؟', v168ReasonKb_('mt:sr:' + row, v168Vocab_('دلیل ادامه ندادن'), tgMeetCardVersion_(r)));
 }
 /* هر رزرو تازه (از هر مسیری): ستون‌های حالت سطر اسلات از نو */
 function v168SlotFresh_(slotRow) {
@@ -1542,10 +1558,15 @@ function tgV168Tests() {
     delete TG_MEM['openrows'];
 
     /* ---- فاز ۴: چرخهٔ معارفه ---- */
-    var slotLog = {}, keepSet = tgSlotSet_;
+    var slotLog = {}, slotWrites = 0, keepSet = tgSlotSet_;
     tgSlotSet_ = function (row, head, val) {
+      slotWrites++;
       (slotLog[row] = slotLog[row] || {})[head] = val;
-      if (head === TG_H_HELD && TG_MEM['mtrow'] && TG_MEM['mtrow'].row === row) TG_MEM['mtrow'].held = val;
+      var fields = {};
+      fields[TG_H_HELD] = 'held'; fields[V168_H_WHY] = 'reason';
+      fields[V168_H_WHY2] = 'startReason'; fields[V168_H_BY] = 'cancelBy';
+      fields[TG_H_NEXT] = 'next'; fields[TG_H_START] = 'start';
+      if (fields[head] && TG_MEM['mtrow'] && TG_MEM['mtrow'].row === row) TG_MEM['mtrow'][fields[head]] = val;
     };
     try {
       var endMs = Date.parse('2026-10-01T10:00:00+03:30'), H = 3600000;
@@ -1574,7 +1595,7 @@ function tgV168Tests() {
         ok('فاز ۴: بی رسید درمانگر همان دور از پذیرش رسید می‌گیرد', v168MeetStep_(TG_MEM['mtrow'], 40, new Date(endMs), after) === true &&
           attempts.length === 2 && attempts[0][0] === '7002' && attempts[1][0] === '7001' &&
           attempts[1][1].indexOf('رسید پیام درمانگر ثبت نشد') >= 0 && slotLog[40][V168_H_ASK] === 'پذیرش');
-        slotLog = {}; tgIntroNoticeSend_ = function () { return false; };
+        slotLog = {}; TG_MEM['mtrow'].next = ''; tgIntroNoticeSend_ = function () { return false; };
         ok('فاز ۴: شکست هر دو مقصد پله را پیش نمی‌برد و برای یک ساعت بعد می‌ماند', v168MeetStep_(TG_MEM['mtrow'], 40, new Date(endMs), after) === false &&
           !slotLog[40][V168_H_ASK] && slotLog[40][TG_H_NEXT] === fmt(after.getTime() + H));
       } finally {
@@ -1590,28 +1611,69 @@ function tgV168Tests() {
       TG_OUTBOX = []; tgOnMeet_(cqd, 'y:40:' + firstVersion); tgOnMeet_(cqd, 'y:40');
       ok('فاز ۴: پس از رزرو دوباره همان سطر، کارت‌های قدیمی حتی بی نسخه معتبر نیستند',
         !TG_MEM['mtrow'].held && TG_OUTBOX.length === 2 && TG_OUTBOX.every(function (o) { return /نسخهٔ قبلی/.test(o.text); }));
-      TG_OUTBOX = []; tgOnMeet_(cqd, 'n:40:' + tgMeetCardVersion_(TG_MEM['mtrow']));
-      ok('فاز ۴: «مراجع نیامد» حالت پایانی و پرسش دلیل', slotLog[40][V168_H_STATE] === 'مراجع نیامد' && TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:nr:40:0') > -1; }));
+      var currentVersion = tgMeetCardVersion_(TG_MEM['mtrow']);
+      TG_OUTBOX = []; tgOnMeet_(cqd, 'n:40:' + currentVersion);
+      ok('فاز ۴: «مراجع نیامد» حالت پایانی و پرسش دلیل نسخه‌دار', slotLog[40][V168_H_STATE] === 'مراجع نیامد' && TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:nr:40:0:' + currentVersion) > -1; }));
       var card = TG_OUTBOX.filter(function (o) { return /حاضر نشد/.test(o.text || ''); })[0];
       ok('فاز ۴: کارت سه‌دکمه‌ای برای پذیرش (روی کد قبلی مردود)', !!card && ['ld:rs:L-1042', 'ld:sw:L-1042', 'ld:close:L-1042'].every(function (x) { return JSON.stringify(card.markup).indexOf(x) > -1; }));
-      var currentVersion = tgMeetCardVersion_(TG_MEM['mtrow']);
       TG_OUTBOX = []; tgOnMeet_(cqd, 'n:40:' + currentVersion); tgOnMeet_(cqd, 'y:40:' + currentVersion);
       ok('فاز ۴: پاسخ تکراری یا متفاوت نتیجه را عوض نمی‌کند و کارت دوم نمی‌سازد',
         TG_MEM['mtrow'].held === 'مراجع نیامد' && TG_OUTBOX.length === 2 &&
         TG_OUTBOX.every(function (o) { return /قبلاً ثبت شده/.test(o.text) && !o.markup; }));
-      tgOnMeet_(cqd, 'nr:40:1');
+      TG_OUTBOX = []; tgOnMeet_(cqd, 'nr:40:1:' + firstVersion); tgOnMeet_(cqd, 'nr:40:1');
+      ok('فاز ۴: دلیل قدیمی و بی‌نسخه پس از رزرو دوباره پذیرفته نمی‌شود',
+        !slotLog[40][V168_H_WHY] && TG_OUTBOX.length === 2 &&
+        TG_OUTBOX.every(function (o) { return /نسخهٔ قبلی/.test(o.text); }));
+      var before = slotWrites;
+      tgOnMeet_(cqd, 'nr:40:1:' + currentVersion); tgOnMeet_(cqd, 'nr:40:1:' + currentVersion);
       ok('فاز ۴: دلیل عدم حضور از فهرست بسته', slotLog[40][V168_H_WHY] === 'پشیمان شد');
+      ok('فاز ۴: بازپخش دلیل بدون نوشتن دوباره تأیید می‌شود', slotWrites === before + 1);
       TG_MEM['mtrow'].held = '';
       delete TG_MEM['mtrow'].bookingId;
       slotLog = {}; TG_OUTBOX = []; tgOnMeet_(cqd, 'c:40');
       ok('فاز ۴: لغو ← حالت و پرسش «توسط کی»', slotLog[40][V168_H_STATE] === 'لغو شد' && TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:cb:40:m') > -1; }));
-      tgOnMeet_(cqd, 'cb:40:t'); tgOnMeet_(cqd, 'cr:40:t:2');
+      var cancelVersion = tgMeetCardVersion_(TG_MEM['mtrow']);
+      tgOnMeet_(cqd, 'cb:40:t:' + cancelVersion); tgOnMeet_(cqd, 'cr:40:t:2:' + cancelVersion);
       ok('فاز ۴: لغو با «توسط کی» و دلیل', slotLog[40][V168_H_BY] === 'درمانگر' && slotLog[40][V168_H_WHY] === 'مرخصی درمانگر');
       TG_MEM['mtrow'].held = '';
       slotLog = {}; TG_OUTBOX = []; tgOnMeet_(cqd, 't:40');
       ok('فاز ۴: «درمانگر نیامد» حالت و دلیل', slotLog[40][V168_H_STATE] === 'درمانگر نیامد' && TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:tr:40:') > -1; }));
-      TG_OUTBOX = []; tgOnMeet_(cqd, 's0:40');
-      ok('فاز ۴: «ادامه نداد» دلیل می‌پرسد', TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:sr:40:0') > -1; }));
+      var startRow = TG_MEM['mtrow'];
+      startRow.held = 'بله';
+      startRow.bookingId = 'synthetic-start-booking';
+      startRow.next = '2026-10-10 10:00';
+      var startBooking = tgMeetCardVersion_(startRow);
+      var startTurn = ':40:' + startBooking + ':' + tgMeetStartTurn_(startRow.next);
+      before = slotWrites; TG_OUTBOX = []; tgOnMeet_(cqd, 's1:40'); tgOnMeet_(cqd, 's1:40:' + firstVersion + ':' + tgMeetStartTurn_(startRow.next));
+      ok('فاز ۴: شروع درمان با کارت قدیمی یا بدون نسخه نمی‌نویسد',
+        slotWrites === before && TG_OUTBOX.length === 2 && TG_OUTBOX.every(function (o) { return /نسخهٔ قبلی/.test(o.text); }));
+      TG_OUTBOX = []; tgOnMeet_({ message: { chat: { id: 7707 } }, from: {} }, 's1' + startTurn);
+      ok('فاز ۴: حساب بی‌اختیار با نسخهٔ صحیح هم شروع درمان را ثبت نمی‌کند',
+        slotWrites === before && TG_OUTBOX.length === 1 && /این حساب/.test(TG_OUTBOX[0].text));
+      TG_OUTBOX = []; tgOnMeet_(cqd, 's2' + startTurn);
+      var deferredUntil = startRow.next;
+      before = slotWrites; tgOnMeet_(cqd, 's2' + startTurn); tgOnMeet_(cqd, 's1' + startTurn);
+      ok('فاز ۴: بازپخش تعویق یا پاسخ دیگر از همان کارت موعد تازه را عوض نمی‌کند',
+        deferredUntil !== '2026-10-10 10:00' && startRow.next === deferredUntil && !startRow.start && slotWrites === before &&
+        TG_OUTBOX.filter(function (o) { return /نسخهٔ قبلی/.test(o.text); }).length === 2);
+
+      var heldSnapshot = Object.assign({}, startRow);
+      var savedTherapist = tgTherChatByName_;
+      tgTherChatByName_ = function () { return '7001'; };
+      TG_OUTBOX = [];
+      try {
+        var askedAt = new Date('2026-10-20T13:00:00+03:30');
+        ok('فاز ۴: برای همان موعد تنها یک کارت تازه ساخته می‌شود',
+          tgMtAskStart_(heldSnapshot, askedAt) === true && tgMtAskStart_(heldSnapshot, askedAt) === false && TG_OUTBOX.length === 1);
+      } finally { tgTherChatByName_ = savedTherapist; }
+      var freshCallback = TG_OUTBOX[0]?.markup?.inline_keyboard?.[2]?.[0]?.callback_data || '';
+      ok('فاز ۴: کارت تازه شامل نسخهٔ رزرو و موعد جاری است و در محدودیت تلگرام جا می‌شود',
+        freshCallback === 'mt:s0:40:' + startBooking + ':' + tgMeetStartTurn_(startRow.next) && freshCallback.length <= 64);
+      TG_OUTBOX = []; tgOnMeet_(cqd, freshCallback.slice(3));
+      before = slotWrites; tgOnMeet_(cqd, freshCallback.slice(3).replace('s0:', 's1:'));
+      ok('فاز ۴: «ادامه نداد» دلیل می‌پرسد و پاسخ دوم نتیجهٔ قطعی را عوض نمی‌کند',
+        startRow.start === 'نه' && !startRow.next && slotWrites === before &&
+        TG_OUTBOX.some(function (o) { return JSON.stringify(o.markup || '').indexOf('mt:sr:40:0:' + startBooking) > -1; }));
 
       /* جابه‌جایی */
       var fut4 = v168Day_(Utilities.formatDate(new Date(), TG_TZ, 'yyyy-MM-dd'), 5);
@@ -2022,7 +2084,7 @@ function tgV1689Tests() {
    ۱) سه تیک ۵ دقیقه‌ای (tgDutyTick، tgCpTick، soTick) یک تریگر شدند: tgTick5. هر اجرای جدا هزینهٔ راه‌اندازی دارد.
    ۲) tgCpTick هر ۱۰ دقیقه (یک در میان در tgTick5).
    ۳) جاروهای v168 در tgWatchdog هر سه ساعت (v16810SweepDue_).
-   ۴) اگر زمان اجرای امروز تا ظهر تهران از ۴۵ دقیقه گذشت، یک پیام کوتاه به یاسر (روزی یک بار).
+   ۴) نخستین عبور ثبت داخلی امروز از ۴۵ دقیقه، از ظهر تهران به بعد، یک هشدار می‌دهد.
    خود سه تابع دست نخوردند: هر کدام قفل، توقف هنگام دیپلوی (ciPaused_ با همان e) و سنجش زمان (tgRunStat_) خودش را دارد.
    ============================================================================ */
 var V16810_TICKS = ['tgDutyTick', 'tgCpTick', 'soTick'];
@@ -2065,8 +2127,9 @@ function tgTick5(e) {
     v16810Prop_('V16810_CP_AT', v16810Now_());
     try { run('tgCpCheck', bgCpCheck_); } catch (x9) { tgErr_('tgTick5 bgCpCheck_', x9); }
   }
-  if (!cpOn && v16810Due_('BG_TH_AT', BG_TH_MIN) && bgOk_('light', 'tgThPush_')) {
-    v16810Prop_('BG_TH_AT', v16810Now_());
+  var rosterAt = v16810Now_();
+  if (!cpOn && bgRosterDue_(rosterAt) && bgOk_('light', 'tgThPush_')) {
+    v16810Prop_('BG_TH_AT', rosterAt);
     try { run('tgThPush_', function () { return tgThPush_(); }); } catch (x10) { tgErr_('tgTick5 tgThPush_', x10); }
   }
   if (v16810Due_('BG_SO_AT', BG_SO_MIN)) {
@@ -2100,18 +2163,23 @@ function v16810TodayMin_(o) {
 function v16810QuotaAlert_() {
   var now = new Date(v16810Now_());
   var h = Number(Utilities.formatDate(now, TG_TZ, 'H')), day = Utilities.formatDate(now, TG_TZ, 'yyyy-MM-dd');
-  if (h >= V16810_ALERT_HOUR + 1 || h < V16810_ALERT_HOUR || v16810Prop_('V16810_AL_DAY') === day) return false;
-  v16810Prop_('V16810_AL_DAY', day);
+  if (h < V16810_ALERT_HOUR || v16810Prop_('V16810_AL_DAY') === day) return false;
   var o = {};
   if (TG_DRY) o = TG_MEM['v16810:rs'] || {};
   else { try { o = JSON.parse(PropertiesService.getScriptProperties().getProperty('RS:' + Utilities.formatDate(now, 'Asia/Tehran', 'yyyy-MM-dd')) || '{}'); } catch (e) { o = {}; } }
   var min = v16810TodayMin_(o);
   if (min <= V16810_ALERT_MIN) return false;
+  var lock = TG_DRY ? null : LockService.getScriptLock();
+  if (lock && !lock.tryLock(0)) return false;
+  try {
+    if (v16810Prop_('V16810_AL_DAY') === day) return false;
+    v16810Prop_('V16810_AL_DAY', day);
+  } finally { if (lock) lock.releaseLock(); }
   var top = Object.keys(o).filter(function (k) { return k !== '_c' && Array.isArray(o[k]); })
     .sort(function (a, b) { return o[b][1] - o[a][1]; }).slice(0, 3)
     .map(function (k) { return k + ' ' + tgFa_((o[k][1] / 60000).toFixed(1)) + ' دقیقه'; });
-  tgSend_(TG_OWNER_CHAT, '⚠️ <b>سهمیهٔ زمان اجرا</b>\nکارهای زمان‌دار امروز تا ظهر ' + tgFa_(min.toFixed(1)) +
-    ' دقیقه اجرا شده‌اند. سقف روزانه ۹۰ دقیقه است و بعد از آن تا فردا هیچ کار زمان‌داری نمی‌رود.\nبیشترین: ' + top.join('، '));
+  tgSend_(TG_OWNER_CHAT, '⚠️ <b>سهمیهٔ زمان اجرا</b>\nثبت داخلی بات برای امروز ' + tgFa_(min.toFixed(1)) +
+    ' دقیقه است. نوع حساب اجراکننده و خطاهای Apps Script را بررسی کنید.\nبیشترین: ' + top.join('، '));
   return true;
 }
 
@@ -2167,6 +2235,11 @@ function tgV16810Tests() {
     TG_MEM['v16810:rs'] = { tgCpTick: [50, 20 * 60000, 0] };
     TG_MEM['v16810:now'] = String(pbTehran_(2026, 10, 4, 12, 5).getTime());
     ok('زیر ۴۵ دقیقه هشدار نمی‌آید', v16810QuotaAlert_() === false);
+    TG_MEM['v16810:rs'] = { tgCpTick: [50, 46 * 60000, 0] };
+    TG_MEM['v16810:now'] = String(pbTehran_(2026, 10, 4, 16, 5).getTime()); TG_OUTBOX = [];
+    ok('عبور از آستانه بعد از ظهر همان روز هشدار می‌دهد', v16810QuotaAlert_() === true &&
+      TG_OUTBOX.length === 1 && /ثبت داخلی/.test(TG_OUTBOX[0].text || ''));
+    ok('بعد از هشدار عصر همان روز تکرار نمی‌شود', v16810QuotaAlert_() === false && TG_OUTBOX.length === 1);
     ok('یک‌بارهٔ تریگرها در اجرای خودکار بعد از انتشار است', CI_ONCE_AUTO.indexOf('tgV16810Ticks') > -1 && CI_ONCE_ALLOW.indexOf('tgV16810Ticks') > -1);
   } catch (e) { fail++; log.push('✗ خطا: ' + e + (e && e.stack ? ' ' + String(e.stack).slice(0, 300) : '')); }
   TG_DRY = keep; TG_MEM = memK; TG_OUTBOX = outK;
@@ -2301,6 +2374,12 @@ var BG_DUTY_SAFE_MIN = 180;  /* بی هیچ نشانه‌ای هم هر ۳ سا�
 var BG_CP_ACTIVE_MIN = 30;   /* tgCpTick وقتی کمپین فعال است */
 var BG_CP_CHECK_MIN = 120;   /* بی کمپین فعال: هر ۲ ساعت فقط وضعیت کمپین‌ها (پنجرهٔ تأخیر رویداد ۶ ساعت است) */
 var BG_TH_MIN = 60;          /* فهرست همکاران به سایت، بی کمپین فعال */
+function bgRosterDue_(now) {
+  /* تلورانس تیک عمومی می‌تواند پیش از موعد رسید، نوبت ساعتی را مصرف کند. */
+  var interval = BG_TH_MIN * 60000;
+  var lastAttempt = Number(v16810Prop_('BG_TH_AT') || 0);
+  return now - lastAttempt >= interval && now - Number(v16810Prop_('TH_PUSH_AT') || 0) >= interval;
+}
 var BG_SO_MIN = 30;          /* صف ارسال سوشال (v170.106: ۱۰ ← ۳۰، سهمیه) */
 var BG_MEMO = null;
 

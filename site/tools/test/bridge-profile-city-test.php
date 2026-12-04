@@ -110,6 +110,13 @@ $vector = request('GET', receipt_query(FIRST), null, '1800000000');
 check($vector->get_header('Tajrobeh-Profile-Signature') ===
     'v1=caa6c0e0a48ddd67a4ccb017641d19ae0b9d2bbb414b142ba35946e11f799309', 'shared signed receipt lookup vector');
 
+$shared = json_decode(file_get_contents(__DIR__ . '/profile-publisher-vectors.json'), true);
+foreach ($shared['vectors'] as $signed_vector) {
+    $prefix = $signed_vector['field'] === 'city' ? 'profile-city.v1' : 'profile-field.v1';
+    $payload = $prefix . "\n" . $signed_vector['method'] . "\n" . $signed_vector['timestamp'] . "\n" . $signed_vector['raw'];
+    check('v1=' . hash_hmac('sha256', $payload, $shared['syntheticKey']) === $signed_vector['signature'], 'shared publisher vector ' . $signed_vector['field'] . $signed_vector['method']);
+}
+
 $first = write_body(FIRST, null, 'Town One', 'Town Two');
 expect_error(run_request(request('POST', $first)), 'bridge_profile_disabled', 404);
 define('TJ_BRIDGE_PROFILE_CITY_ENABLED', true);
@@ -153,4 +160,45 @@ $wpdb = new CityTestDatabase();
 $GLOBALS['post_status'] = 'draft';
 expect_error(run_request(request('POST', $first)), 'bridge_profile_binding_invalid', 403);
 check($wpdb->attempts === 0, 'draft page is outside the publication scope');
+// Independent education contract; city receipts and values remain untouched.
+$GLOBALS['post_status'] = 'publish';
+$wpdb = new CityTestDatabase();
+$wpdb->baseline = '{"city":"Town One","degree":"Degree One","bio":"Existing public biography"}';
+$GLOBALS['route'] = $GLOBALS['routes']['/people/bridge-profile-field'];
+function field_request($method, $input, $prefix = 'profile-field.v1') {
+    $timestamp = (string) time();
+    if ($method === 'GET') $_SERVER['QUERY_STRING'] = $input;
+    return new CityTestRequest($method, $method === 'POST' ? $input : '', $timestamp,
+        'v1=' . hash_hmac('sha256', $prefix . "\n" . $method . "\n" . $timestamp . "\n" . $input, TEST_SECRET));
+}
+function education_body($operation, $revision, $old, $value, $field = 'education') {
+    $body = json_decode(write_body($operation, $revision, $old, $value), true);
+    $body['field'] = $field;
+    return json_encode($body);
+}
+$education = education_body(FIRST, null, 'Degree One', "Degree Two\nUniversity Example");
+expect_error(run_request(field_request('POST', $education)), 'bridge_profile_disabled', 404);
+define('TJ_BRIDGE_PROFILE_FIELD_ENABLED', true);
+define('TJ_BRIDGE_PROFILE_FIELD_SECRET', TEST_SECRET);
+define('TJ_BRIDGE_PROFILE_FIELD_PAGES', array(ACCOUNT => PAGE));
+expect_error(run_request(field_request('POST', $education, 'profile-city.v1')), 'bridge_profile_invalid_signature', 401);
+expect_error(run_request(field_request('POST', education_body(FIRST, null, 'Degree One', 'Value', 'title'))), 'bridge_profile_invalid_request', 400);
+expect_error(run_request(field_request('POST', education_body(FIRST, null, 'Degree One', str_repeat('a', 201)))), 'bridge_profile_invalid_request', 400);
+expect_error(run_request(field_request('POST', education_body(FIRST, null, 'Degree One', '<b>Degree</b>'))), 'bridge_profile_invalid_request', 400);
+$field_published = run_request(field_request('POST', $education));
+check(is_array($field_published) && $field_published['field'] === 'education' && $field_published['revision'] === FIRST, 'education receipt identifies its field');
+check(tjp_data(PAGE)['degree'] === "Degree Two\nUniversity Example" && tjp_data(PAGE)['city'] === 'Town One', 'page overlays education without changing city');
+check(run_request(field_request('POST', $education)) === $field_published && $wpdb->attempts === 1, 'education replay writes once');
+$field_query = receipt_query(FIRST) . '&field=education';
+check(run_request(field_request('GET', $field_query)) === $field_published && $wpdb->attempts === 1, 'education receipt read is write-free');
+expect_error(run_request(field_request('GET', receipt_query(FIRST) . '&field=title')), 'bridge_profile_invalid_request', 400);
+expect_error(run_request(field_request('POST', education_body(FIRST, null, 'Degree One', 'Other Degree'))), 'bridge_profile_operation_conflict', 409);
+expect_error(run_request(field_request('POST', education_body(SECOND, null, "Degree Two\nUniversity Example", 'Other Degree'))), 'bridge_profile_revision_conflict', 409);
+$field_rollback = run_request(field_request('POST', education_body(SECOND, FIRST, "Degree Two\nUniversity Example", 'Degree One')));
+check($field_rollback['previousRevision'] === FIRST && tjp_data(PAGE)['degree'] === 'Degree One', 'education rollback is versioned');
+check(run_request(field_request('GET', $field_query)) === $field_published, 'historical education receipt survives rollback');
+$GLOBALS['route'] = $GLOBALS['routes']['/people/bridge-profile-city'];
+$city_receipt = run_request(request('POST', write_body(FIRST, null, 'Town One', 'Town Two')));
+check(is_array($city_receipt) && !isset($city_receipt['field']), 'legacy city receipt contract unchanged');
+check(tjp_data(PAGE)['degree'] === 'Degree One' && tjp_data(PAGE)['city'] === 'Town Two', 'field revisions and operations are independent');
 echo "OK\n";

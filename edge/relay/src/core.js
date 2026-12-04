@@ -86,6 +86,7 @@ export class Store {
     if (!columns.some(c => c.name === 'target')) {
       this.run("ALTER TABLE q ADD COLUMN target TEXT NOT NULL DEFAULT 'bot'");
     }
+    if (!columns.some(c => c.name === 'accepted_attempt_ms')) this.run('ALTER TABLE q ADD COLUMN accepted_attempt_ms INTEGER');
     if (!columns.some(c => c.name === 'destination_hash')) {
       this.run('ALTER TABLE q ADD COLUMN destination_hash TEXT');
     }
@@ -122,8 +123,8 @@ export class Store {
     return r.length ? r[0] : null;
   }
   ev(kind, n, now) { if (n > 0) this.run('INSERT INTO ev (ts, kind, n) VALUES (?, ?, ?)', now, kind, n); }
-  delivered(h, now) {
-    this.run('UPDATE q SET done = 1, fin = ?, body = \'\' WHERE k = ?', now, h.k);
+  delivered(h, now, attemptMs = null) {
+    this.run('UPDATE q SET done = 1, fin = ?, body = \'\', accepted_attempt_ms = ? WHERE k = ?', now, attemptMs, h.k);
     if (h.tries > 0 || h.held) this.ev('rec', 1, now);
   }
   failed(h, now, r, destinationBackoff) {
@@ -146,7 +147,9 @@ export class Store {
     return n;
   }
   prune(now) {
-    this.run('DELETE FROM q WHERE done > 0 AND recv < ?', now - KEEP_MS);
+    // Queue latency is windowed by completion, so retain late successes for the full metrics window.
+    this.run(`DELETE FROM q WHERE done > 0 AND recv < ?
+      AND (done != 1 OR accepted_attempt_ms IS NULL OR fin <= ?)`, now - KEEP_MS, now - DAY_MS);
     this.run('DELETE FROM ev WHERE ts < ?', now - DAY_MS - 3600 * 1000);
   }
   /* زمان بیدار شدن بعدی؛ null یعنی کاری نمانده */
@@ -166,14 +169,36 @@ export class Store {
   health(now) {
     const p = this.rows('SELECT COUNT(*) AS n, MIN(recv) AS r FROM q WHERE done = 0')[0];
     const since = now - DAY_MS;
+    const latency = this.rows(`
+      WITH samples AS (
+        SELECT target, fin - recv AS elapsed_ms, accepted_attempt_ms AS attempt_ms,
+          MAX(0, fin - recv - accepted_attempt_ms) AS before_attempt_ms
+        FROM q WHERE done = 1 AND fin > ? AND accepted_attempt_ms IS NOT NULL
+      ), ranked AS (
+        SELECT target, elapsed_ms, attempt_ms, before_attempt_ms,
+          COUNT(*) OVER (PARTITION BY target) AS samples,
+          ROW_NUMBER() OVER (PARTITION BY target ORDER BY elapsed_ms) AS elapsed_rank,
+          ROW_NUMBER() OVER (PARTITION BY target ORDER BY attempt_ms) AS attempt_rank,
+          ROW_NUMBER() OVER (PARTITION BY target ORDER BY before_attempt_ms) AS before_attempt_rank
+        FROM samples
+      )
+      SELECT target, MAX(samples) AS samples,
+        MAX(CASE WHEN elapsed_rank = (95 * samples + 99) / 100 THEN elapsed_ms END) AS enqueue_to_ack_p95_ms,
+        MAX(CASE WHEN attempt_rank = (95 * samples + 99) / 100 THEN attempt_ms END) AS accepted_attempt_p95_ms,
+        MAX(CASE WHEN before_attempt_rank = (95 * samples + 99) / 100 THEN before_attempt_ms END)
+          AS before_accepted_attempt_p95_ms
+      FROM ranked GROUP BY target ORDER BY target`, since);
     const sum = (kind) => Number(this.rows('SELECT COALESCE(SUM(n), 0) AS s FROM ev WHERE kind = ? AND ts > ?', kind, since)[0].s);
     return {
       pending: Number(p.n),
+      inbound_latency_24h: latency,
       oldest_age_s: p.n ? Math.max(0, Math.floor((now - p.r) / 1000)) : 0,
       recovered_24h: sum('rec'),
       failed_24h: sum('fail'),
       gas_receipt_missing_24h: sum('gas-receipt-missing'),
       destination_mismatch_24h: sum('destination-mismatch'),
+      uncertain_pending: Number(this.rows('SELECT COUNT(*) AS n FROM q WHERE done = 0 AND unc = 1')[0].n),
+      last_error: this.meta('last_err') || null,
       paused: this.paused(),
     };
   }
@@ -194,12 +219,13 @@ export async function drain(store, forward, now = Date.now, conc = 4) {
   for (const chat of store.chats()) queueHead(chat);
 
   const send = async (head, state, probe) => {
+    const started = now();
     let result;
     try { result = await forward(head); }
     catch { result = { ok: false, code: 0, err: 'destination unavailable', unc: true }; }
     const time = now();
     if (result.ok) {
-      store.delivered(head, time); res.sent++;
+      store.delivered(head, time, Math.max(0, time - started)); res.sent++;
       if (probe) {
         state.fails = 0;
         state.until = 0;
@@ -238,13 +264,14 @@ export async function drain(store, forward, now = Date.now, conc = 4) {
 }
 
 /* فرستادن یک آپدیت به اپس‌اسکریپت با رمز ?t= (همان TG_HOOK_SECRET بات). پاسخ موفق یا نشانی خروجی Content Service نشانهٔ رسیدن درخواست است.
-   rt: شمار تلاش‌های قبلی · unc=1: تلاش قبلی با مهلت یا خطای شبکه تمام شد و شاید بات آن را پردازش کرده باشد. */
+   tj_retry: شمار تلاش‌های قبلی · tj_uncertain=1: تلاش قبلی نتیجهٔ نامعلوم دارد.
+   Google rejects the query parameter rt with HTTP 400 before Apps Script runs. */
 export async function forward(url, secret, item, fetchFn = fetch, timeoutMs = 25000, requireReceipt = false) {
   if (!url || !secret) return { ok: false, code: 0, err: 'no-config', unc: false };
   const u = new URL(url);
   u.searchParams.set('t', secret);
-  if (item.tries) u.searchParams.set('rt', String(item.tries));
-  if (item.unc) u.searchParams.set('unc', '1');
+  if (item.tries) u.searchParams.set('tj_retry', String(item.tries));
+  if (item.unc) u.searchParams.set('tj_uncertain', '1');
   const telegramId = requireReceipt && /^tg:\d+$/.test(item.k || '') ? Number(item.k.slice(3)) : null;
   const receipt = telegramId === null ? null : { updateId: telegramId, nonce: crypto.randomUUID() };
   if (receipt) u.searchParams.set('relay_receipt', receipt.nonce);

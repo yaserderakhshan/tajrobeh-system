@@ -86,14 +86,14 @@
 ## ۶. خودکار از کد
 
 <!-- AUTO:START (node .github/scripts/bot-map.mjs) -->
-نسخهٔ کد: `v170.157`
+نسخهٔ کد: `v170.191`
 
 ### فایل‌ها (به ترتیب اجرا)
 
 | فایل | خط | تابع |
 |---|---|---|
 | `Code.gs` | ۳۹۸ | ۳۱ |
-| `telegram.gs` | ۳۸۹۳۵ | ۲۰۸۹ |
+| `telegram.gs` | ۳۹۱۶۴ | ۲۰۹۹ |
 | `building.gs` | ۲۰۵۰ | ۱۶۹ |
 | `social.gs` | ۴۸۹ | ۳۳ |
 | `partners.gs` | ۱۹۱۹ | ۱۶۱ |
@@ -108,7 +108,7 @@
 | `gemini_setup.gs` | ۵۷۹ | ۴۰ |
 | `mig.gs` | ۴۲۲ | ۲۵ |
 | `publish.gs` | ۱۸۳۵ | ۱۳۳ |
-| `v168.gs` | ۲۵۸۸ | ۱۵۷ |
+| `v168.gs` | ۲۶۶۷ | ۱۵۸ |
 | `wppage.gs` | ۱۹۳ | ۱۵ |
 | `cover.gs` | ۳۸۷ | ۲۷ |
 | `magseo.gs` | ۶۱۶ | ۴۴ |
@@ -121,13 +121,13 @@
 | `leadmodel.gs` | ۸۲۱ | ۴۴ |
 | `comments.gs` | ۱۰۸۰ | ۶۸ |
 | `dq.gs` | ۶۰۳ | ۴۹ |
-| `cfg.gs` | ۲۲۲ | ۱۴ |
+| `cfg.gs` | ۲۲۵ | ۱۴ |
 | `ops.gs` | ۱۱۳۱ | ۱۰۰ |
 | `social_ig.gs` | ۳۲۹ | ۱۴ |
 | `v17013.gs` | ۵۵۷ | ۴۰ |
 | `ebi.gs` | ۱۱۱۹ | ۸۲ |
-| `ci.gs` | ۵۴۵ | ۳۱ |
-| `sitesec.gs` | ۲۷۱ | ۲۰ |
+| `ci.gs` | ۵۵۲ | ۳۱ |
+| `sitesec.gs` | ۲۷۴ | ۲۰ |
 | `sec.gs` | ۱۰۷ | ۱ |
 | `version.gs` | ۸ | ۰ |
 | `sitepub.gs` | ۲۳۲ | ۱۵ |
@@ -153,12 +153,12 @@
 | `uptime.gs` | ۱۷۲ | ۱۲ |
 | `agents.gs` | ۲۶۸ | ۲۰ |
 | `evlite.gs` | ۶۹۶ | ۶۰ |
-| `ws.gs` | ۱۱۱۵ | ۷۵ |
-| `brschool.gs` | ۱۰۸ | ۱۰ |
+| `ws.gs` | ۱۱۱۷ | ۷۵ |
+| `brschool.gs` | ۱۹۱ | ۲۳ |
 | `poll.gs` | ۹۹ | ۱۱ |
 | `card.gs` | ۸۴ | ۷ |
 | `biz.gs` | ۱۰۹ | ۱۲ |
-| `prq.gs` | ۴۳۶ | ۲۷ |
+| `prq.gs` | ۶۰۱ | ۴۶ |
 | `hubro.gs` | ۹۲ | ۲۶ |
 
 ### کارهای زمان‌دار

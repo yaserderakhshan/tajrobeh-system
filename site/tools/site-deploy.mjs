@@ -7,6 +7,8 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { faDigits, fail, hash, loadEnv, phpJson, log, maskSecrets, output, readJson, report, sleep, summary, unmaskFrom, warn, wpClient } from './site-lib.mjs';
+import { snippetBaseline } from './deploy-baseline.mjs';
+import { BAD_RENDER, redirectMatches } from './health-policy.mjs';
 
 loadEnv();
 const MODE = process.argv[2] || 'plan';
@@ -42,7 +44,10 @@ function changes() {
       if (m[1] === 'ops-bridge.php') { say('- پل tj-ops از خودش منتشر نمی‌شود (نصب و تغییرش دستی در WPCode)'); continue; }
       const nw = at(AFTER, f);
       if (nw === null) { say(`- اسنیپت ${ent.id}: فایل حذف شده؛ برای خاموش کردن active=false بگذار`); continue; }
-      items.push({ kind: Number.isInteger(ent.id) ? 'snippet' : 'snippet-new', id: ent.id, ent, file: f, old: at(BEFORE, f), new: nw });
+      const repository = at(BEFORE, f);
+      const baseline = snippetBaseline({ entry: ent, repository, file: f, before: BEFORE, git });
+      if (ent.reviewedBaseline) say(`- اسنیپت ${ent.id}: مبنای زندهٔ بازبینی‌شده از ${ent.reviewedBaseline.revision.slice(0, 7)}؛ کنترل تطابق زنده برقرار است`);
+      items.push({ kind: Number.isInteger(ent.id) ? 'snippet' : 'snippet-new', id: ent.id, ent, file: f, old: baseline, new: nw });
     } else if (f === 'site/css/global-styles.css') {
       items.push({ kind: 'css', id: 'global', file: f, old: at(BEFORE, f), new: at(AFTER, f) });
     } else if ((m = f.match(/^site\/(templates|template-parts)\/([^/]+)\.html$/))) {
@@ -133,7 +138,7 @@ async function stagePage(it) {
 }
 
 // ---------- تست دود ----------
-const BAD = /There has been a critical error|Fatal error|Parse error|Warning<\/b>:|wp-die-message|&#038;&#038;/i; // آخری: && جاوااسکریپت که wptexturize خرابش کرده
+const BAD = BAD_RENDER;
 const KEY = ['/', '/get-therapy/', '/persian-therapy/', '/school/', '/mag/', '/contact-us/'];
 const LEAD = { '/get-therapy/': 7, '/persian-therapy/': 5, '/contact-us/': 10, '/school/': 6 };
 async function probe(u) {
@@ -158,7 +163,7 @@ async function smoke(urls, base, { full = true } = {}) {
     for (const e of readJson(process.env.REDIRECTS_FILE || join(process.cwd(), 'site/redirects.json'), [])) {
       const r = await wp.get(e.from, { authed: false, retries: 2, timeout: 20000 });
       const loc = r.headers.get('location') || '';
-      if (!((r.status === e.code || (e.code === 301 && r.status === 308)) && (e.prefix ? loc.startsWith(e.to) : loc === e.to))) errs.push(`ریدایرکت ${e.from.replace(B, '')}: ${r.status} ← ${loc.replace(B, '') || '-'}`);
+      if (!redirectMatches(r.status, loc, e)) errs.push(`ریدایرکت ${e.from.replace(B, '')}: ${r.status} ← ${loc.replace(B, '') || '-'}`);
     }
     // سرعت: میانهٔ سه بار TTFB خانه
     const t = []; for (let i = 0; i < 3; i++) t.push((await probe('/')).ms);

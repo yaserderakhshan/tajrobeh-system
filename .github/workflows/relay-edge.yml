@@ -22,6 +22,10 @@ on:
         description: 'بعد از انتشار، setWebhook تلگرام با secret_token تازه (TELEGRAM_TOKEN لازم است)'
         type: boolean
         default: false
+      health_only:
+        description: 'فقط خواندن سلامت صف مقصد، بدون انتشار یا تغییر تنظیمات'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,7 +66,15 @@ jobs:
         env:
           TG: ${{ secrets.RELAY_TG_SECRET }}
           BOT: ${{ secrets.BOT_EXEC_URL }}
+          HEALTH_ONLY: ${{ inputs.health_only }}
         run: |
+          if [ "$HEALTH_ONLY" = true ]; then
+            if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$TG" ]; then
+              echo '::error::تنظیمات لازم برای خواندن سلامت رله موجود نیست.'; exit 1
+            fi
+            echo 'go=1' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::warning::CLOUDFLARE_API_TOKEN یا CLOUDFLARE_ACCOUNT_ID در Secrets نیست؛ رله منتشر نشد."
             echo "go=0" >> "$GITHUB_OUTPUT"
@@ -71,7 +83,7 @@ jobs:
             echo "go=0" >> "$GITHUB_OUTPUT"
           else echo "go=1" >> "$GITHUB_OUTPUT"; fi
       - name: رمزهای ورکر، پیش از کد تازه
-        if: steps.gate.outputs.go == '1'
+        if: steps.gate.outputs.go == '1' && !inputs.health_only
         working-directory: edge/relay
         env:
           RELAY_TG_SECRET: ${{ secrets.RELAY_TG_SECRET }}
@@ -114,7 +126,7 @@ jobs:
             fi
           done
       - name: انتشار ورکر
-        if: steps.gate.outputs.go == '1'
+        if: steps.gate.outputs.go == '1' && !inputs.health_only
         working-directory: edge/relay
         run: npx -y $WRANGLER deploy
       - name: نشانی و سلامت رله
@@ -122,20 +134,44 @@ jobs:
         id: url
         env:
           TG: ${{ secrets.RELAY_TG_SECRET }}
+          OUTBOUND_HEALTH_KEY: ${{ secrets.RELAY_OUTBOUND_KEY }}
         run: |
           SUB=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -r '.result.subdomain')
           URL="https://tajrobeh-relay.$SUB.workers.dev"
           for i in 1 2 3 4 5 6; do
             H=$(curl -fsS -H "x-telegram-bot-api-secret-token: $TG" "$URL/health" || true)
             if echo "$H" | jq -e '.pending != null' >/dev/null 2>&1; then
+              echo "$H" | jq '{pending, oldest_age_s, recovered_24h, failed_24h, paused, uncertain_pending, gas_receipt_missing_24h, destination_mismatch_24h, last_error}'
               echo "$H" | jq -r '"- رله: در انتظار \(.pending) · قدیمی‌ترین \(.oldest_age_s) ثانیه · برگشته ۲۴ساعته \(.recovered_24h) · ناموفق ۲۴ساعته \(.failed_24h) · توقف \(.paused)"' >> "$GITHUB_STEP_SUMMARY"
+              echo "$H" | jq -r '
+                [(.inbound_latency_24h // [])[]
+                  | select(.target == "bot" or .target == "bridge")
+                  | select([.samples, .enqueue_to_ack_p95_ms, .accepted_attempt_p95_ms] | all(type == "number"))]
+                | if length == 0 then "- دریافت رله: نمونهٔ تأخیر موجود نیست" else
+                    .[] | "- دریافت رله (\(.target)): \(.samples) نمونه · P95 تا پذیرش مقصد \(.enqueue_to_ack_p95_ms) ms · P95 تلاش موفق \(.accepted_attempt_p95_ms) ms"
+                    + (if (.before_accepted_attempt_p95_ms | type) == "number" then
+                         " · P95 پیش از تلاش موفق \(.before_accepted_attempt_p95_ms) ms" else "" end)
+                  end
+              ' | tee -a "$GITHUB_STEP_SUMMARY"
+              if [ -n "$OUTBOUND_HEALTH_KEY" ]; then
+                if outbound=$(curl -fsS --max-time 8 -H "Authorization: Bearer $OUTBOUND_HEALTH_KEY" "$URL/outbound/health"); then
+                  echo "$outbound" | jq -r '
+                    if ([.accepted_attempt_samples_24h, .accepted_attempt_p95_ms_24h] | all(type == "number"))
+                      and .accepted_attempt_samples_24h > 0 then
+                      "- خروجی تلگرام: \(.accepted_attempt_samples_24h) نمونه · P95 پذیرش API \(.accepted_attempt_p95_ms_24h) ms"
+                    else "- خروجی تلگرام: نمونهٔ تأخیر موجود نیست" end
+                  ' | tee -a "$GITHUB_STEP_SUMMARY"
+                else
+                  echo '- سلامت خروجی تلگرام در دسترس نبود.' | tee -a "$GITHUB_STEP_SUMMARY"
+                fi
+              fi
               exit 0
             fi
             sleep 5
           done
           echo "::error::/health رله جواب نداد"; exit 1
       - name: setWebhook با secret_token تازه (فقط اجرای دستی)
-        if: steps.gate.outputs.go == '1' && github.event_name == 'workflow_dispatch' && inputs.set_webhook
+        if: steps.gate.outputs.go == '1' && github.event_name == 'workflow_dispatch' && inputs.set_webhook && !inputs.health_only
         env:
           TG: ${{ secrets.RELAY_TG_SECRET }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
@@ -170,10 +206,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: استقرار رلهٔ مستقل پایلوت
-        working-directory: edge/relay
+      - name: کنترل تنظیم اجرای پایلوت
         env:
           SET_WEBHOOK: ${{ inputs.set_webhook }}
+        run: |
+          set -euo pipefail
+          if [ "$SET_WEBHOOK" = true ]; then
+            echo '::error::The pilot job never changes a Telegram webhook.'
+            exit 1
+          fi
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo '::error::The telegram-pilot environment lacks Cloudflare credentials.'
+            exit 1
+          fi
+      - name: استقرار رلهٔ مستقل پایلوت
+        if: ${{ !inputs.health_only }}
+        working-directory: edge/relay
+        env:
           PILOT_RELAY_TG_SECRET: ${{ secrets.PILOT_RELAY_TG_SECRET }}
           PILOT_BOT_EXEC_URL: ${{ secrets.PILOT_BOT_EXEC_URL }}
           PILOT_BRIDGE_LINK_ENDPOINT: ${{ secrets.PILOT_BRIDGE_LINK_ENDPOINT }}
@@ -189,14 +238,6 @@ jobs:
           PILOT_MINI_APP_BOT_USERNAME: ${{ vars.PILOT_MINI_APP_BOT_USERNAME }}
         run: |
           set -euo pipefail
-          if [ "$SET_WEBHOOK" = true ]; then
-            echo '::error::The pilot job never changes a Telegram webhook.'
-            exit 1
-          fi
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo '::error::The telegram-pilot environment lacks Cloudflare credentials.'
-            exit 1
-          fi
           file=$(mktemp)
           trap 'rm -f "$file"' EXIT
           node scripts/pilot-bindings.mjs "$file"

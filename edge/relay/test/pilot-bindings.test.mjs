@@ -56,3 +56,22 @@ test('pilot Mini App uses only its test Apps Script and bot for client actions',
   assert.ok(!html.includes('https://t.me/tajrobehlife_bot'));
   assert.equal(pilotBindings(pilot).MINI_APP_ENABLED, '0');
 });
+
+test('a relay-only pilot cannot forward updates to the live Apps Script deployment', () => {
+  const template = readFileSync(new URL('../../../site/pages/503886-app.html', import.meta.url), 'utf8');
+  const liveExec = template.match(/var API = '(https:[^']+)';/)[1];
+  assert.throws(() => pilotBindings({ ...pilot, PILOT_BOT_EXEC_URL: liveExec }), /separate Apps Script/);
+  assert.throws(() => pilotBindings({ ...pilot, PILOT_BOT_EXEC_URL: 'https://other.example.test/exec' }), /separate Apps Script/);
+  assert.equal(pilotBindings(pilot).BOT_EXEC_URL, pilot.PILOT_BOT_EXEC_URL);
+});
+
+test('pilot health-only gates every worker mutation and retains its separate health step', () => {
+  const workflow = readFileSync(new URL('../../../.github/workflows/relay-edge.yml', import.meta.url), 'utf8');
+  const pilotJob = workflow.split('\n  deploy-pilot:\n')[1];
+  const [beforeDeploy, afterDeploy] = pilotJob.split('- name: استقرار رلهٔ مستقل پایلوت');
+  const [deploy, health] = afterDeploy.split('- name: بررسی سلامت صف آزمایشی');
+  assert.match(beforeDeploy, /SET_WEBHOOK.*inputs\.set_webhook/);
+  assert.match(deploy, /if:.*!inputs\.health_only/);
+  assert.doesNotMatch(beforeDeploy + health, /deploy --env|secret bulk|secret delete/);
+  assert.match(health, /\/health/);
+});
