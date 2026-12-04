@@ -64,3 +64,36 @@ test('actual Mini App response dispatcher navigates inside the WebApp without re
   if(!pilot){const url=new URL(navigation[0]);assert.equal(url.searchParams.get('returnTo'),'/wallet/paypal');assert.equal(url.searchParams.has('tgWebAppData'),false);}
  }
 });
+
+test('payment home offers the wallet without looking up an empty tether invoice and preserves invoice links', () => {
+  const {c}=gas();
+  const call = (code) => JSON.parse(c.tgApiRoute_({api:'pay.open',code}).getContent());
+  assert.equal(call('').ok,false);
+  c.tgApiGuard_=()=>null;
+  const invoices=[];
+  c.tgApiT_=(_p,_role,text)=>{invoices.push(text);return {ok:true,out:['synthetic invoice']};};
+  assert.deepEqual(call(' '),{ok:true,walletMiniAppUrl:root+'%2Fwallet'});
+  assert.deepEqual(invoices,[]);
+  assert.deepEqual(call(' P17 '),{ok:true,out:['synthetic invoice']});
+  assert.deepEqual(invoices,['/start pay_P17']);
+});
+
+test('the WebView payment form opens the authenticated wallet only on click and submits only an explicit invoice',()=>{
+  const createElement = tag => ({tag,children:[],appendChild(child){this.children.push(child);}});
+  const ctx=vm.createContext({document:{createElement}});vm.runInContext(source,ctx);
+  const destination=root+'%2Fwallet';
+  const host=createElement('div'),navigation=[],codes=[];
+  ctx.paymentHome(host,{walletMiniAppUrl:destination},'synthetic session',false,url=>navigation.push(url),code=>codes.push(code));
+  assert.deepEqual(navigation,[]);
+  const [wallet,form]=host.children;
+  assert.equal(wallet.textContent,'بازکردن کیف پول');wallet.onclick();
+  const url = new URL(navigation[0]);
+  assert.equal(url.searchParams.get('returnTo'),'/wallet');assert.equal(url.searchParams.has('tgWebAppData'),false);
+  assert.equal(new URLSearchParams(url.hash.slice(1)).get('tgWebAppData'),'synthetic session');
+  const input=form.children[0].children[0];input.value='  ';form.onsubmit({preventDefault(){}});
+  assert.deepEqual(codes,[]);input.value=' P17 ';form.onsubmit({preventDefault(){}});assert.deepEqual(codes,['P17']);
+  for(const [target,session,pilot] of [[destination,'',false],[destination,'synthetic',true],[destination+'&userId=1','synthetic',false],['https://other.example.test','synthetic',false]]) {
+    const closed=createElement('div');ctx.paymentHome(closed,{walletMiniAppUrl:target},session,pilot,()=>assert.fail('forbidden destination'),()=>{});
+    assert.deepEqual(closed.children.map(x=>x.tag),['form']);
+  }
+});

@@ -8082,7 +8082,17 @@ function tgApiRoute_(p) {
     else if (api === 'client.act') out = tgApiGuard_(p, 'مراجع') || tgApiC_(p, 'مراجع', TG_API_CB_CLIENT);
     else if (api === 'client.say') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', p.text);
     else if (api === 'paypal.open') out = tgApiGuard_(p, 'مراجع') || ppEntryApi_(p);
-    else if (api === 'pay.open') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', '/start pay_' + String(p.code || ''));
+    else if (api === 'pay.open') {
+      out = tgApiGuard_(p, 'مراجع');
+      if (!out) {
+        var invoiceCode = String(p.code || '').trim();
+        if (invoiceCode) out = tgApiT_(p, 'مراجع', '/start pay_' + invoiceCode);
+        else {
+          var walletEntry = brScopedUrl_('https://bridge.tajrobeh.life/auth/telegram/mini-app');
+          out = { ok: true, walletMiniAppUrl: walletEntry ? walletEntry + '?returnTo=%2Fwallet' : '' };
+        }
+      }
+    }
     else if (api === 'pay.act') out = tgApiGuard_(p, 'مراجع') || tgApiC_(p, 'مراجع', ['py:']);
     /* ---------- درمانگر ---------- */
     else if (api === 'ther.menu') out = tgApiGuard_(p, 'درمانگر') || tgApiT_(p, 'درمانگر', 'منوی درمانگر');
@@ -29259,7 +29269,7 @@ var TG_CAP = [
 { key: 'client_act', page: 'client', label: 'دکمه‌های مسیر مراجع', roles: ['مراجع'], bot: true, api: 'client.act', app: true },
 { key: 'client_say', page: 'client', label: 'پاسخ متنی مراجع', roles: ['مراجع'], bot: true, api: 'client.say', app: true },
 { key: 'paypal_open', page: 'pay', label: 'پی‌پال', roles: ['مراجع'], bot: true, api: 'paypal.open', app: true },
-{ key: 'pay_open', page: 'pay', label: 'پرداخت و فاکتور تتر', roles: ['مراجع'], bot: true, api: 'pay.open', app: true },
+{ key: 'pay_open', page: 'pay', label: 'کیف پول و فاکتور', roles: ['مراجع'], bot: true, api: 'pay.open', app: true },
 { key: 'pay_act', page: 'pay', label: 'دکمه‌های فاکتور و تراکنش', roles: ['مراجع'], bot: true, api: 'pay.act', app: true },
 
 /* ---------- درمانگر ---------- */

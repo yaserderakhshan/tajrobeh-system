@@ -754,6 +754,29 @@ body:has(#tjapp) .wp-site-blocks, body:has(#tjapp) main, body:has(#tjapp) .entry
     var destination = 'https://bridge.tajrobeh.life/auth/telegram/mini-app?returnTo=' + encodeURIComponent(target) + '#tgWebAppData=' + encodeURIComponent(initData);
     replace(destination);
   }
+
+  function paymentHome(host, response, initData, pilot, replace, openInvoice) {
+    var expected = 'https://bridge.tajrobeh.life/auth/telegram/mini-app?returnTo=%2Fwallet';
+    host.innerHTML = '';
+    if (!pilot && response.walletMiniAppUrl === expected && typeof initData === 'string' && initData.length > 0 && initData.length <= 16384) {
+      var wallet = document.createElement('button');
+      wallet.type = 'button'; wallet.className = 'ib wide'; wallet.textContent = 'بازکردن کیف پول';
+      wallet.onclick = function () { replace(expected + '#tgWebAppData=' + encodeURIComponent(initData)); };
+      host.appendChild(wallet);
+    }
+    var form = document.createElement('form');
+    var label = document.createElement('label'); label.textContent = 'کد فاکتور';
+    var input = document.createElement('input'); input.type = 'text'; input.dir = 'ltr'; input.required = true;
+    label.appendChild(input); form.appendChild(label);
+    var open = document.createElement('button'); open.type = 'submit'; open.className = 'ib'; open.textContent = 'نمایش فاکتور';
+    form.appendChild(open);
+    form.onsubmit = function (event) {
+      event.preventDefault();
+      var code = input.value.trim();
+      if (code) openInvoice(code);
+    };
+    host.appendChild(form);
+  }
   /* tj:paypal-entry:end */
 
   /* ─────────── کش کوتاه بخش‌ها ───────────
@@ -838,6 +861,11 @@ body:has(#tjapp) .wp-site-blocks, body:has(#tjapp) main, body:has(#tjapp) .entry
       if (!clear()) return;
       if (!r) return flash(host, null);
       if (!r.ok) return flash(host, r);
+      if (api === 'pay.open' && typeof r.walletMiniAppUrl === 'string') {
+        paymentHome(host, r, TG && TG.initData, typeof PILOT_MINI_APP !== 'undefined' && Boolean(PILOT_MINI_APP),
+          function (url) { location.replace(url); }, function (code) { run('pay.open', { code: code }); });
+        return;
+      }
       if (api === 'paypal.open') {
         var signedData = ''; if (TG) signedData = TG.initData;
         var pilotMode = false; if (typeof PILOT_MINI_APP !== 'undefined') pilotMode = Boolean(PILOT_MINI_APP);
