@@ -193,6 +193,114 @@ function tgRelayHealth_(hookUrl) {
 /* ─────────────────────────── آزمون ─────────────────────────── */
 try { TG_SUITES.push(['پیوند با پل: رونوشت، صف مشترک و پشتیبان v170.109', 'brTests']); } catch (eSu) {}
 
+/* پیش‌ثبت‌نام دورهٔ بعد. این قرارداد آزمایشی فقط از مقصد غیرتولید استفاده می‌کند. */
+function brSchoolInterestId_(value) {
+  return typeof value === 'string' && value !== '00000000-0000-0000-0000-000000000000' &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+}
+function brSchoolInterestAvailability_(slug) {
+  var origin = brPilotOrigin_();
+  if (!origin || typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(slug)) return null;
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/public/school/course-funnels/' + slug + '/availability', {
+      method: 'get', followRedirects: false, muteHttpExceptions: true
+    });
+    if (response.getResponseCode() !== 200) return null;
+    var state = JSON.parse(response.getContentText());
+    if (!state || state.slug !== slug || state.canRegister !== false ||
+        !brSchoolInterestId_(state.campaignId) || !brSchoolInterestId_(state.nextInterestId)) return null;
+    return { slug: slug, campaignId: state.campaignId, nextInterestId: state.nextInterestId };
+  } catch (e) { return null; }
+}
+function brSchoolInterestRecord_(chat, expected, actionId, replay) {
+  var origin = brPilotOrigin_(), secret = brHandoffSecret_();
+  chat = String(chat);
+  if (!origin || !secret || !/^[1-9][0-9]{0,15}$/.test(chat) || !brSchoolInterestId_(actionId) ||
+      !expected || typeof expected.slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(expected.slug) ||
+      !brSchoolInterestId_(expected.campaignId) || !brSchoolInterestId_(expected.nextInterestId)) {
+    return { state: 'unavailable' };
+  }
+  if (!replay) {
+    var current = brSchoolInterestAvailability_(expected.slug);
+    if (!current || current.campaignId !== expected.campaignId || current.nextInterestId !== expected.nextInterestId) {
+      return { state: 'unavailable' };
+    }
+  }
+  // Bridge resolves a recorded action before checking the current destination. Recover that receipt after remapping.
+  var body = JSON.stringify({ slug: expected.slug, chatId: chat, actionId: actionId,
+    requestId: Utilities.getUuid(), nextInterestId: expected.nextInterestId });
+  var ts = String(Math.floor(Date.now() / 1000));
+  try {
+    var response = UrlFetchApp.fetch(origin + '/api/v2/school/bot/course-funnel-next-interest', {
+      method: 'post', contentType: 'application/json', payload: body, followRedirects: false, muteHttpExceptions: true,
+      headers: { 'Tajrobeh-Timestamp': ts,
+        'Tajrobeh-Signature': brSign_('school-bot-course-funnel-next-interest.v1:' + ts + ':' + body, secret) }
+    });
+    if (response.getResponseCode() === 200) {
+      var receipt = JSON.parse(response.getContentText());
+      if (receipt && receipt.actionId === actionId && receipt.channel === 'Telegram' &&
+          receipt.closedCampaignId === expected.campaignId && receipt.nextInterestId === expected.nextInterestId &&
+          brSchoolInterestId_(receipt.interestId) && typeof receipt.capturedAtUtc === 'string' &&
+          !isNaN(Date.parse(receipt.capturedAtUtc))) return { state: 'recorded', receipt: receipt };
+    }
+  } catch (e) {}
+  return { state: 'unconfirmed' };
+}
+
+function brSchoolInterestPilot_(message, actor, slug) {
+  if (!message || !message.chat || message.chat.type !== 'private' || !actor ||
+      actor.is_bot || String(actor.id) !== String(message.chat.id) || !brPilotOrigin_() ||
+      !slug || slug !== String(cfg_('BRIDGE_SCHOOL_INTEREST_QA_SLUG', ''))) return false;
+  var chats = cfg_('BRIDGE_SCHOOL_INTEREST_QA_CHATS', []);
+  try { if (typeof chats === 'string') chats = JSON.parse(chats); } catch (e) { return false; }
+  return Array.isArray(chats) && chats.indexOf(String(actor.id)) !== -1;
+}
+
+function brSchoolInterestStart_(message) {
+  var command = /^\/start(?:@\w+)?\s+schnext-([a-z0-9][a-z0-9-]{0,31})$/.exec(String(message.text || '').trim());
+  if (!command) return false;
+  if (!brSchoolInterestPilot_(message, message.from, command[1])) return true;
+  var chat = message.chat.id, available = brSchoolInterestAvailability_(command[1]);
+  if (!available) {
+    tgSend_(chat, 'پیش‌ثبت‌نام دورهٔ بعد در دسترس نیست.');
+    return true;
+  }
+  var actionId = Utilities.getUuid();
+  tgSetVal_('nxi:', chat, JSON.stringify({ actionId: actionId, origin: brPilotOrigin_(), expected: available }));
+  tgSend_(chat, 'ثبت‌نام حلقهٔ اول بسته است. برای دریافت خبر دورهٔ بعد، درخواستتان را ثبت کنید.', {
+    inline_keyboard: [[{ text: 'پیش‌ثبت‌نام دورهٔ بعد', callback_data: 'nxi:' + actionId }]]
+  });
+  return true;
+}
+
+function brSchoolInterestCallback_(query) {
+  var data = String(query.data || '');
+  if (data.indexOf('nxi:') !== 0) return false;
+  var message = query.message, slug = String(cfg_('BRIDGE_SCHOOL_INTEREST_QA_SLUG', ''));
+  if (!message || message.date === 0 || !message.chat ||
+      !brSchoolInterestPilot_(message, query.from, slug)) return true;
+  var chat = message.chat.id, actionId = data.slice(4), pending;
+  try { pending = JSON.parse(tgGetVal_('nxi:', chat)); } catch (e) {}
+  if (!pending || pending.actionId !== actionId || pending.origin !== brPilotOrigin_() ||
+      !pending.expected || pending.expected.slug !== slug) {
+    tgSend_(chat, 'این دکمه منقضی شده. پیوند پیش‌ثبت‌نام را دوباره باز کنید.');
+    return true;
+  }
+  var result = brSchoolInterestRecord_(chat, pending.expected, actionId, pending.replay === true);
+  if (!pending.replay && result.state !== 'unavailable') {
+    pending.replay = true;
+    tgSetVal_('nxi:', chat, JSON.stringify(pending));
+  }
+  if (result.state === 'recorded') {
+    tgSend_(chat, 'درخواست دورهٔ بعد ثبت شد.\nکد پیگیری ' + result.receipt.interestId);
+  } else if (result.state === 'unavailable') {
+    tgSend_(chat, 'پیش‌ثبت‌نام دورهٔ بعد در دسترس نیست.');
+  } else {
+    tgSend_(chat, 'ثبت درخواست هنوز تأیید نشده. برای بررسی دوباره همان دکمه را بزنید.');
+  }
+  return true;
+}
+
 /** v170.114 (E55): امضای قرارداد پل: «v1=» و هگز کوچک HMAC-SHA256 با راز handoff */
 /* v170.126 (E17/E18، ریشهٔ ۴۰۱ همهٔ بدنه‌های فارسی): بدون charset اپس‌اسکریپت نویسهٔ غیر ASCII را UTF-8 امضا نمی‌کند و پل UTF-8 امضا می‌کند (PublicLeadSignature.Compute). کلید هم UTF-8 */
 function brSign_(text, sec) { return 'v1=' + brHex_(Utilities.computeHmacSha256Signature(text, sec, Utilities.Charset.UTF_8)); }

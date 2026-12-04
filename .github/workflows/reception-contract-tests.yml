@@ -8,6 +8,8 @@ on:
       - 'bot/prq.gs'
       - 'bot/brschool.gs'
       - '.github/scripts/school-calendar.test.mjs'
+      - '.github/scripts/school-next-interest.test.mjs'
+      - 'bot/bridge.gs'
       - '.github/scripts/profile-education*.test.mjs'
       - '.github/scripts/profile-photo-receipt.test.mjs'
       - 'site/tools/test/profile-photo-receipt.php'
@@ -44,7 +46,7 @@ jobs:
         with:
           node-version: 20
       - name: Reception event, journal and reminder fixtures
-        run: node --test scripts/reception/*.test.mjs .github/scripts/profile-education*.test.mjs .github/scripts/school-calendar.test.mjs
+        run: node --test scripts/reception/*.test.mjs .github/scripts/profile-education*.test.mjs .github/scripts/school-calendar.test.mjs .github/scripts/school-next-interest.test.mjs
       - name: Versioned WordPress publisher receipt fixtures
         run: |
           php --version
