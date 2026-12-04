@@ -8082,17 +8082,7 @@ function tgApiRoute_(p) {
     else if (api === 'client.act') out = tgApiGuard_(p, 'مراجع') || tgApiC_(p, 'مراجع', TG_API_CB_CLIENT);
     else if (api === 'client.say') out = tgApiGuard_(p, 'مراجع') || tgApiT_(p, 'مراجع', p.text);
     else if (api === 'paypal.open') out = tgApiGuard_(p, 'مراجع') || ppEntryApi_(p);
-    else if (api === 'pay.open') {
-      out = tgApiGuard_(p, 'مراجع');
-      if (!out) {
-        var invoiceCode = String(p.code || '').trim();
-        if (invoiceCode) out = tgApiT_(p, 'مراجع', '/start pay_' + invoiceCode);
-        else {
-          var walletEntry = brScopedUrl_('https://bridge.tajrobeh.life/auth/telegram/mini-app');
-          out = { ok: true, walletMiniAppUrl: walletEntry ? walletEntry + '?returnTo=%2Fwallet' : '' };
-        }
-      }
-    }
+    else if (api === 'pay.open') out = tgApiGuard_(p, 'مراجع') || tgApiPaymentHome_(p);
     else if (api === 'pay.act') out = tgApiGuard_(p, 'مراجع') || tgApiC_(p, 'مراجع', ['py:']);
     /* ---------- درمانگر ---------- */
     else if (api === 'ther.menu') out = tgApiGuard_(p, 'درمانگر') || tgApiT_(p, 'درمانگر', 'منوی درمانگر');
@@ -18433,6 +18423,12 @@ function tgPayCreate_(chat, st) {
 }
 
 /* ───── مراجع: لینک پرداخت ───── */
+function tgApiPaymentHome_(p) {
+  var invoiceCode = String(p.code || '').trim();
+  if (invoiceCode) return tgApiT_(p, 'مراجع', '/start pay_' + invoiceCode);
+  var url = brScopedUrl_('https://bridge.tajrobeh.life/auth/telegram/mini-app');
+  return { ok: true, walletMiniAppUrl: url ? url + '?returnTo=%2Fwallet' : '' };
+}
 function tgPayOpen_(chat, id, chooseNetwork) {
   var f = tgPayFind_(String(id || '').trim());
   if (!f) { tgSend_(chat, 'این لینک پرداخت پیدا نشد. با پذیرش تجربه در تماس باشید.'); return true; }
