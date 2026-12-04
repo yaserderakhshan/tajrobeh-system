@@ -8,6 +8,9 @@ on:
       - 'bot/brschool.gs'
       - '.github/scripts/school-calendar.test.mjs'
       - '.github/scripts/profile-education*.test.mjs'
+      - '.github/scripts/profile-photo-receipt.test.mjs'
+      - 'site/tools/test/profile-photo-receipt.php'
+      - 'site/snippets/504064.php'
       - 'site/snippets/504078.php'
       - 'site/snippets/index.json'
       - 'site/tools/deploy-baseline.mjs'
@@ -44,6 +47,8 @@ jobs:
       - name: Versioned WordPress publisher receipt fixtures
         run: |
           php --version
+          php site/tools/test/profile-photo-receipt.php
+          node --test .github/scripts/profile-photo-receipt.test.mjs
           php site/tools/test/school-calendar-publisher.test.php
           php site/tools/test/therapist-roster-cache.test.php
           node --test site/tools/test/school-public-calendar.test.mjs
