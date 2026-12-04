@@ -2383,6 +2383,7 @@ function tgPrivate_(m) {
   const name  = [m.from.first_name, m.from.last_name].filter(String).join(' ').trim() || 'بدون نام';
   const uname = m.from.username ? '@' + m.from.username : '';
   if (brSchoolInterestStart_(m)) return;
+  if (brIntroFollowUpStart_(m)) return;
   if (String(m.text || '').trim() === '🗓 رزرو سریع وقت' && !tgMiniAppUrl_()) return tgAskZone_(chat);
   if (String(m.text || '').trim() === TG_INTAKE_NO_PHONE) {
     if (m.chat.type === 'private' && String(m.from.id) === String(chat)) return tgIntakeWithoutPhone_(chat, name);
@@ -4663,6 +4664,7 @@ function tgOnCallback_(cq) {
   if (cq.id && !cq._ans) { cq._ans = 1; tgApi_('answerCallbackQuery', { callback_query_id: cq.id }); }
   if (!tgCallbackHasChat_(cq)) return;
   if (brSchoolInterestCallback_(cq)) return;
+  if (brIntroFollowUpCallback_(cq)) return;
   const chat  = cq.message.chat.id;
   const name  = [cq.from.first_name, cq.from.last_name].filter(String).join(' ').trim() || 'بدون نام';
   const uname = cq.from.username ? '@' + cq.from.username : '';
