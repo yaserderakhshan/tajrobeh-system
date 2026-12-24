@@ -117,6 +117,14 @@ function tajrobeh_lead_to_sheet($entryId, $formData, $form) {
     if ($bits) { $p['note'] = implode(' · ', $bits); }
 
     // کلید message را نمی‌فرستیم: اسکریپت گوگل آن را با پیام تلگرام اشتباه می‌گیرد و لید در تب خطا می‌افتد
+    unset($p['_pilot_nonce'], $p['_pilot_hub'], $p['_bridge_proof'], $p['_therapy_message'], $p['bridge_receipt_version']);
+    if ($form_id === 7 && tj_therapy_receipt_enabled($p['mobile'] ?? null)) {
+        list($p['_pilot_nonce'], $p['_pilot_hub']) = explode('.', TJ_FORM7_PILOT_SECRET);
+        $proof = wp_generate_uuid4();
+        $GLOBALS['tj_therapy_proofs'][(string) $entryId] = $proof;
+        $p['_bridge_proof'] = hash('sha256', $proof);
+        if (is_string($p['message'] ?? null)) { $p['_therapy_message'] = $p['message']; }
+    }
     unset($p['message']);
     foreach (array_keys($p) as $k) {
         if (strpos($k, '_fluentform') === 0 || $k === '_wp_http_referer' || $k === '__fluent_form_embded_post_id') { unset($p[$k]); }
@@ -136,7 +144,19 @@ function tj_lead_log($m) {
     $l[] = gmdate('c') . ' ' . $m;
     update_option('tj_lead_log', array_slice($l, -300), false);
 }
+
+function tj_therapy_receipt_enabled($mobile) {
+    if (TJ_LEAD_SECRET === '') return false;
+    if (!defined('TJ_FORM7_PILOT_SECRET') || !is_string($mobile) || !preg_match('/^09[0-9]{9}$/D', $mobile)) return false;
+    $parts = explode('.', TJ_FORM7_PILOT_SECRET);
+    if (count($parts) !== 3 || !preg_match('/^[a-f0-9]{64}$/D', $parts[0]) ||
+        !preg_match('/^[a-zA-Z0-9_-]{20,100}$/D', $parts[1])) return false;
+    return hash_equals($parts[2], hash('sha256', $parts[0] . '|' . $mobile . '|' . $parts[1]));
+}
+
 function tj_lead_enqueue($entryId, $payload) {
+    // Stamp only new deliveries: legacy ambiguous requests may already have written to the old hub.
+    if (($payload['form_id'] ?? null) === 7 && isset($GLOBALS['tj_therapy_proofs'][(string) $entryId])) { $payload['bridge_receipt_version'] = 1; }
     $q = get_option('tj_lead_q', array());
     $q[(string) $entryId] = array('p' => $payload, 'n' => 0, 'next' => time(), 'first' => time());
     update_option('tj_lead_q', $q, false);
@@ -171,10 +191,18 @@ function tj_lead_flush($only) {
     $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s AND CAST(option_value AS UNSIGNED) < %d", 'tj_lead_lock', time() - 60));
     if (!$wpdb->query($wpdb->prepare("INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'tj_lead_lock', (string) time()))) { return; }
     $q = get_option('tj_lead_q', array());
+    $snapshot = $q;
+    $used_native = false;
     $wait = array(60, 300, 900, 3600, 10800);
     foreach ($q as $id => $it) {
         if ($only !== null && (string) $id !== $only) { continue; }
         if ($it['next'] > time()) { continue; }
+        if (($it['p']['bridge_receipt_version'] ?? null) === 1 && ($it['p']['form_id'] ?? null) === 7) {
+            $used_native = true;
+            if (tj_lead_flush_native($it, (string) $id, 7)) { unset($q[$id]); }
+            else { $q[$id] = $it; }
+            continue;
+        }
         // Apps Script بعد از اجرای doPost با ۳۰۲ به نشانی پاسخ می‌فرستد. دنبال کردن خودکار، POST را دوباره می‌فرستد و ۴۰۰ می‌گیرد،
         // پس ریدایرکت دنبال نمی‌شود.
         $body = wp_json_encode($it['p']);
@@ -200,11 +228,95 @@ function tj_lead_flush($only) {
         $it['next'] = time() + (isset($wait[$it['n'] - 1]) ? $wait[$it['n'] - 1] : 6 * HOUR_IN_SECONDS);
         $q[$id] = $it;
     }
+    if ($used_native) {
+        // Keep entries enqueued while the remote receipt was pending.
+        wp_cache_delete('tj_lead_q', 'options');
+        $latest = get_option('tj_lead_q', array());
+        foreach ($snapshot as $id => $before) {
+            if (($latest[$id] ?? null) !== $before) continue;
+            if (isset($q[$id])) $latest[$id] = $q[$id];
+            else unset($latest[$id]);
+        }
+        $q = $latest;
+    }
     update_option('tj_lead_q', $q, false);
     update_option('tj_lead_pending', $q ? '1' : '0', true);
     $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s", 'tj_lead_lock'));
 }
 /** هشدار به ایمیل مدیر سایت (نه بات، چون ممکن است خود بات در دسترس نباشد). فقط شمارهٔ ورودی فلوئنت، بی دادهٔ مراجع. */
+add_filter('fluentform/submission_confirmation', 'tj_therapy_confirmation', 10, 5);
+function tj_therapy_confirmation($data, $form, $confirmation, $insertId, $formData) {
+    $id = (string) $insertId;
+    if ((int) ($form->id ?? 0) !== 7 || !isset($GLOBALS['tj_therapy_proofs'][$id]) || TJ_LEAD_SECRET === '') return $data;
+    $pending = array('redirectTo'=>'samePage', 'message'=>'انتقال فرم هنوز تأیید نشده است. لطفاً فرم را دوباره نفرستید.');
+    $proof = $GLOBALS['tj_therapy_proofs'][$id] ?? null;
+    if (!$proof) return $pending;
+    tj_lead_flush($id);
+    $r = get_option('tj_lead_bridge_receipt_' . $id);
+    if (($r['form_id'] ?? null) !== 7 || ($r['entry_id'] ?? null) !== $id ||
+        !hash_equals(hash('sha256', $proof), $r['digest'] ?? '') ||
+        !preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD', $r['receipt_id'] ?? '')) return $pending;
+    $url = 'https://bridge.tajrobeh.life/from-site#' . $r['receipt_id'] . '.' . $proof;
+    return array('redirectTo'=>'customUrl', 'redirectUrl'=>$url, 'customUrl'=>$url, 'message'=>'فرم دریافت شد.');
+}
+function tj_lead_flush_native(&$item, $entryId, $formId) {
+    if (!empty($item['manual_review'])) { return false; }
+
+    if (!isset($item['echo_url'])) {
+        $body = wp_json_encode($item['p']);
+        $response = wp_remote_post(tajrobeh_leads_signed_url($body), array('timeout' => 15, 'redirection' => 0,
+            'headers' => array('Content-Type' => 'application/json'), 'body' => $body));
+        $status = is_wp_error($response) ? 0 : (int) wp_remote_retrieve_response_code($response);
+        $location = is_wp_error($response) ? '' : (string) wp_remote_retrieve_header($response, 'location');
+        if (in_array($status, array(302, 303), true) &&
+            preg_match('~\Ahttps://script\.googleusercontent\.com/macros/echo\?[^\s]+\z~D', $location)) {
+            $item['echo_url'] = $location;
+        }
+    }
+
+    if (isset($item['echo_url'])) {
+        $response = wp_safe_remote_get($item['echo_url'], array('timeout' => 10, 'redirection' => 0));
+    }
+
+    $status = is_wp_error($response) ? 0 : (int) wp_remote_retrieve_response_code($response);
+    $answer = is_wp_error($response) ? null : json_decode(wp_remote_retrieve_body($response), true);
+    $versioned = $status >= 200 && $status < 300 && is_array($answer) && ($answer['bridgeReceiptVersion'] ?? null) === 1;
+    // Form 7 is the therapy entry. A queue acknowledgement alone cannot start matching.
+    $therapyAccepted = $formId !== 7 || (is_string($answer['requestId'] ?? null) &&
+        preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD', $answer['requestId']) &&
+        in_array($answer['verifiedOutcome'] ?? null,
+        array('LeadCreated', 'LeadMessageAdded'), true));
+    if ($versioned && $therapyAccepted && ($answer['state'] ?? '') === 'committed' &&
+        (string) ($answer['formId'] ?? '') === (string) $formId &&
+        (string) ($answer['entryId'] ?? '') === $entryId &&
+        is_string($answer['receiptId'] ?? null) &&
+        preg_match('/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i', $answer['receiptId'])) {
+        $receipt = array('form_id' => $formId, 'entry_id' => $entryId, 'receipt_id' => $answer['receiptId']);
+        if ($formId === 7) {
+            $receipt['digest'] = $item['p']['_bridge_proof'] ?? '';
+            $receipt['request_id'] = $answer['requestId'];
+            $receipt['version'] = $answer['bridgeReceiptVersion'];
+        }
+        $key = 'tj_lead_bridge_receipt_' . $entryId;
+        if (add_option($key, $receipt, '', false) || get_option($key) === $receipt) {
+            tj_lead_log('bridge committed ' . $entryId);
+            return true;
+        }
+    }
+
+    ++$item['n'];
+    $item['manual_review'] = $versioned && ($answer['state'] ?? '') === 'rejected';
+    if ($status !== 429) { unset($item['echo_url']); }
+    $retryAfter = $versioned ? ($answer['retryAfter'] ?? null) : null;
+    if ($status === 429 && !is_wp_error($response)) {
+        $retryAfter = wp_remote_retrieve_header($response, 'retry-after');
+    }
+    $item['next'] = time() + (is_numeric($retryAfter) ? min(3600, max(60, (int) $retryAfter)) : 300);
+    if ($item['manual_review'] || $item['n'] === 3) {
+        tj_lead_alert($entryId, $item['n'], $item['manual_review'] ? 'bridge_rejected' : 'bridge_receipt_pending', $item['manual_review']);
+    }
+    return false;
+}
 function tj_lead_alert($id, $n, $why, $final) {
     $sub = $final ? 'لید سایت به هاب نرسید (رها شد)' : 'لید سایت هنوز به هاب نرسیده';
     $msg = "ورودی فلوئنت شمارهٔ " . $id . " بعد از " . $n . " تلاش به هاب پذیرش نرسید (" . $why . ").\n"
@@ -261,6 +373,7 @@ function tajrobeh_leads_post_async($payload) {
    رمز در گیت خالی است و هنگام انتشار سایت از GitHub Secret «SITE_LEAD_SECRET» گذاشته می‌شود (مثل رمز کمپین)؛
    بات همان را از همان Secret در Script Properties دارد. بی رمز، بی امضا می‌فرستد (بات تا روشن شدن SITE_SIG_ENFORCE می‌پذیرد).
    ۱۴ مهر ۱۴۰۵ (بات v170.16.1): رمز با GitHub Secret تازهٔ «SITE_LEAD_SECRET» عوض شد. بات هر دو رمز را می‌پذیرد و با اولین امضای تازه جابه‌جا می‌شود. */
+if (!defined('TJ_FORM7_PILOT_SECRET')) define('TJ_FORM7_PILOT_SECRET', '');
 if (!defined('TJ_LEAD_SECRET')) define('TJ_LEAD_SECRET', '');
 function tajrobeh_leads_signed_url($body) {
     $url = tajrobeh_leads_endpoint();
