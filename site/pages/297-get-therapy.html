@@ -818,8 +818,8 @@ html body #start.gt3 .gtw-trust svg{width:14px!important;height:14px!important;f
   new MutationObserver(function(){
    if(sent!==form){return}
    var success=w.querySelector('.ff-message-success');
-   if(success && form===f7 && success.textContent.indexOf('انتقال فرم هنوز تأیید نشده است')!==-1){
-    clearTimeout(timer);sent=null;go.disabled=true;eG.textContent=success.textContent.trim();eG.classList.add('on');return}
+   if(success){if(form===f7){if(success.textContent.indexOf('انتقال فرم هنوز تأیید نشده است')!==-1){
+    clearTimeout(timer);sent=null;go.disabled=true;eG.textContent=success.textContent.trim();eG.classList.add('on');return}}}
    if(success){var n=sent.getAttribute('data-g3num')||'';sent=null;done(n);return}
    var es=w.querySelectorAll('.text-danger,.ff-errors-in-stack .error,.ff-el-is-error .error');
    for(var i=0;i<es.length;i++){var t=(es[i].textContent||'').replace(/\s+/g,' ').trim();if(t){sent=null;fail(t);return}}
