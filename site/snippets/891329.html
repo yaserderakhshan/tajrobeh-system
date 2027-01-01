@@ -1,0 +1,42 @@
+<script>(function(){
+if(location.pathname!='/get-therapy/'||window.tjGTNA1)return;
+window.tjGTNA1=true;
+var manual=false,seen={};
+function metric(key){
+ if(seen[key]||typeof window.gtag!=='function')return;
+ seen[key]=true;
+ window.gtag('event',key,{page_path:'/get-therapy/'});
+}
+document.addEventListener('change',function(e){
+ if(e.target.id==='g3t')manual=true;
+},true);
+document.addEventListener('input',function(e){
+ if(manual||e.target.id!=='g3m')return;
+ var root=e.target.closest('#start .g3[data-gt3="form"]');
+ if(!root)return;
+ var zone=root.querySelector('.tzf.on #g3t');
+ if(!zone||zone.value!=='America/Toronto')return;
+ try{if(Intl.DateTimeFormat().resolvedOptions().timeZone!=='America/Los_Angeles')return;}catch(err){return;}
+ if(!zone.querySelector('option[value="America/Vancouver"]'))return;
+ zone.value='America/Vancouver';
+ zone.dispatchEvent(new Event('change',{bubbles:true}));
+});
+document.addEventListener('click',function(e){
+ if(!e.isTrusted||!e.target.closest)return;
+ var btn=e.target.closest('#start .g3[data-gt3="form"] button.go');
+ if(!btn)return;
+ var box=btn.closest('.g3');
+ if(box.querySelector('input.bad'))metric('gt_validation_error');
+});
+function monitor(){
+ var box=document.querySelector('#start .g3[data-gt3="form"]');
+ if(!box)return;
+ var watch=new MutationObserver(function(){
+ if(box.dataset.gt3==='done'&&box.querySelector('h2')){
+ watch.disconnect();metric('gt_confirmation_view');
+ }
+ });
+ watch.observe(box,{attributes:true,attributeFilter:['data-gt3']});
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',monitor);else monitor();
+})();</script>

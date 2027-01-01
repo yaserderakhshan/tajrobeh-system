@@ -604,6 +604,78 @@
   "active": true
  },
  {
+  "id": 891327,
+  "file": "891327.html",
+  "title": "SEO 20270101 · GT visible interaction v1",
+  "type": "html",
+  "location": "site_wide_header",
+  "loc": "site_wide_header",
+  "active": true
+ },
+ {
+  "id": 891328,
+  "file": "891328.html",
+  "title": "SEO 20270101 · Home 287 early hero CSS v1",
+  "type": "html",
+  "location": "site_wide_header",
+  "loc": "site_wide_header",
+  "active": true
+ },
+ {
+  "id": 891329,
+  "file": "891329.html",
+  "title": "SEO 20270101 · GT Pacific timezone & mobile feedback v1",
+  "type": "html",
+  "location": "site_wide_header",
+  "loc": "site_wide_header",
+  "active": true
+ },
+ {
+  "id": 891358,
+  "file": "891358.php",
+  "title": "SEO8 | Ganjineh topic guide links · 7 categories",
+  "type": "php",
+  "location": "everywhere",
+  "loc": "everywhere",
+  "active": true
+ },
+ {
+  "id": 891371,
+  "file": "891371.php",
+  "title": "SEO8 | Magazine archive descriptions · fallback only",
+  "type": "php",
+  "location": "everywhere",
+  "loc": "everywhere",
+  "active": true
+ },
+ {
+  "id": 891372,
+  "file": "891372.php",
+  "title": "SEO9 | Profile reading and booking navigation",
+  "type": "php",
+  "location": "everywhere",
+  "loc": "everywhere",
+  "active": true
+ },
+ {
+  "id": 891398,
+  "file": "891398.php",
+  "title": "SEO9 | Sitemap talk redirect and psychoanalysis tag 30",
+  "type": "php",
+  "location": "everywhere",
+  "loc": "everywhere",
+  "active": true
+ },
+ {
+  "id": 891403,
+  "file": "891403.php",
+  "title": "SEO10 | Profile callback shortcut",
+  "type": "php",
+  "location": "everywhere",
+  "loc": "everywhere",
+  "active": true
+ },
+ {
   "id": null,
   "file": "ga4-visitor-tz.html",
   "title": "Tajrobeh · منطقهٔ زمانی بازدیدکننده در GA4 (visitor_tz، is_abroad) v1",
