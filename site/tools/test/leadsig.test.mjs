@@ -12,9 +12,17 @@ test('رمز امضای لید در گیت خالی است', () => {
   assert.match(s, /define\('TJ_LEAD_SECRET', ''\)/);
   assert.equal(maskSecrets(s), s);
 });
-test('هنگام انتشار از Secret پر می‌شود و هر سه ارسال (صف لید، ارسال مستقیم، کلیک غیرمسدود) امضا دارند', () => {
+test('هنگام انتشار از Secret پر می‌شود و هر چهار ارسال (رسید فرم ۷، صف لید، ارسال مستقیم، کلیک غیرمسدود) امضا دارند', () => {
   const s = readFileSync(SNIP, 'utf8');
   assert.match(unmaskFrom(s, '', { SITE_SECRET_TJ_LEAD_SECRET: FAKE }), new RegExp(`define\\('TJ_LEAD_SECRET', '${FAKE}'\\)`));
-  assert.equal((s.match(/wp_remote_post\(tajrobeh_leads_signed_url\(\$body\)/g) || []).length, 3);
+  assert.equal((s.match(/wp_remote_post\(tajrobeh_leads_signed_url\(\$body\)/g) || []).length, 4);
   assert.doesNotMatch(s, /wp_remote_post\(tajrobeh_leads_endpoint\(\)/);
+});
+
+test('pilot scope uses the deployment secret and is masked on mirror', () => {
+  const s = readFileSync(SNIP, 'utf8');
+  assert.match(s, /define\('TJ_FORM7_PILOT_SECRET', ''\)/);
+  const deployed = unmaskFrom(s, '', { SITE_SECRET_TJ_FORM7_PILOT_SECRET: FAKE });
+  assert.ok(deployed.includes(FAKE));
+  assert.equal(maskSecrets(deployed), s);
 });

@@ -60,6 +60,7 @@ jobs:
           MONITOR_MIN: '15'
           # رمزهای تازه که در گیت خالی‌اند و هنگام نوشتن اسنیپت گذاشته می‌شوند (site/tools/secrets.mjs)
           SITE_SECRET_TJ_CAMP_SECRET_V2: ${{ secrets.CP_WP_SECRET }}
+          SITE_SECRET_TJ_FORM7_PILOT_SECRET: ${{ secrets.SITE_FORM7_PILOT_SECRET }}
           SITE_SECRET_TJ_LEAD_SECRET: ${{ secrets.SITE_LEAD_SECRET }}   # بات v170.9: امضای لید سایت؛ همان Secret که بات در Script Properties دارد
           GITHUB_TOKEN: ${{ github.token }}   # فقط برای صدا زدن site-mirror وقتی سایت جلوتر است
         run: node site/tools/site-deploy.mjs apply
